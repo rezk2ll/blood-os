@@ -1,0 +1,145 @@
+namespace draw
+
+/// The opacity of a pixel whose centre is `d` pixels inside an edge.
+@inline
+priv fn edge(d: f32, alpha: u32) -> u32 {
+    if d <= -0.5 { return 0 }
+    if d >= 0.5 { return alpha }
+    ((d + 0.5) * alpha.to_f32()).to_u32()
+}
+
+pub fn Canvas.disc(mut c: Canvas, cx: f32, cy: f32, r: f32, color: u32, alpha: u32) { c.ring(cx, cy, 0.0, r, color, alpha) }
+
+/// The area between two radii around one centre.
+pub fn Canvas.ring(mut c: Canvas, cx: f32, cy: f32, inner: f32, outer: f32, color: u32, alpha: u32) {
+    let box = c.clip.meet(around(cx, cy, outer + 1.0))
+    for y in box.y..box.bottom() {
+        let dy = y.to_f32() + 0.5 - cy
+        for x in box.x..box.right() {
+            let dx = x.to_f32() + 0.5 - cx
+            let d = std.f32.sqrt(dx * dx + dy * dy)
+            let a = edge(outer - d, alpha)
+            if a != 0 && inner > 0.0 { a = std.num.min(a, edge(d - inner, alpha)) }
+            if a != 0 { c.plot(x, y, color, a) }
+        }
+    }
+}
+
+priv fn around(cx: f32, cy: f32, r: f32) -> Rect {
+    let x = std.f32.floor(cx - r).to_i64()
+    let y = std.f32.floor(cy - r).to_i64()
+    let n = (r * 2.0).to_i64() + 3
+    rect(x, y, n, n)
+}
+
+pub fn Canvas.line(mut c: Canvas, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: u32, alpha: u32) {
+    let half = width * 0.5
+    let left = std.f32.floor(std.num.min(x0, x1) - half - 1.0).to_i64()
+    let top = std.f32.floor(std.num.min(y0, y1) - half - 1.0).to_i64()
+    let right = std.f32.ceil(std.num.max(x0, x1) + half + 1.0).to_i64()
+    let bottom = std.f32.ceil(std.num.max(y0, y1) + half + 1.0).to_i64()
+    let box = c.clip.meet(rect(left, top, right - left, bottom - top))
+    let vx = x1 - x0
+    let vy = y1 - y0
+    let len2 = std.num.max(vx * vx + vy * vy, 0.0001)
+    for y in box.y..box.bottom() {
+        let py = y.to_f32() + 0.5 - y0
+        for x in box.x..box.right() {
+            let px = x.to_f32() + 0.5 - x0
+            let t = std.num.clamp((px * vx + py * vy) / len2, 0.0, 1.0)
+            let dx = px - vx * t
+            let dy = py - vy * t
+            let a = edge(half - std.f32.sqrt(dx * dx + dy * dy), alpha)
+            if a != 0 { c.plot(x, y, color, a) }
+        }
+    }
+}
+
+/// A blood drop hanging from its point: `r` is the radius of the bulb around (cx, cy).
+pub fn Canvas.drop(mut c: Canvas, cx: f32, cy: f32, r: f32, color: u32, alpha: u32) {
+    let box = c.clip.meet(rect((cx - r).to_i64() - 2, (cy - r * 2.3).to_i64() - 2, (r * 2.0).to_i64() + 5, (r * 3.3).to_i64() + 5))
+    for y in box.y..box.bottom() {
+        let py = y.to_f32() + 0.5 - cy
+        for x in box.x..box.right() {
+            let px = std.f32.abs(x.to_f32() + 0.5 - cx)
+            let a = edge(drop_depth(px, py, r), alpha)
+            if a != 0 { c.plot(x, y, color, a) }
+        }
+    }
+}
+
+// Below the shoulder the drop is a circle; above it, the width narrows to the tip on a curve.
+priv fn drop_depth(px: f32, py: f32, r: f32) -> f32 {
+    let shoulder = 0.0 - r * 0.35
+    if py >= shoulder { return r - std.f32.sqrt(px * px + py * py) }
+    let t = std.num.clamp((py + r * 2.2) / (r * 1.85), 0.0, 1.0)
+    let width = r * 0.937 * t * (0.45 + 0.55 * t)
+    if py < 0.0 - r * 2.2 { return -1.0 }
+    (width - px) * 0.9
+}
+
+pub fn hash(v: u32) -> u32 {
+    let x = v.wrapping_mul(0x9e3779b1)
+    x = (x ^ (x >> 15)).wrapping_mul(0x85ebca77)
+    x = (x ^ (x >> 13)).wrapping_mul(0xc2b2ae3d)
+    x ^ (x >> 16)
+}
+
+/// A highlighter stroke with ragged ends, as if painted with a dry brush.
+pub fn Canvas.brush(mut c: Canvas, r: Rect, color: u32, seed: u32) {
+    let left: i64 = 0
+    let right: i64 = 0
+    for y in 0..r.h {
+        let n = hash(seed ^ (y.to_u32() * 7919))
+        if n % 3 == 0 { left = (n >> 4).to_i64() % 6 }
+        if n % 4 == 0 { right = (n >> 9).to_i64() % 9 }
+        let thin = if y == 0 || y == r.h - 1 { 5 } else { 0 }
+        c.fill(rect(r.x + left - 3 + thin, r.y + y, r.w - left - right + 7 - 2 * thin, 1), color)
+        if n % 5 == 1 { c.shade(rect(r.right() + 5 - right, r.y + y, 3 + (n >> 20).to_i64() % 8, 1), color, 150) }
+    }
+}
+
+/// Newsprint shading: a grid of dots whose size follows `level`, from 0 to 256.
+pub fn Canvas.halftone(mut c: Canvas, r: Rect, cell: i64, color: u32, alpha: u32, level: fn(i64, i64) -> u32) {
+    let v = c.clip.meet(r)
+    let y = r.y
+    while y < v.bottom() {
+        let x = r.x + if ((y - r.y) / cell) % 2 == 0 { 0 } else { cell / 2 }
+        while x < v.right() {
+            let l = std.num.min(level(x + cell / 2 - r.x, y + cell / 2 - r.y), 256)
+            if l > 8 {
+                let radius = cell.to_f32() * 0.72 * std.f32.sqrt(l.to_f32() / 256.0)
+                c.disc(x.to_f32() + cell.to_f32() * 0.5, y.to_f32() + cell.to_f32() * 0.5, radius, color, alpha)
+            }
+            x += cell
+        }
+        y += cell
+    }
+}
+
+test "shapes stay inside their clip and cover their centre" {
+    let c = Canvas.new(40, 40, 0)
+    c.clip_to(rect(0, 0, 20, 40))
+    c.disc(20.0, 20.0, 10.0, 0xffffff, 256)
+    assert c.get(15, 20) == 0xffffff
+    assert c.get(25, 20) == 0
+    c.unclip()
+    c.drop(20.0, 25.0, 8.0, 0xdc1f3a, 256)
+    assert c.get(20, 25) == 0xdc1f3a
+    assert c.get(20, 12) != 0
+    assert c.get(30, 12) == 0
+}
+
+test "blends and blits clip on every side" {
+    let c = Canvas.new(16, 16, 0x101010)
+    let s = Canvas.new(8, 8, 0xff0000)
+    c.blit(-4, -4, s, 256)
+    c.blit(12, 12, s, 128)
+    assert c.get(3, 3) == 0xff0000
+    assert c.get(4, 4) == 0x101010
+    assert c.get(15, 15) == mix(0x101010, 0xff0000, 128)
+    c.shade(rect(-5, 5, 100, 1), 0xffffff, 256)
+    assert c.get(0, 5) == 0xffffff && c.get(15, 5) == 0xffffff && c.get(0, 6) == 0x101010
+    c.blit_scaled(rect(-8, -8, 64, 64), s, 256)
+    assert c.get(15, 15) == 0xff0000
+}

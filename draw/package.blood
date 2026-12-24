@@ -1,0 +1,6 @@
+/// Software 2D: canvases, blending, antialiased shapes and TrueType text. Pure, so it tests on any host.
+Package {
+    name: "draw"
+    caps: []
+    test_caps: [.Fs]
+}

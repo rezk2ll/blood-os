@@ -1,0 +1,198 @@
+namespace draw
+
+@derive(Copy, Eq)
+pub struct Rect { x: i64, y: i64, w: i64, h: i64 }
+
+pub fn rect(x: i64, y: i64, w: i64, h: i64) -> Rect { Rect { x, y, w, h } }
+
+pub fn Rect.right(r: Rect) -> i64 { r.x + r.w }
+pub fn Rect.bottom(r: Rect) -> i64 { r.y + r.h }
+pub fn Rect.is_empty(r: Rect) -> bool { r.w <= 0 || r.h <= 0 }
+pub fn Rect.contains(r: Rect, x: i64, y: i64) -> bool { x >= r.x && y >= r.y && x < r.right() && y < r.bottom() }
+pub fn Rect.inset(r: Rect, n: i64) -> Rect { rect(r.x + n, r.y + n, r.w - 2 * n, r.h - 2 * n) }
+pub fn Rect.offset(r: Rect, dx: i64, dy: i64) -> Rect { rect(r.x + dx, r.y + dy, r.w, r.h) }
+
+pub fn Rect.meet(a: Rect, b: Rect) -> Rect {
+    let x = std.num.max(a.x, b.x)
+    let y = std.num.max(a.y, b.y)
+    let right = std.num.min(a.right(), b.right())
+    let bottom = std.num.min(a.bottom(), b.bottom())
+    rect(x, y, std.num.max(right - x, 0), std.num.max(bottom - y, 0))
+}
+
+/// Pixels are 0x00RRGGBB, row by row.
+pub struct Canvas {
+    w: i64
+    h: i64
+    clip: Rect
+    px: Vec<u32>
+}
+
+pub fn Canvas.new(w: i64, h: i64, color: u32) -> Canvas {
+    Canvas { w, h, clip: rect(0, 0, w, h), px: Vec.filled((w * h).to_u64(), color) }
+}
+
+pub fn Canvas.bounds(c: Canvas) -> Rect { rect(0, 0, c.w, c.h) }
+pub fn Canvas.unclip(mut c: Canvas) { c.clip = rect(0, 0, c.w, c.h) }
+pub fn Canvas.clip_to(mut c: Canvas, r: Rect) { c.clip = c.bounds().meet(r) }
+
+pub fn Canvas.get(c: Canvas, x: i64, y: i64) -> u32 {
+    if x < 0 || y < 0 || x >= c.w || y >= c.h { return 0 }
+    c.px[(y * c.w + x).to_u64()]
+}
+
+pub fn rgb(r: u32, g: u32, b: u32) -> u32 { (r << 16) | (g << 8) | b }
+
+/// Mixes `alpha` parts in 256 of `over` into `under`.
+@inline
+@overflow(wrap)
+pub fn mix(under: u32, over: u32, alpha: u32) -> u32 {
+    let keep = 256 - alpha
+    let rb = ((over & 0xff00ff) * alpha + (under & 0xff00ff) * keep) >> 8
+    let g = ((over & 0xff00) * alpha + (under & 0xff00) * keep) >> 8
+    (rb & 0xff00ff) | (g & 0xff00)
+}
+
+@inline
+pub fn Canvas.plot(mut c: Canvas, x: i64, y: i64, color: u32, alpha: u32) {
+    if !c.clip.contains(x, y) { return }
+    let at = (y * c.w + x).to_u64()
+    c.px[at] = if alpha >= 256 { color } else { mix(c.px[at], color, alpha) }
+}
+
+pub fn fill_span(mut px: [u32], color: u32) {
+    let v = std.simd.u32x8.splat(color)
+    let i: u64 = 0
+    while i + 8 <= px.len() {
+        std.simd.u32x8.store_slice(v, mut px, i)
+        i += 8
+    }
+    while i < px.len() {
+        px[i] = color
+        i += 1
+    }
+}
+
+@overflow(wrap)
+pub fn mix_span(mut px: [u32], color: u32, alpha: u32) {
+    let rb_over = std.simd.u32x8.splat((color & 0xff00ff) * alpha)
+    let g_over = std.simd.u32x8.splat((color & 0xff00) * alpha)
+    let keep = std.simd.u32x8.splat(256 - alpha)
+    let rb_mask = std.simd.u32x8.splat(0xff00ff)
+    let g_mask = std.simd.u32x8.splat(0xff00)
+    let shift = std.simd.u32x8.splat(8)
+    let i: u64 = 0
+    while i + 8 <= px.len() {
+        let v = std.simd.u32x8.load_slice(px, i)
+        let rb = ((v & rb_mask) * keep + rb_over) >> shift
+        let g = ((v & g_mask) * keep + g_over) >> shift
+        std.simd.u32x8.store_slice((rb & rb_mask) | (g & g_mask), mut px, i)
+        i += 8
+    }
+    while i < px.len() {
+        px[i] = mix(px[i], color, alpha)
+        i += 1
+    }
+}
+
+@overflow(wrap)
+pub fn mix_spans(mut px: [u32], over: [u32], alpha: u32) {
+    let up = std.simd.u32x8.splat(alpha)
+    let keep = std.simd.u32x8.splat(256 - alpha)
+    let rb_mask = std.simd.u32x8.splat(0xff00ff)
+    let g_mask = std.simd.u32x8.splat(0xff00)
+    let shift = std.simd.u32x8.splat(8)
+    let i: u64 = 0
+    let n = std.num.min(px.len(), over.len())
+    while i + 8 <= n {
+        let v = std.simd.u32x8.load_slice(px, i)
+        let o = std.simd.u32x8.load_slice(over, i)
+        let rb = ((v & rb_mask) * keep + (o & rb_mask) * up) >> shift
+        let g = ((v & g_mask) * keep + (o & g_mask) * up) >> shift
+        std.simd.u32x8.store_slice((rb & rb_mask) | (g & g_mask), mut px, i)
+        i += 8
+    }
+    while i < n {
+        px[i] = mix(px[i], over[i], alpha)
+        i += 1
+    }
+}
+
+pub fn Canvas.fill(mut c: Canvas, r: Rect, color: u32) { c.shade(r, color, 256) }
+
+/// Fills with a constant opacity of `alpha` parts in 256.
+pub fn Canvas.shade(mut c: Canvas, r: Rect, color: u32, alpha: u32) {
+    let v = c.clip.meet(r)
+    if v.is_empty() || alpha == 0 { return }
+    for y in v.y..v.bottom() {
+        let from = (y * c.w + v.x).to_u64()
+        let row = c.px.slice_mut(from, from + v.w.to_u64())
+        if alpha >= 256 { fill_span(mut row, color) } else { mix_span(mut row, color, alpha) }
+    }
+}
+
+pub fn Canvas.frame(mut c: Canvas, r: Rect, color: u32) {
+    c.fill(rect(r.x, r.y, r.w, 1), color)
+    c.fill(rect(r.x, r.bottom() - 1, r.w, 1), color)
+    c.fill(rect(r.x, r.y, 1, r.h), color)
+    c.fill(rect(r.right() - 1, r.y, 1, r.h), color)
+}
+
+/// Copies `src` with its corner at (x, y), at `alpha` parts in 256.
+pub fn Canvas.blit(mut c: Canvas, x: i64, y: i64, src: Canvas, alpha: u32) {
+    c.blit_part(x, y, src, src.bounds(), alpha)
+}
+
+/// Copies the `part` of `src` so that its corner lands on (x, y).
+pub fn Canvas.blit_part(mut c: Canvas, x: i64, y: i64, src: Canvas, part: Rect, alpha: u32) {
+    let p = src.bounds().meet(part)
+    let v = c.clip.meet(rect(x + p.x - part.x, y + p.y - part.y, p.w, p.h))
+    if v.is_empty() { return }
+    let n = v.w.to_u64()
+    let sx = v.x - x + part.x
+    let sy = v.y - y + part.y
+    for row in 0..v.h {
+        let to = ((v.y + row) * c.w + v.x).to_u64()
+        let from = ((sy + row) * src.w + sx).to_u64()
+        let line = c.px.slice_mut(to, to + n)
+        let over = src.px.view_of()[from..from + n]
+        if alpha >= 256 { let _ = std.slice.copy_from(mut line, over) } else { mix_spans(mut line, over, alpha) }
+    }
+}
+
+/// Stretches `src` over `r`, nearest pixel.
+pub fn Canvas.blit_scaled(mut c: Canvas, r: Rect, src: Canvas, alpha: u32) {
+    let v = c.clip.meet(r)
+    if v.is_empty() || src.w == 0 || src.h == 0 { return }
+    let step_x = (src.w << 16) / r.w
+    let step_y = (src.h << 16) / r.h
+    for y in v.y..v.bottom() {
+        let sy = std.num.min(((y - r.y) * step_y) >> 16, src.h - 1)
+        let source = src.px.view_of()[(sy * src.w).to_u64()..((sy + 1) * src.w).to_u64()]
+        let at = (y * c.w + v.x).to_u64()
+        let line = c.px.slice_mut(at, at + v.w.to_u64())
+        let sx = (v.x - r.x) * step_x
+        for i in 0..line.len() {
+            let color = source[(sx >> 16).to_u64()]
+            line[i] = if alpha >= 256 { color } else { mix(line[i], color, alpha) }
+            sx += step_x
+        }
+    }
+}
+
+/// Paints `color` through an 8-bit coverage mask.
+@overflow(wrap)
+pub fn Canvas.stamp(mut c: Canvas, x: i64, y: i64, w: i64, h: i64, mask: [u8], color: u32) {
+    let v = c.clip.meet(rect(x, y, w, h))
+    if v.is_empty() { return }
+    for yy in v.y..v.bottom() {
+        let from = ((yy - y) * w + v.x - x).to_u64()
+        let cover = mask[from..from + v.w.to_u64()]
+        let at = (yy * c.w + v.x).to_u64()
+        let line = c.px.slice_mut(at, at + v.w.to_u64())
+        for i in 0..line.len() {
+            let a = cover[i].to_u32()
+            if a != 0 { line[i] = mix(line[i], color, a + (a >> 7)) }
+        }
+    }
+}
