@@ -1,0 +1,5 @@
+/// Builds and boots BloodOS: an x86 assembler, an ELF linker front end and a disk image writer.
+Package {
+    name: "forge"
+    entry: "forge.main"
+}
