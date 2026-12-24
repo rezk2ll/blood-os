@@ -13,15 +13,29 @@ pub struct Terminal {
     /// The network request the terminal waits for, or 0, and the file its answer goes to.
     waiting: u64
     into: str
+    /// What ctrl+r looks for among past commands.
+    seeking: Option<str>
+    /// The marked text, from where the mouse went down to where it is: a line and a column each.
+    marked: Option<(Spot, Spot)>
+    clicked: u64
 }
 
+/// A character of the terminal. The line after the last printed one is the one being typed.
+@derive(Copy, Eq)
+priv struct Spot { line: u64, col: u64 }
+
 const LINES_KEPT: u64 = 3000
+const HISTORY: str = "/state/history"
+const HISTORY_KEPT: u64 = 500
 
 pub fn Terminal.new(folder: str, os: Os) -> Terminal {
     let t = Terminal {
         shell: shell.Shell.new(), lines: ["${shell.RED}blood os${shell.PLAIN}  type ${shell.RED}help${shell.PLAIN} to see what it knows", ""],
         input: "", at: 0, recall: 0, back: 0, blink: 0, waiting: 0, into: "",
+        seeking: .None, marked: .None, clicked: 0,
     }
+    for line in std.text.split(os.recall(HISTORY), "\n") { if line != "" { t.shell.history.push(line.clone()) } }
+    t.recall = t.shell.history.len()
     if folder != "" && os.files.fs.is_folder(folder) { t.shell.folder = folder.clone() }
     t
 }
@@ -54,7 +68,7 @@ priv fn Terminal.print(mut t: Terminal, text: str) {
     let parts = std.text.split(text, "\n")
     if parts[parts.len() - 1] == "" { parts.truncate(parts.len() - 1) }
     for p in parts { t.lines.push(p.clone()) }
-    if t.lines.len() > LINES_KEPT { t.lines.drop_front(t.lines.len() - LINES_KEPT) }
+    if t.lines.len() > LINES_KEPT { t.lines.drop_front(t.lines.len() - LINES_KEPT); t.marked = .None }
 }
 
 priv fn span_text(ms: u64) -> str {
@@ -85,7 +99,91 @@ pub fn Terminal.on(mut t: Terminal, e: Event, mut c: draw.Canvas, mut os: Os) ne
         }
         .Wheel { by } => { t.back = std.num.max(t.back + by * 3, 0); os.redraw = true }
         .Type { press } => { if press.down { t.type_key(press, mut os); os.redraw = true } }
-        _ => {}
+        .Press { x, y } => {
+            let at = t.spot(x, y, c, os)
+            t.marked = .Some((at, at))
+            if os.now - t.clicked < 350 { t.mark_word(at) }
+            t.clicked = os.now
+            os.redraw = true
+        }
+        .Drag { x, y } => {
+            let .Some(marked) = t.marked else { return }
+            t.marked = .Some((marked.0, t.spot(x, y, c, os)))
+            os.redraw = true
+        }
+        .Release { .. } => {}
+    }
+}
+
+// The characters of a line as they show, without the color bytes.
+priv fn bare_chars(line: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for ch in line.chars() { let c: u32 = ch; if c > 3 { out.push(c) } }
+    out
+}
+
+priv fn Terminal.line(t: Terminal, i: u64) -> str { if i < t.lines.len() { t.lines[i].clone() } else { "${t.prompt()}${t.input}" } }
+
+/// Where the typed line starts, and how many characters fit across.
+priv fn Terminal.floor(t: Terminal, c: draw.Canvas, os: Os) -> (i64, u64) {
+    let cols = std.num.max((c.w - 24) * 32 / cell_width(os), 8).to_u64()
+    let total: i64 = 0
+    for line in t.lines { total += rows_of(line, cols) }
+    let live = rows_of("${t.asking(os)}${t.input} ", cols)
+    let shown = (c.h - 16) / ROW
+    (8 + (std.num.min(shown, total + live) + t.back - live) * ROW, cols)
+}
+
+priv fn Terminal.spot(t: Terminal, x: i64, y: i64, c: draw.Canvas, os: Os) -> Spot {
+    let (top, cols) = t.floor(c, os)
+    let i = t.lines.len()
+    while i > 0 && y < top {
+        i -= 1
+        top -= rows_of(t.lines[i], cols) * ROW
+    }
+    let row = std.num.max(y - top, 0) / ROW
+    let across = std.num.clamp((x - 12) * 32 / cell_width(os), 0, cols.to_i64())
+    Spot { line: i, col: std.num.min(row.to_u64() * cols + across.to_u64(), visible(t.line(i))) }
+}
+
+priv fn Terminal.mark_word(mut t: Terminal, at: Spot) {
+    let all = bare_chars(t.line(at.line))
+    let (from, to) = (at.col, at.col)
+    while from > 0 && all[from - 1] != ' ' { from -= 1 }
+    while to < all.len() && all[to] != ' ' { to += 1 }
+    t.marked = .Some((Spot { line: at.line, col: from }, Spot { line: at.line, col: to }))
+}
+
+/// The marked columns of a line, the second one past the end.
+priv fn Terminal.marked_in(t: Terminal, line: u64) -> (u64, u64) {
+    let .Some(marked) = t.marked else { return (0, 0) }
+    let back = marked.1.line < marked.0.line || marked.1.line == marked.0.line && marked.1.col < marked.0.col
+    let (a, b) = if back { (marked.1, marked.0) } else { marked }
+    if line < a.line || line > b.line { return (0, 0) }
+    (if line == a.line { a.col } else { 0 }, if line == b.line { b.col } else { visible(t.line(line)) })
+}
+
+priv fn Terminal.marked_text(t: Terminal) -> str {
+    let .Some(marked) = t.marked else { return "" }
+    let out = ""
+    let last = std.num.max(marked.0.line, marked.1.line)
+    for i in std.num.min(marked.0.line, marked.1.line)..last + 1 {
+        let (from, to) = t.marked_in(i)
+        let all = bare_chars(t.line(i))
+        for k in from..std.num.min(to, all.len()) { out.push_scalar(all[k]) }
+        if i < last { out.push("\n") }
+    }
+    out
+}
+
+// Finds an earlier command with these words in it, before the one at `from`.
+priv fn Terminal.seek(mut t: Terminal, words: str, from: u64) {
+    t.seeking = .Some(words.clone())
+    if words == "" { return }
+    let i = std.num.min(from, t.shell.history.len())
+    while i > 0 {
+        i -= 1
+        if t.shell.history[i].contains(words) { t.recall_line(i); return }
     }
 }
 
@@ -106,16 +204,37 @@ priv fn Terminal.type_key(mut t: Terminal, press: KeyPress, mut os: Os) needs { 
         .PageDown => { t.back = std.num.max(t.back - 10, 0); return }
         _ => t.back = 0
     }
+    if press.ctrl && press.key is .Char { c: 'c' | 'C' } {
+        let text = t.marked_text()
+        if text != "" { os.clip = text; t.marked = .None; return }
+    }
+    t.marked = .None
+    let words: Option<str> = if t.seeking is .Some(w) { .Some(w.clone()) } else { .None }
+    if words is .Some(w) {
+        match press.key {
+            .Char { c } => {
+                if press.ctrl { if c == 'r' { t.seek(w, t.recall) } else { t.seeking = .None }; return }
+                let longer = w.clone()
+                longer.push_scalar(c)
+                t.seek(longer, t.recall + 1)
+                return
+            }
+            .Backspace => { t.seek(w[..shell.left_of(w, w.len())].clone(), t.shell.history.len()); return }
+            .Escape => { t.seeking = .None; t.recall_line(t.shell.history.len()); return }
+            _ => t.seeking = .None
+        }
+    }
     match press.key {
         .Char { c } => {
             if !press.ctrl { let one = ""; one.push_scalar(c); t.insert(one); return }
+            if c == 'r' { t.recall = t.shell.history.len(); t.seeking = .Some("") }
             if c == 'l' { t.lines.clear() }
             if c == 'c' && t.waiting != 0 { os.cable.stack.drop_ask(t.waiting); t.waiting = 0 }
             if c == 'c' { t.print("${t.prompt()}${t.input}^C"); t.input = ""; t.at = 0 }
             if c == 'u' { t.input = t.input[t.at..].clone(); t.at = 0 }
             if c == 'a' { t.at = 0 }
             if c == 'e' { t.at = t.input.len() }
-            if c == 'v' { t.insert(os.clip) }
+            if c == 'v' || c == 'V' { t.insert(os.clip_line()) }
         }
         .Backspace => { let to = shell.left_of(t.input, t.at); t.input = "${t.input[..to]}${t.input[t.at..]}"; t.at = to }
         .Delete => t.input = "${t.input[..t.at]}${t.input[shell.right_of(t.input, t.at)..]}"
@@ -142,6 +261,9 @@ priv fn Terminal.enter(mut t: Terminal, mut os: Os) needs { Cpu } {
     let facts = facts()
     facts.network = os.cable.about()
     let reply = t.shell.run(line, mut os.files.fs, facts)
+    let past = t.shell.history.len()
+    if past > HISTORY_KEPT { t.shell.history.drop_front(past - HISTORY_KEPT) }
+    if line.trim() != "" { os.remember(HISTORY, "${join_lines(t.shell.history)}") }
     os.files.sync()
     t.recall = t.shell.history.len()
     t.print(reply.text)
@@ -171,6 +293,18 @@ priv fn Terminal.act(mut t: Terminal, act: shell.Act, mut os: Os) needs { Cpu } 
     }
 }
 
+// Colors the ground under the marked columns of a line.
+priv fn draw_mark(marked: (u64, u64), x: i64, y: i64, cols: u64, cell: i64, mut c: draw.Canvas) {
+    let (at, end) = marked
+    while at < end {
+        let stop = std.num.min((at / cols + 1) * cols, end)
+        let left = (at % cols).to_i64() * cell / 32
+        let right = ((stop - 1) % cols + 1).to_i64() * cell / 32
+        c.fill(draw.rect(x + left, y + (at / cols).to_i64() * ROW, right - left, ROW), DRIED)
+        at = stop
+    }
+}
+
 /// Draws one line wrapped at `cols`, bottom-up callers having counted its rows with `rows_of`.
 priv fn draw_line(line: str, x: i64, y: i64, cols: u64, cell: i64, mut c: draw.Canvas, mut os: Os) {
     let color = TEXT
@@ -192,6 +326,19 @@ priv fn draw_line(line: str, x: i64, y: i64, cols: u64, cell: i64, mut c: draw.C
     if run != "" { let _ = os.type_.text(mut c, MONO, 14, x + start.to_i64() * cell / 32, y + row * ROW, run, color) }
 }
 
+priv fn join_lines(all: Vec<str>) -> str {
+    let out = ""
+    for line in all { out.push("$line\n") }
+    out
+}
+
+// What stands before the typed text.
+priv fn Terminal.asking(t: Terminal, os: Os) -> str {
+    if t.waiting != 0 { return "${shell.DIM}waiting, ${shell.size_text(os.cable.stack.progress(t.waiting))} so far. ctrl+c gives up${shell.PLAIN} " }
+    if t.seeking is .Some(words) { return "${shell.RED}look back for \"$words\" ▸${shell.PLAIN} " }
+    t.prompt()
+}
+
 priv fn rows_of(line: str, cols: u64) -> i64 {
     let n: u64 = 0
     for ch in line.chars() { if ch > 3 { n += 1 } }
@@ -202,14 +349,15 @@ priv fn Terminal.draw(mut t: Terminal, mut c: draw.Canvas, mut os: Os) {
     c.fill(c.bounds(), INK)
     let cell = cell_width(os)
     let cols = std.num.max((c.w - 24) * 32 / cell, 8).to_u64()
-    let prompt = if t.waiting == 0 { t.prompt() } else { "${shell.DIM}waiting, ${shell.size_text(os.cable.stack.progress(t.waiting))} so far. ctrl+c gives up${shell.PLAIN} " }
+    let prompt = t.asking(os)
     let total: i64 = 0
     for line in t.lines { total += rows_of(line, cols) }
     let live = "$prompt${t.input}"
     total += rows_of("$live ", cols)
     let shown = (c.h - 16) / ROW
     t.back = std.num.clamp(t.back, 0, std.num.max(total - shown, 0))
-    let y = 8 + (std.num.min(shown, total) + t.back) * ROW - rows_of("$live ", cols) * ROW
+    let (y, _) = t.floor(c, os)
+    draw_mark(t.marked_in(t.lines.len()), 12, y, cols, cell, mut c)
     draw_line(live, 12, y, cols, cell, mut c, mut os)
     if t.blink % 2 == 0 {
         let col = visible(prompt) + visible(t.input[..t.at])
@@ -219,7 +367,7 @@ priv fn Terminal.draw(mut t: Terminal, mut c: draw.Canvas, mut os: Os) {
     while i > 0 && y > 0 - ROW {
         i -= 1
         y -= rows_of(t.lines[i], cols) * ROW
-        if y < c.h { draw_line(t.lines[i], 12, y, cols, cell, mut c, mut os) }
+        if y < c.h { draw_mark(t.marked_in(i), 12, y, cols, cell, mut c); draw_line(t.lines[i], 12, y, cols, cell, mut c, mut os) }
     }
 }
 

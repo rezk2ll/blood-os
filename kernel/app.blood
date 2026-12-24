@@ -36,6 +36,9 @@ pub struct Os {
     requests: Vec<Request>
 }
 
+/// The clipboard on one line, for places that hold no more.
+pub fn Os.clip_line(os: Os) -> str { std.text.replace(os.clip, "\n", " ").trim().clone() }
+
 /// Reads the settings file and does what it says.
 pub fn Os.tune(mut os: Os) needs { Cpu } {
     os.settings = shell.load_settings(os.files.fs, hand.names())

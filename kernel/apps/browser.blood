@@ -307,7 +307,7 @@ priv fn Browser.key(mut b: Browser, press: KeyPress, view: i64, mut os: Os) need
     if word is .Some(w) { b.find_key(w, press, view, os); return }
     if b.typing {
         match press.key {
-            .Char { c } => { if press.ctrl { if c == 'v' { b.address.push(os.clip) } } else { b.address.push_scalar(c) } }
+            .Char { c } => { if press.ctrl { if c == 'v' { b.address.push(os.clip_line()) } } else { b.address.push_scalar(c) } }
             .Backspace => b.address = drop_last(b.address)
             .Escape => { b.typing = false; b.address = b.url.clone() }
             .Enter => { let to = b.address.clone(); b.ahead.clear(); b.go(to, mut os) }
@@ -334,7 +334,7 @@ priv fn Browser.find_key(mut b: Browser, word: str, press: KeyPress, view: i64, 
     match press.key {
         .Escape => { b.finding = .None; b.found = -1; return }
         .Enter | .Down => if b.found >= 0 { from += 1 }
-        .Char { c } => { if press.ctrl { if c == 'v' { next.push(os.clip) } } else { next.push_scalar(c) } }
+        .Char { c } => { if press.ctrl { if c == 'v' { next.push(os.clip_line()) } } else { next.push_scalar(c) } }
         .Backspace => next = drop_last(next)
         _ => return
     }
