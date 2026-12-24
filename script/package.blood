@@ -1,0 +1,6 @@
+/// Programs in Lua: what they may call, and what they asked for. The kernel only draws and plays it.
+Package {
+    name: "script"
+    deps: [Dep { name: "lua", source: .Blood }, Dep { name: "vein" }]
+    caps: []
+}

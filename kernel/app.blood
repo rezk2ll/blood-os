@@ -61,9 +61,9 @@ pub fn Os.keep_settings(mut os: Os) needs { Cpu } {
 }
 
 @derive(Copy, Eq)
-pub enum Tool { Terminal, Files, Editor, Browser, Pictures, Planner, Drums, Bath, Leech, Vitals, Settings, About }
+pub enum Tool { Terminal, Files, Editor, Browser, Pictures, Planner, Drums, Bath, Leech, Lua, Vitals, Settings, About }
 
-const TOOLS: [Tool; 12] = [.Terminal, .Files, .Editor, .Browser, .Pictures, .Planner,.Drums, .Bath, .Leech, .Vitals, .Settings, .About]
+const TOOLS: [Tool; 13] = [.Terminal, .Files, .Editor, .Browser, .Pictures, .Planner, .Lua, .Drums, .Bath, .Leech, .Vitals, .Settings, .About]
 
 pub fn Tool.name(t: Tool) -> str {
     match t {
@@ -76,6 +76,7 @@ pub fn Tool.name(t: Tool) -> str {
         .Drums => "drums"
         .Bath => "bath"
         .Leech => "leech"
+        .Lua => "lua"
         .Vitals => "vitals"
         .Settings => "settings"
         .About => "about"
@@ -93,6 +94,7 @@ pub fn Tool.blurb(t: Tool) -> str {
         .Drums => "sixteen steps, seven wounds"
         .Bath => "pour, and watch it settle"
         .Leech => "thirsty, and it only grows"
+        .Lua => "programs of your own"
         .Vitals => "memory, frames and pulse"
         .Settings => "keyboard, clock, volume"
         .About => "what runs in these veins"
@@ -110,6 +112,7 @@ pub fn Tool.size(t: Tool) -> (i64, i64) {
         .Drums => (720, 380)
         .Bath => (720, 500)
         .Leech => (660, 460)
+        .Lua => (640, 440)
         .Vitals => (460, 330)
         .Settings => (560, 370)
         .About => (520, 380)
@@ -126,6 +129,7 @@ pub enum App {
     Drums(Drums)
     Bath(Bath)
     Leech(Leech)
+    Lua(Vessel)
     Vitals(Vitals)
     Settings(Tuning)
     About(About)
@@ -142,6 +146,7 @@ pub fn Tool.launch(t: Tool, path: str, mut os: Os) -> App needs { Cpu } {
         .Drums => .Drums(Drums.new())
         .Bath => .Bath(Bath.new())
         .Leech => .Leech(Leech.new(os))
+        .Lua => .Lua(Vessel.new(path, mut os))
         .Vitals => .Vitals(Vitals.new())
         .Settings => .Settings(Tuning.new())
         .About => .About(About.new())
@@ -156,6 +161,7 @@ pub fn App.path(app: App) -> str {
         .Editor(a) => a.path.clone()
         .Browser(a) => a.url.clone()
         .Pictures(a) => a.path.clone()
+        .Lua(a) => a.path.clone()
         _ => ""
     }
 }
@@ -174,6 +180,7 @@ pub fn App.on(mut app: App, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cp
         .Drums(a) => { a.on(e, mut c, mut os); app = .Drums(move a) }
         .Bath(a) => { a.on(e, mut c, mut os); app = .Bath(move a) }
         .Leech(a) => { a.on(e, mut c, mut os); app = .Leech(move a) }
+        .Lua(a) => { a.on(e, mut c, mut os); app = .Lua(move a) }
         .Vitals(a) => { a.on(e, mut c, mut os); app = .Vitals(move a) }
         .Settings(a) => { a.on(e, mut c, mut os); app = .Settings(move a) }
         .About(a) => { a.on(e, mut c, mut os); app = .About(move a) }

@@ -73,6 +73,7 @@ pub fn Files.mount() -> Files needs { Cpu } {
     let .Some(fs) = vein.Vein.open(FILES_SECTORS, first, second) else {
         let files = Files { fs: vein.Vein.format(FILES_SECTORS), disk }
         files.seed()
+        files.bring_programs()
         return files
     }
     while disk.present {
@@ -84,7 +85,23 @@ pub fn Files.mount() -> Files needs { Cpu } {
         disk.read(FILES_LBA + at + 1, mut data)
         if !fs.replay(head, data.view_of()[0..size]) { break }
     }
-    Files { fs, disk }
+    let files = Files { fs, disk }
+    files.bring_programs()
+    files
+}
+
+// Once per disk: programs that were thrown away stay away.
+priv fn Files.bring_programs(mut f: Files) needs { Cpu } {
+    if f.fs.exists("/state/programs") { return }
+    let now = unix_time()
+    try {
+        for folder in ["/state", "/home/programs"] { if !f.fs.exists(folder) { f.fs.make_folder(folder, now)? } }
+        for name in ["programs/veins.lua", "programs/pong.lua", "programs/words.lua"] {
+            if !f.fs.exists("/home/$name") { f.fs.write("/home/$name", asset(name), now)? }
+        }
+        f.fs.write("/state/programs", b"", now)?
+    } catch { vein.Refused { why } => log("programs: $why") }
+    f.sync()
 }
 
 /// Puts on the disk whatever the filesystem changed. Call it after every change.

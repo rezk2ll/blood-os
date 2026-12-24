@@ -783,6 +783,11 @@ priv fn formatter(mut a: Asm) {
     a.jump("format_next")
 }
 
+const THREADS: [str; 15] = [
+    "clock_gettime", "epoll_ctl", "eventfd", "nanosleep", "pthread_attr_destroy", "pthread_attr_init", "pthread_attr_setguardsize", "pthread_attr_setstacksize",
+    "pthread_create", "pthread_detach", "pthread_getcpuclockid", "pthread_join", "sched_getaffinity", "sysconf", "uname",
+]
+
 // One thread, no files: most of POSIX answers with a constant.
 priv fn system_calls(mut a: Asm) {
     for name in ["atexit", "close", "dlerror", "dlsym", "fcntl", "getauxval", "madvise", "mprotect", "pthread_atfork", "pthread_setspecific", "sched_yield", "getenv", "fflush"] {
@@ -810,6 +815,8 @@ priv fn system_calls(mut a: Asm) {
     entry(mut a, "__errno_location")
     a.set(32, .Ax, CPU_DATA + ERRNO)
     a.ret()
+    // The runtime starts threads to wait on a taken lock, and one core never finds a lock taken.
+    for name in THREADS { entry(mut a, name) }
     for name in ["_exit", "abort"] { entry(mut a, name) }
     a.jump("cpu_dead")
 
@@ -847,7 +854,7 @@ pub fn stub_symbols(a: Asm) -> Vec<str> {
     let public = ["memmove", "memcpy", "memset", "bcmp", "memcmp", "memchr", "strlen", "malloc", "posix_memalign", "munmap", "free", "malloc_usable_size", "realloc", "calloc", "mmap", "_setjmp", "_longjmp", "write", "snprintf", "dprintf", "atexit", "close", "dlerror", "dlsym", "fcntl", "getauxval", "madvise", "mprotect", "pthread_atfork", "pthread_setspecific", "sched_yield", "getenv", "fflush", "read", "open", "fstat", "getpid", "getppid", "getpagesize", "pthread_self", "pthread_key_create", "__errno_location", "_exit", "abort", "syscall", "environ"]
     let out: Vec<str> = []
     for name in a.names {
-        let c_name = for p in public { if p == name { break true } } else { false }
+        let c_name = for p in public { if p == name { break true } } else { for p in THREADS { if p == name { break true } } else { false } }
         if c_name || name.starts_with("cpu_") { out.push(name.clone()) }
     }
     out

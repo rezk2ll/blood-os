@@ -1,6 +1,6 @@
 namespace shell
 
-pub const COMMANDS: [(str, str); 45] = [
+pub const COMMANDS: [(str, str); 46] = [
     ("help", "this list"), ("ls", "what a folder holds"), ("cd", "go to a folder"), ("pwd", "where you are"),
     ("cat", "print files"), ("echo", "print words"), ("touch", "make an empty file"), ("mkdir", "make folders"),
     ("rm", "remove files and folders"), ("mv", "move or rename"), ("cp", "copy a file or a folder"), ("tree", "a folder and all below"),
@@ -10,7 +10,7 @@ pub const COMMANDS: [(str, str); 45] = [
     ("calc", "do sums"), ("date", "day and time"), ("plan", "the week ahead, or plan friday 9:30 call home"),("uptime", "since the last boot"), ("mem", "memory"),
     ("df", "disk space"), ("pulse", "the machine at a glance"), ("history", "what you typed"), ("clear", "wipe the screen"),
     ("open", "a tool, a file or an address"), ("edit", "edit a file"), ("set", "volume, keyboard, time zone, wallpaper"), ("say", "show a notice"), ("exit", "close the terminal"), ("reboot", "start again"), ("shutdown", "stop the heart"),
-    ("run", "the lines of a file, one by one"), ("net", "address and traffic"), ("ping", "is a machine alive"), ("fetch", "get a page or a file"), ("crash", "see how it dies"),
+    ("run", "the lines of a file, one by one"), ("lua", "a program, or a line of one"),("net", "address and traffic"), ("ping", "is a machine alive"), ("fetch", "get a page or a file"), ("crash", "see how it dies"),
 ]
 
 /// Whether the name of a file says it is a picture.
@@ -22,7 +22,38 @@ pub fn is_picture(path: str) -> bool {
 
 /// The tool that shows what is at this path.
 pub fn tool_for(path: str, fs: vein.Vein) -> str {
-    if fs.is_folder(path) { "files" } else if is_picture(path) { "pictures" } else if std.text.lower(path).ends_with(".html") { "browser" } else { "editor" }
+    let low = std.text.lower(path)
+    if fs.is_folder(path) { "files" } else if is_picture(path) { "pictures" } else if low.ends_with(".html") { "browser" } else if low.ends_with(".lua") { "lua" } else { "editor" }
+}
+
+// A program that draws gets a window. Any other prints here, with what came down the pipe in `input`.
+priv fn Shell.lua(s: Shell, words: Vec<str>, input: str, piped: bool, mut fs: vein.Vein, facts: Facts) -> Reply fails { vein.Refused } {
+    if words.len() < 2 { return Reply { text: "", act: .Open { tool: "lua", path: "" } } }
+    let path = vein.resolve(s.folder, words[1])
+    let is_file = words[1].ends_with(".lua")
+    let source = if is_file { std.text.from_utf8_lossy(fs.read(path)?) } else { join(words, 1, " ") }
+    let out = ""
+    let act: Act = .Nothing
+    try {
+        let program = script.Script.new(s.folder, facts.now)?
+        program.see(facts.now, 0, (0, 0), (0, 0))
+        if piped { program.set("input", script.text(input))? }
+        program.set("arg", script.list(if words.len() > 2 { words.view_of()[2..].to_vec() } else { [] }))?
+        let why = ""
+        try { out = if is_file { program.start(source, mut fs)? } else { program.say(source, mut fs)? } } catch { script.Broken { why: reason } => why = reason }
+        let printed = ""
+        for line in program.printed() { printed.push("$line\n") }
+        out = if out == "" { printed } else { "$printed$out\n" }
+        if why != "" { out.push("$RED$why$PLAIN\n") } else if is_file && program.has("draw") { return Reply { text: out, act: .Open { tool: "lua", path } } }
+        for ask in program.asks() {
+            match ask {
+                .Say { text } => act = .Say { text: text.clone() }
+                .Open { path: on } => act = .Open { tool: tool_for(on, fs), path: on.clone() }
+                _ => {}
+            }
+        }
+    } catch { script.Broken { why } => fail vein.Refused { why } }
+    Reply { text: out, act }
 }
 
 priv fn say(text: str) -> Reply { Reply { text: text.clone(), act: .Nothing } }
@@ -212,6 +243,7 @@ pub fn Shell.command(mut s: Shell, words: Vec<str>, input: str, piped: bool, mut
         let on = if tool == "browser" && !fs.exists(path) { what } else { path }
         return Reply { text: "", act: .Open { tool, path: on } }
     }
+    if name == "lua" { return s.lua(words, input, piped, mut fs, facts)? }
     if name == "run" { fail vein.Refused { why: "run: cannot be piped" } }
     if name == "net" { return say("${facts.network}\n") }
     if name == "ping" {

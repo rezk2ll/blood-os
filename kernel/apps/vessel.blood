@@ -1,0 +1,240 @@
+namespace kernel
+
+/// Runs a Lua program in a window, or listens to typed Lua when there is none.
+pub struct Vessel {
+    path: str
+    script: Option<script.Script>
+    source: Vec<u8>
+    strokes: Vec<script.Stroke>
+    printed: Vec<str>
+    typed: str
+    past: Vec<str>
+    recall: u64
+    broken: str
+    draws: bool
+    ticks: bool
+    size: (i64, i64)
+    mouse: (i64, i64)
+    last: u64
+    looked: u64
+    tidied: u64
+}
+
+priv enum Way { Source, Line { text: str }, Call { name: str } }
+
+const PRINTED_KEPT: u64 = 1000
+
+pub fn Vessel.new(path: str, mut os: Os) -> Vessel needs { Cpu } {
+    let v = Vessel {
+        path: path.clone(), script: .None, source: [], strokes: [], typed: "", past: [], recall: 0, broken: "", draws: false, ticks: false,
+        size: Tool.Lua.size(), mouse: (0, 0), last: os.now, looked: os.now, tidied: os.now,
+        printed: if path == "" { ["${shell.RED}lua${shell.PLAIN}  a sum, say(\"hi\"), play(\"kick\")", "open a .lua file and it runs in a window like this", ""] } else { [] },
+    }
+    v.start(mut os)
+    v
+}
+
+priv fn Vessel.start(mut v: Vessel, mut os: Os) needs { Cpu } {
+    v.broken = ""
+    v.draws = false
+    v.ticks = false
+    v.strokes.clear()
+    if v.path != "" { v.printed.clear() }
+    try {
+        let s = script.Script.new(if v.path == "" { "/home" } else { vein.parent(v.path) }, unix_time() * 1000 + os.now % 1000)?
+        v.script = .Some(move s)
+    } catch { script.Broken { why } => { v.broken = why; return } }
+    if v.path == "" { return }
+    try { v.source = os.files.fs.read(v.path)? } catch { vein.Refused { why } => { v.broken = why; return } }
+    v.enter(.Source, [], mut os)
+    let held = std.mem.replace(mut v.script, .None)
+    if move held is .Some(s) {
+        v.draws = s.has("draw")
+        v.ticks = s.has("tick")
+        v.script = .Some(move s)
+    }
+}
+
+// Every entry into the program goes through here, so what it printed and asked for is never lost.
+priv fn Vessel.enter(mut v: Vessel, way: Way, args: [lua.Value], mut os: Os) needs { Cpu } {
+    let held = std.mem.replace(mut v.script, .None)
+    let .Some(s) = move held else { return }
+    s.see(unix_time(), os.now, v.size, v.mouse)
+    let why = ""
+    let said = ""
+    try {
+        match way {
+            .Source => { let _ = s.start(std.text.from_utf8_lossy(v.source), mut os.files.fs)? }
+            .Line { text } => said = s.say(text, mut os.files.fs)?
+            .Call { name } => { if s.has(name) { s.call(name, args, mut os.files.fs)? } }
+        }
+    } catch { script.Broken { why: reason } => why = reason }
+    if os.files.fs.writes.len() > 0 { os.files.sync() }
+    for line in s.printed() { v.print(line) }
+    if said != "" { v.print(said) }
+    if why != "" { if v.path == "" { v.print("${shell.RED}$why") } else { v.broken = why } }
+    for ask in s.asks() { obey(ask, mut os) }
+    let drawn = s.strokes()
+    if drawn.len() > 0 { v.strokes = drawn }
+    // What each frame leaves behind would fill its memory in the end.
+    if os.now - v.tidied > 1000 { v.tidied = os.now; s.tidy() }
+    v.script = .Some(move s)
+}
+
+priv fn obey(ask: script.Ask, mut os: Os) needs { Cpu } {
+    match ask {
+        .Say { text } => os.requests.push(.Say { text: text.clone() })
+        .Close => os.requests.push(.CloseMe)
+        .Open { path } => {
+            let name = shell.tool_for(path, os.files.fs)
+            for t in TOOLS { if t.name() == name { os.requests.push(.Open { tool: t, path: path.clone() }) } }
+        }
+        .Play { sound: name, freq, volume } => {
+            let kind: sound.Kind = match name { "kick" => .Kick, "snare" => .Snare, "hat" => .Hat, "clap" => .Clap, "bass" => .Bass, "choir" => .Choir, _ => .Drip }
+            os.sound.mixer.now(kind, freq, volume)
+        }
+    }
+}
+
+priv fn Vessel.print(mut v: Vessel, text: str) {
+    for line in std.text.split(text, "\n") { v.printed.push(line.clone()) }
+    if v.printed.len() > PRINTED_KEPT { v.printed.drop_front(v.printed.len() - PRINTED_KEPT) }
+}
+
+priv fn key_name(k: Key) -> str {
+    match k {
+        .Char { c } => { if c == ' ' { "space" } else { let one = ""; one.push_scalar(c); std.text.lower(one) } }
+        .Up => "up"
+        .Down => "down"
+        .Left => "left"
+        .Right => "right"
+        .Enter => "enter"
+        .Escape => "escape"
+        .Backspace => "backspace"
+        .Tab => "tab"
+        .Delete => "delete"
+        _ => ""
+    }
+}
+
+pub fn Vessel.on(mut v: Vessel, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
+    v.size = (c.w, c.h)
+    if e is .Draw { v.draw(mut c, mut os); return }
+    if v.path == "" { v.listen(e, mut os); return }
+    match e {
+        .Tick => {
+            v.watch(mut os)
+            let dt = std.num.min(os.now - v.last, 100)
+            if v.broken != "" || dt < 8 || !v.draws && !v.ticks { return }
+            v.last = os.now
+            if v.ticks { v.poke("tick", [script.real(dt.to_f64() / 1000.0)], mut os) }
+            if v.draws { v.poke("draw", [], mut os) }
+        }
+        .Press { x, y } => v.point("press", x, y, mut os)
+        .Drag { x, y } => v.point("drag", x, y, mut os)
+        .Release { x, y } => v.point("release", x, y, mut os)
+        .Wheel { by } => v.poke("wheel", [script.count(by)], mut os)
+        .Type { press } => {
+            if press.down && press.key is .F { n: 5 } { v.start(mut os); os.redraw = true; return }
+            let name = key_name(press.key)
+            if name == "" { return }
+            let held = std.mem.replace(mut v.script, .None)
+            if move held is .Some(s) { s.hold(name, press.down); v.script = .Some(move s) }
+            if press.down { v.poke("key", [script.text(name)], mut os) }
+        }
+        .Draw => {}
+    }
+    os.redraw = true
+}
+
+priv fn Vessel.point(mut v: Vessel, name: str, x: i64, y: i64, mut os: Os) needs { Cpu } {
+    v.mouse = (x, y)
+    v.poke(name, [script.count(x), script.count(y)], mut os)
+}
+
+priv fn Vessel.poke(mut v: Vessel, name: str, args: [lua.Value], mut os: Os) needs { Cpu } {
+    if v.broken == "" { v.enter(.Call { name: name.clone() }, args, mut os) }
+}
+
+// Saving the file in the editor starts it again.
+priv fn Vessel.watch(mut v: Vessel, mut os: Os) needs { Cpu } {
+    if os.now - v.looked < 500 { return }
+    v.looked = os.now
+    let now = os.files.fs.read(v.path) ?? return
+    if std.bytes.eq(now, v.source) { return }
+    v.start(mut os)
+    os.redraw = true
+}
+
+priv fn Vessel.listen(mut v: Vessel, e: Event, mut os: Os) needs { Cpu } {
+    let .Type { press } = e else { return }
+    if !press.down { return }
+    match press.key {
+        .Char { c } => {
+            if !press.ctrl { v.typed.push_scalar(c) }
+            else if c == 'v' { v.typed.push(os.clip_line()) }
+            else if c == 'l' { v.printed.clear() }
+            else if c == 'u' { v.typed = "" }
+        }
+        .Backspace => v.typed = v.typed[..shell.left_of(v.typed, v.typed.len())].clone()
+        .Up => { if v.recall > 0 { v.recall -= 1; v.typed = v.past[v.recall].clone() } }
+        .Down => {
+            if v.recall < v.past.len() { v.recall += 1 }
+            v.typed = if v.recall < v.past.len() { v.past[v.recall].clone() } else { "" }
+        }
+        .Enter => {
+            let line = std.mem.replace(mut v.typed, "")
+            v.print("${shell.RED}▸ ${shell.PLAIN}$line")
+            if line.trim() != "" {
+                v.past.push(line.clone())
+                v.enter(.Line { text: line }, [], mut os)
+            }
+            v.recall = v.past.len()
+        }
+        _ => return
+    }
+    os.redraw = true
+}
+
+priv fn Vessel.draw(v: Vessel, mut c: draw.Canvas, mut os: Os) {
+    c.fill(c.bounds(), PANEL)
+    if v.strokes.len() > 0 { for s in v.strokes { lay(s, mut c, mut os) } } else {
+        let cols = std.num.max((c.w - 24) * 32 / cell_width(os), 8).to_u64()
+        let y = c.h - 8
+        if v.path == "" {
+            let live = "${shell.RED}▸ ${shell.PLAIN}${v.typed}▏"
+            let used: i64 = rows_of(live, cols)
+            for line in v.printed { used += rows_of(line, cols) }
+            y = std.num.min(y, 8 + used * ROW) - rows_of(live, cols) * ROW
+            draw_line(live, 12, y, cols, cell_width(os), mut c, mut os)
+        } else {
+            let used: i64 = 0
+            for line in v.printed { used += rows_of(line, cols) }
+            y = std.num.min(y, 8 + used * ROW)
+        }
+        let i = v.printed.len()
+        while i > 0 && y > 0 {
+            i -= 1
+            y -= rows_of(v.printed[i], cols) * ROW
+            draw_line(v.printed[i], 12, y, cols, cell_width(os), mut c, mut os)
+        }
+    }
+    if v.broken == "" { return }
+    let cols = std.num.max((c.w - 24) * 32 / cell_width(os), 8).to_u64()
+    let tall = rows_of(v.broken, cols) * ROW + 40
+    c.fill(draw.rect(0, c.h - tall, c.w, tall), INK)
+    c.fill(draw.rect(0, c.h - tall, c.w, 2), BLOOD)
+    draw_line("${shell.RED}${v.broken}", 12, c.h - tall + 10, cols, cell_width(os), mut c, mut os)
+    let _ = os.type_.text(mut c, MONO, 11, 12, c.h - 22, "it stopped here. save the file or press f5 to start again", MUTED)
+}
+
+priv fn lay(s: script.Stroke, mut c: draw.Canvas, mut os: Os) {
+    match s {
+        .Clear { color } => c.fill(c.bounds(), color)
+        .Rect { x, y, w, h, color } => c.fill(draw.rect(x, y, w, h), color)
+        .Disc { x, y, r, color } => c.disc(x, y, std.num.clamp(r, 0.0, 4000.0), color, 256)
+        .Drop { x, y, r, color } => c.drop(x, y, std.num.clamp(r, 0.0, 4000.0), color, 256)
+        .Line { x0, y0, x1, y1, width, color } => c.line(x0, y0, x1, y1, std.num.clamp(width, 0.5, 1000.0), color, 256)
+        .Text { x, y, text, color, size, font } => { let _ = os.type_.text(mut c, font, size, x, y, text, color) }
+    }
+}

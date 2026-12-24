@@ -1,0 +1,269 @@
+namespace script
+
+pub enum Stroke {
+    Clear { color: u32 }
+    Rect { x: i64, y: i64, w: i64, h: i64, color: u32 }
+    Disc { x: f32, y: f32, r: f32, color: u32 }
+    Drop { x: f32, y: f32, r: f32, color: u32 }
+    Line { x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: u32 }
+    Text { x: i64, y: i64, text: str, color: u32, size: u64, font: u64 }
+}
+
+/// What a script wants from the desktop.
+pub enum Ask {
+    Say { text: str }
+    Play { sound: str, freq: f32, volume: f32 }
+    Open { path: str }
+    Close
+}
+
+/// What the machine looks like from inside a script.
+pub struct World {
+    fs: vein.Vein
+    folder: str
+    /// Seconds since 1970, and milliseconds since the start.
+    now: u64
+    ms: u64
+    width: i64
+    height: i64
+    mouse: (i64, i64)
+    held: Vec<str>
+    strokes: Vec<Stroke>
+    asks: Vec<Ask>
+}
+
+/// A program and everything it remembers between calls.
+pub struct Script { vm: lua.Vm, world: World }
+
+pub struct Broken { why: str }
+
+const FUNCTIONS: [str; 20] = [
+    "clear", "rect", "disc", "drop", "line", "text", "width", "height", "mouse", "held",
+    "read", "write", "files", "remove", "say", "play", "open", "close", "now", "clock",
+]
+
+const MOST_STROKES: u64 = 20000
+
+// Enough to paint a whole window each frame, and too little to hang the desktop.
+const LIMITS: lua.Limits = lua.Limits { max_steps: 5_000_000, max_mem_bytes: 33_554_432 }
+
+const PRELUDE: str = "
+INK, PANEL, BLOOD, WET, DRIED, BONE, MUTED = 0x090909, 0x141414, 0xdc1f3a, 0xf46876, 0x5a0f1a, 0xf0f0f0, 0x7c7c7c
+function rgb(r, g, b)
+  local function byte(v) return math.floor(math.max(0, math.min(255, v))) end
+  return byte(r) * 65536 + byte(g) * 256 + byte(b)
+end
+"
+
+priv fn number(args: [lua.Value], i: u64, name: str) -> f64 fails { lua.Error } {
+    if i < args.len() && args[i] is .Num(n) && std.f64.is_finite(n) { return std.num.clamp(n, -1000000000.0, 1000000000.0) }
+    fail lua.Error.host("$name needs a number in place ${i + 1}")
+}
+
+priv fn number_or(args: [lua.Value], i: u64, name: str, other: f64) -> f64 fails { lua.Error } {
+    if i >= args.len() || args[i] is .Nil { other } else { number(args, i, name)? }
+}
+
+priv fn color(args: [lua.Value], i: u64, name: str) -> u32 fails { lua.Error } {
+    std.num.clamp(number_or(args, i, name, 15790320.0)?, 0.0, 16777215.0).to_u32()
+}
+
+priv fn words(args: [lua.Value], i: u64, name: str) -> str fails { lua.Error } {
+    if i < args.len() {
+        if args[i] is .Str(b) { return std.text.from_utf8_lossy(b) }
+        if args[i] is .Num(n) { return if n == std.f64.trunc(n) && n.abs() < 1000000000000000.0 { "${n.to_i64()}" } else { "$n" } }
+    }
+    fail lua.Error.host("$name needs text in place ${i + 1}")
+}
+
+priv fn whole(v: f64) -> i64 { std.f64.floor(v).to_i64() }
+
+// Answers one call. Everything a script can reach goes through here.
+priv fn World.call(mut w: World, name: str, args: [lua.Value]) -> Vec<lua.Value> fails { lua.Error } {
+    if w.strokes.len() > MOST_STROKES { fail lua.Error.host("too much to draw") }
+    match name {
+        "clear" => { w.strokes.clear(); w.strokes.push(.Clear { color: if args.len() == 0 { 0x141414 } else { color(args, 0, name)? } }) }
+        "rect" => w.strokes.push(.Rect { x: whole(number(args, 0, name)?), y: whole(number(args, 1, name)?), w: whole(number(args, 2, name)?), h: whole(number(args, 3, name)?), color: color(args, 4, name)? })
+        "disc" => w.strokes.push(.Disc { x: number(args, 0, name)?.to_f32(), y: number(args, 1, name)?.to_f32(), r: number(args, 2, name)?.to_f32(), color: color(args, 3, name)? })
+        "drop" => w.strokes.push(.Drop { x: number(args, 0, name)?.to_f32(), y: number(args, 1, name)?.to_f32(), r: number(args, 2, name)?.to_f32(), color: color(args, 3, name)? })
+        "line" => w.strokes.push(.Line {
+            x0: number(args, 0, name)?.to_f32(), y0: number(args, 1, name)?.to_f32(), x1: number(args, 2, name)?.to_f32(), y1: number(args, 3, name)?.to_f32(),
+            color: color(args, 4, name)?, width: number_or(args, 5, name, 2.0)?.to_f32(),
+        })
+        "text" => {
+            let font: u64 = if args.len() > 5 { match words(args, 5, name)? { "bold" => 1, "heavy" => 2, _ => 0 } } else { 0 }
+            w.strokes.push(.Text {
+                x: whole(number(args, 0, name)?), y: whole(number(args, 1, name)?), text: words(args, 2, name)?, color: color(args, 3, name)?,
+                size: std.num.clamp(number_or(args, 4, name, 14.0)?, 6.0, 200.0).to_u64(), font,
+            })
+        }
+        "width" => return [lua.Value.from_i64(w.width)]
+        "height" => return [lua.Value.from_i64(w.height)]
+        "mouse" => return [lua.Value.from_i64(w.mouse.0), lua.Value.from_i64(w.mouse.1)]
+        "held" => return [.Bool(w.held.contains(words(args, 0, name)?))]
+        "read" => {
+            let data = w.fs.read(vein.resolve(w.folder, words(args, 0, name)?)) ?? return [.Nil]
+            return [.Str(move data)]
+        }
+        "write" => {
+            let path = vein.resolve(w.folder, words(args, 0, name)?)
+            if args.len() > 1 && args[1] is .Str(b) { w.put(path, b)? } else { w.put(path, words(args, 1, name)?)? }
+        }
+        "files" => {
+            let out: Vec<lua.Entry> = []
+            let n: i64 = 0
+            for e in w.fs.list(vein.resolve(w.folder, if args.len() == 0 { "" } else { words(args, 0, name)? })) {
+                n += 1
+                out.push(lua.Entry { key: lua.Value.from_i64(n), value: lua.Value.from_str(if e.folder { "${e.name}/" } else { e.name }) })
+            }
+            return [.Table(move out)]
+        }
+        "remove" => {
+            let path = vein.resolve(w.folder, words(args, 0, name)?)
+            try { w.fs.remove(path, w.now)? } catch { vein.Refused { why } => fail lua.Error.host(why) }
+        }
+        "say" => w.ask(.Say { text: words(args, 0, name)? })?
+        "play" => {
+            let volume = std.num.clamp(number_or(args, 2, name, 0.8)?, 0.0, 1.0).to_f32()
+            w.ask(.Play { sound: words(args, 0, name)?, freq: std.num.clamp(number_or(args, 1, name, 220.0)?, 20.0, 8000.0).to_f32(), volume })?
+        }
+        "open" => w.ask(.Open { path: vein.resolve(w.folder, words(args, 0, name)?) })?
+        "close" => w.ask(.Close)?
+        "now" => return [.Num(w.ms.to_f64() / 1000.0)]
+        "clock" => return [.Num(w.now.to_f64())]
+        _ => fail lua.Error.host("$name does nothing")
+    }
+    []
+}
+
+priv fn World.put(mut w: World, path: str, data: [u8]) fails { lua.Error } {
+    try { w.fs.write(path, data, w.now)? } catch { vein.Refused { why } => fail lua.Error.host(why) }
+}
+
+priv fn World.ask(mut w: World, move a: Ask) fails { lua.Error } {
+    if w.asks.len() >= 64 { fail lua.Error.host("one thing at a time") }
+    w.asks.push(move a)
+}
+
+priv layer Strings(world: std.sync.Shared<std.sync.Mutex<World>>): lua.Host {
+    fn call(name: str, args: [lua.Value]) -> Vec<lua.Value> fails { lua.Error } {
+        std.sync.Shared.with_mutex(world) { mut w => w.call(name, args)? }
+    }
+    fn print(_line: str) {}
+}
+
+/// Reads a program. Nothing of it runs before `start`.
+pub fn Script.new(folder: str, seed: u64) -> Script fails { Broken } {
+    try {
+        let vm = lua.Vm.with_limits(LIMITS)?
+        vm.set_seed(seed)
+        for name in FUNCTIONS { vm.register_fn(name)? }
+        let _ = vm.eval(PRELUDE)?
+        Script { vm: move vm, world: World.blank(folder) }
+    } catch { lua.Error { message, .. } => fail Broken { why: message } }
+}
+
+priv fn World.blank(folder: str) -> World {
+    World { fs: vein.Vein.format(0), folder: folder.clone(), now: 0, ms: 0, width: 0, height: 0, mouse: (0, 0), held: [], strokes: [], asks: [] }
+}
+
+/// Tells the script what the machine looks like now.
+pub fn Script.see(mut s: Script, now: u64, ms: u64, size: (i64, i64), mouse: (i64, i64)) {
+    s.world.now = now
+    s.world.ms = ms
+    s.world.width = size.0
+    s.world.height = size.1
+    s.world.mouse = mouse
+}
+
+pub fn Script.hold(mut s: Script, key: str, down: bool) {
+    s.world.held.retain({ k => k != key })
+    if down { s.world.held.push(key.clone()) }
+}
+
+/// Runs the text of a program, with the files it may touch. Gives back what it returned, as text.
+pub fn Script.start(mut s: Script, source: str, mut fs: vein.Vein) -> str fails { Broken } {
+    shown(s.enter(.Some(source.clone()), "", [], mut fs)?)
+}
+
+/// Runs one typed line. A bare expression gives its value.
+pub fn Script.say(mut s: Script, line: str, mut fs: vein.Vein) -> str fails { Broken } {
+    let asked = "return $line"
+    let reads = try { let _ = lua.compile(asked, LIMITS)?; true } catch { lua.Error { .. } => false }
+    s.start(if reads { asked } else { line }, mut fs)?
+}
+
+pub fn Script.set(mut s: Script, name: str, value: lua.Value) fails { Broken } {
+    try { s.vm.set_global(name, value)? } catch { lua.Error { message, .. } => fail Broken { why: message } }
+}
+
+pub fn list(words: Vec<str>) -> lua.Value {
+    let out: Vec<lua.Entry> = []
+    for i in 0..words.len() { out.push(lua.Entry { key: count(i.to_i64() + 1), value: text(words[i]) }) }
+    .Table(move out)
+}
+
+/// Calls a function of the program by its name.
+pub fn Script.call(mut s: Script, name: str, args: [lua.Value], mut fs: vein.Vein) fails { Broken } {
+    let _ = s.enter(.None, name, args, mut fs)?
+}
+
+// The interpreter can only reach a shared world, so the files and the rest go in one and come back after.
+priv fn Script.enter(mut s: Script, source: Option<str>, name: str, args: [lua.Value], mut fs: vein.Vein) -> lua.Value fails { Broken } {
+    std.mem.swap(mut s.world.fs, mut fs)
+    let blank = World.blank("")
+    let shared = std.sync.Shared.new_mutex(std.mem.replace(mut s.world, move blank))
+    let why = ""
+    let out: lua.Value = .Nil
+    try {
+        provide { Strings(shared) } {
+            out = if source is .Some(text) { s.vm.eval_with_host(text)? } else { s.vm.call_with_host(name, args)? }
+        }
+    } catch { lua.Error { message, .. } => why = if message == "" { "it broke" } else { message } }
+    std.sync.Shared.with_mutex(shared) { mut w => std.mem.swap(mut w, mut s.world) }
+    std.sync.Shared.release_mutex(move shared)
+    std.mem.swap(mut s.world.fs, mut fs)
+    if why != "" { fail Broken { why } }
+    out
+}
+
+pub fn Script.has(mut s: Script, name: str) -> bool {
+    let v = s.vm.get_global(name) ?? return false
+    v is .Function
+}
+
+/// Takes what was printed since the last time.
+pub fn Script.printed(mut s: Script) -> Vec<str> { s.vm.take_output() }
+
+/// Takes what was drawn since the last time.
+pub fn Script.strokes(mut s: Script) -> Vec<Stroke> { std.mem.replace(mut s.world.strokes, []) }
+
+pub fn Script.asks(mut s: Script) -> Vec<Ask> { std.mem.replace(mut s.world.asks, []) }
+
+/// Lets go of what the program no longer uses.
+pub fn Script.tidy(mut s: Script) { s.vm.collect() }
+
+pub fn text(s: str) -> lua.Value { lua.Value.from_str(s) }
+pub fn count(n: i64) -> lua.Value { lua.Value.from_i64(n) }
+pub fn real(n: f64) -> lua.Value { .Num(n) }
+
+priv fn shown(v: lua.Value) -> str {
+    match v {
+        .Nil => ""
+        .Bool(b) => "$b"
+        .Num(n) => if n == std.f64.trunc(n) && n.abs() < 1000000000000000.0 { "${n.to_i64()}" } else { "$n" }
+        .Str(b) => std.text.from_utf8_lossy(b)
+        .Function => "function"
+        .Table(all) => {
+            let out = "{"
+            for i in 0..all.len() {
+                if i > 0 { out.push(", ") }
+                if i == 100 { out.push("..."); break }
+                if !(all[i].key is .Num(_)) { out.push("${shown(all[i].key)} = ") }
+                out.push(shown(all[i].value))
+            }
+            out.push("}")
+            out
+        }
+    }
+}

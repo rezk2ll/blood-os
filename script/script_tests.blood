@@ -1,0 +1,76 @@
+namespace script
+
+priv fn files() -> vein.Vein {
+    let fs = vein.Vein.format(4096)
+    try { fs.make_folder("/home", 0)?; fs.write("/home/a.txt", "one\ntwo\n", 0)? } catch { vein.Refused { .. } => {} }
+    fs
+}
+
+priv fn run(source: str) -> str {
+    let fs = files()
+    try {
+        let s = Script.new("/home", 1)?
+        s.start(source, mut fs)?
+    } catch { Broken { why } => "! $why" }
+}
+
+test "values come back as text" {
+    assert run("return 2 ^ 10") == "1024"
+    assert run("return 1 / 4") == "0.25"
+    assert run("return {1, 'two', x = true}") == "{1, two, x = true}"
+    assert run("local a = 1") == ""
+    assert run("return rgb(255, 0, 300)") == "16711935"
+}
+
+test "a script reads and writes files, and they are given back" {
+    let fs = files()
+    let s = Script.new("/home", 1)?
+    assert s.start("write('b.txt', read('a.txt') .. 'three') return #files()", mut fs)? == "2"
+    assert fs.read("/home/b.txt")?.to_str()? == "one\ntwo\nthree"
+    assert run("return read('nope')") == ""
+    assert run("write('/no/such', 'x')").starts_with("! ")
+}
+
+test "files survive a script that breaks" {
+    let fs = files()
+    let s = Script.new("/home", 1)?
+    assert (try { s.start("error('no')", mut fs)? } catch { Broken { why } => why }).contains("no")
+    assert fs.exists("/home/a.txt")
+}
+
+test "a script draws, asks and is called again" {
+    let fs = files()
+    let s = Script.new("/home", 1)?
+    let _ = s.start("n = 0 function tick(dt) n = n + dt rect(1, 2, 3, 4, BLOOD) say('n is ' .. n) end", mut fs)?
+    assert s.has("tick")
+    assert !s.has("draw")
+    s.call("tick", [real(2.0)], mut fs)?
+    s.call("tick", [real(0.5)], mut fs)?
+    let drawn = s.strokes()
+    assert drawn.len() == 2
+    assert drawn[0] is .Rect { x: 1, y: 2, w: 3, h: 4, color: 0xdc1f3a }
+    let asked = s.asks()
+    assert (if asked[1] is .Say { text } { text.clone() } else { "" }) == "n is 2.5"
+    assert s.strokes().len() == 0
+}
+
+test "a typed line gives its value, and keeps what it sets" {
+    let fs = files()
+    let s = Script.new("/home", 1)?
+    assert s.say("x = 20", mut fs)? == ""
+    assert s.say("x * 2 + 2", mut fs)? == "42"
+    s.set("arg", list(["a", "b"]))?
+    assert s.say("arg[2]", mut fs)? == "b"
+}
+
+test "print, held keys and the end of patience" {
+    let fs = files()
+    let s = Script.new("/home", 1)?
+    s.hold("left", true)
+    let _ = s.start("print(held('left'), held('right'))", mut fs)?
+    assert s.printed() == ["true\tfalse"]
+    s.hold("left", false)
+    assert s.start("return held('left')", mut fs)? == "false"
+    assert run("while true do end").starts_with("! ")
+    assert run("rect('a')") == "! rect needs a number in place 1"
+}
