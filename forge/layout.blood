@@ -1,0 +1,49 @@
+namespace forge
+
+// Physical memory. The kernel reads the same addresses from `kernel/layout.blood`.
+pub const BOOT_INFO: u64 = 0x5000
+pub const E820_AT: u64 = 0x5100
+pub const E820_MAX: u64 = 64
+pub const VBE_INFO: u64 = 0x6000
+pub const VBE_MODE: u64 = 0x6200
+pub const STAGE2_AT: u64 = 0x8000
+pub const BOUNCE_AT: u64 = 0x20000
+pub const CPU_DATA: u64 = 0x40000
+pub const KEY_RING: u64 = 0x41000
+pub const MOUSE_RING: u64 = 0x42000
+pub const IDT_AT: u64 = 0x44000
+pub const TSS_AT: u64 = 0x45000
+pub const GDT_AT: u64 = 0x45100
+pub const IRQ_STACK_TOP: u64 = 0x4f000
+pub const PRINT_LOG: u64 = 0x50000
+pub const FAULT_STACK_TOP: u64 = 0x5f000
+pub const TLS_AT: u64 = 0x60000
+pub const TLS_SIZE: u64 = 0x10000
+pub const PAGING_AT: u64 = 0x70000
+pub const KERNEL_AT: u64 = 0x100000
+pub const BUNDLE_AT: u64 = 0x800000
+pub const STACK_TOP: u64 = 0x1400000
+
+// Offsets inside CPU_DATA.
+pub const TICKS: u64 = 0x00
+pub const KEY_HEAD: u64 = 0x08
+pub const MOUSE_HEAD: u64 = 0x0c
+pub const TSC_BASE: u64 = 0x10
+/// Nanoseconds per TSC tick, 32.32 fixed point.
+pub const TSC_SCALE: u64 = 0x18
+pub const ERRNO: u64 = 0x20
+pub const LOG_LEN: u64 = 0x28
+pub const RANDOM: u64 = 0x30
+pub const HEAP_NEXT: u64 = 0x40
+pub const HEAP_END: u64 = 0x48
+pub const HEAP_LIVE: u64 = 0x50
+pub const FREE_LISTS: u64 = 0x100
+/// Vector, error code, rip, cs, flags, rsp, cr2 and a "set" flag of the last CPU exception.
+pub const FAULT: u64 = 0x800
+
+// Disk, in 512-byte sectors.
+pub const STAGE2_LBA: u64 = 1
+pub const STAGE2_SECTORS: u64 = 32
+pub const KERNEL_LBA: u64 = 64
+pub const DISK_LBA: u64 = 32768
+pub const IMAGE_SECTORS: u64 = 131072

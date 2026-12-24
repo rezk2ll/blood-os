@@ -1,0 +1,388 @@
+namespace forge
+
+/// What the second stage has to know about the linked kernel.
+@derive(Copy)
+pub struct BootPlan {
+    kernel_sectors: u64
+    bundle_lba: u64
+    bundle_sectors: u64
+    bss_start: u64
+    bss_end: u64
+    tls_start: u64
+    tls_file_size: u64
+    tls_size: u64
+    entry: u64
+}
+
+const CODE32: u64 = 0x08
+const DATA: u64 = 0x10
+const CODE64: u64 = 0x18
+const LOAD_CHUNK: u64 = 64
+
+/// The 512-byte boot sector: loads the second stage with BIOS extended reads and jumps to it.
+pub fn boot_sector() -> Vec<u8> fails { UndefinedLabel } {
+    let a = Asm.new(16, 0x7c00)
+    a.cli()
+    a.cld()
+    a.alu(.Xor, 16, .Ax, .Ax)
+    a.load_seg(.Ds, .Ax)
+    a.load_seg(.Es, .Ax)
+    a.load_seg(.Ss, .Ax)
+    a.set(16, .Sp, 0x7c00)
+    a.jump_far(0, "flat", false)
+    a.label("flat")
+    a.sti()
+    a.set_label(.Si, "packet")
+    a.set(8, .Sp, 0x42) // ah
+    a.int(0x13)
+    a.jump_if(.B, "failed")
+    a.jump_far(0, "stage2", false)
+    a.label("failed")
+    a.set_label(.Si, "message")
+    a.label("print")
+    a.lodsb()
+    a.test(8, .Ax, .Ax)
+    a.jump_if(.E, "stop")
+    a.set(8, .Sp, 0x0e) // ah
+    a.set(16, .Bx, 7)
+    a.int(0x10)
+    a.jump("print")
+    a.label("stop")
+    a.hlt()
+    a.jump("stop")
+    a.align(4)
+    a.label("packet")
+    a.word(0x10)
+    a.word(STAGE2_SECTORS)
+    a.word(STAGE2_AT)
+    a.word(0)
+    a.qword(STAGE2_LBA)
+    a.label("message")
+    a.text("BloodOS: cannot read the boot disk")
+    a.labels.insert("stage2", STAGE2_AT - 0x7c00)
+    a.pad_to(510)
+    a.word(0xaa55)
+    a.finish()?
+}
+
+/// Real mode to long mode: memory map, kernel and bundle load, video mode, paging, thread storage.
+pub fn second_stage(plan: BootPlan) -> Vec<u8> fails { UndefinedLabel } {
+    let a = Asm.new(16, STAGE2_AT)
+    a.cli()
+    a.store_at(8, "drive", .Dx)
+    a.set(16, .Di, BOOT_INFO)
+    a.set(16, .Cx, 0x80)
+    a.alu(.Xor, 16, .Ax, .Ax)
+    a.rep_stos(16)
+    a.sti()
+    enable_a20(mut a)
+    read_memory_map(mut a)
+    load_range(mut a, "kernel", KERNEL_LBA, KERNEL_AT, plan.kernel_sectors)
+    load_range(mut a, "bundle", plan.bundle_lba, BUNDLE_AT, plan.bundle_sectors)
+    set_video_mode(mut a)
+    a.cli()
+    a.lgdt_label("gdt_pointer")
+    a.read_cr(0, .Ax)
+    a.alu_imm(.Or, 32, .Ax, 1)
+    a.write_cr(0, .Ax)
+    a.jump_far(CODE32, "protected", true)
+
+    load_chunk(mut a)
+    find_mode(mut a)
+
+    a.bits = 32
+    enter_long_mode(mut a)
+    a.bits = 64
+    enter_kernel(mut a, plan)
+
+    a.align(8)
+    a.label("gdt")
+    a.qword(0)
+    a.qword(0x00cf9a000000ffff)
+    a.qword(0x00cf92000000ffff)
+    a.qword(0x00209a0000000000)
+    a.label("gdt_pointer")
+    a.word(31)
+    a.addr32("gdt")
+    a.align(4)
+    a.label("packet")
+    a.word(0x10)
+    a.label("packet_count")
+    a.word(0)
+    a.word(0)
+    a.word(BOUNCE_AT >> 4)
+    a.label("packet_lba")
+    a.qword(0)
+    a.label("target")
+    a.dword(0)
+    a.label("left")
+    a.word(0)
+    a.label("want_width")
+    a.word(0)
+    a.label("want_height")
+    a.word(0)
+    a.label("drive")
+    a.byte(0)
+    a.pad_to(STAGE2_SECTORS * 512)
+    a.finish()?
+}
+
+priv fn enable_a20(mut a: Asm) {
+    a.set(16, .Ax, 0x2401)
+    a.int(0x15)
+    a.input_port(0x92)
+    a.alu_imm(.Or, 8, .Ax, 2)
+    a.alu_imm(.And, 8, .Ax, 0xfe)
+    a.output_port(0x92)
+}
+
+priv fn read_memory_map(mut a: Asm) {
+    a.set(16, .Di, E820_AT)
+    a.alu(.Xor, 32, .Bx, .Bx)
+    a.alu(.Xor, 16, .Bp, .Bp)
+    a.label("e820")
+    a.set(32, .Ax, 0xe820)
+    a.set(32, .Dx, 0x534d4150)
+    a.set(32, .Cx, 24)
+    a.int(0x15)
+    a.jump_if(.B, "e820_done")
+    a.alu_imm(.Cmp, 32, .Ax, 0x534d4150)
+    a.jump_if(.Ne, "e820_done")
+    a.alu_imm(.Add, 16, .Bp, 1)
+    a.alu_imm(.Add, 16, .Di, 24)
+    a.alu_imm(.Cmp, 16, .Bp, E820_MAX)
+    a.jump_if(.Ae, "e820_done")
+    a.test(32, .Bx, .Bx)
+    a.jump_if(.Ne, "e820")
+    a.label("e820_done")
+    a.store(16, abs(BOOT_INFO), .Bp)
+}
+
+priv fn load_range(mut a: Asm, name: str, lba: u64, dst: u64, sectors: u64) {
+    a.set(32, .Ax, lba)
+    a.store_at(32, "packet_lba", .Ax)
+    a.set(32, .Ax, dst)
+    a.store_at(32, "target", .Ax)
+    a.set(16, .Ax, sectors)
+    a.store_at(16, "left", .Ax)
+    a.label("load_$name")
+    a.load_at(16, .Ax, "left")
+    a.test(16, .Ax, .Ax)
+    a.jump_if(.E, "loaded_$name")
+    a.call("load_chunk")
+    a.jump("load_$name")
+    a.label("loaded_$name")
+}
+
+// Reads up to 64 sectors below 1 MiB, then copies them above it with 4 GiB segment limits.
+// The BIOS may reload the segments, so the limits are set again for every chunk.
+priv fn load_chunk(mut a: Asm) {
+    a.label("load_chunk")
+    a.alu_imm(.Cmp, 16, .Ax, LOAD_CHUNK)
+    a.jump_if(.Be, "chunk_size")
+    a.set(16, .Ax, LOAD_CHUNK)
+    a.label("chunk_size")
+    a.store_at(16, "packet_count", .Ax)
+    a.set_label(.Si, "packet")
+    a.set(8, .Sp, 0x42) // ah
+    a.load_at(8, .Dx, "drive")
+    a.int(0x13)
+    a.label("disk_failed")
+    a.jump_if(.B, "disk_failed")
+    a.cli()
+    a.push_seg(.Ds)
+    a.push_seg(.Es)
+    a.lgdt_label("gdt_pointer")
+    a.read_cr(0, .Ax)
+    a.alu_imm(.Or, 8, .Ax, 1)
+    a.write_cr(0, .Ax)
+    a.set(16, .Bx, DATA)
+    a.load_seg(.Ds, .Bx)
+    a.load_seg(.Es, .Bx)
+    a.alu_imm(.And, 8, .Ax, 0xfe)
+    a.write_cr(0, .Ax)
+    a.pop_seg(.Es)
+    a.pop_seg(.Ds)
+    a.sti()
+    a.alu(.Xor, 32, .Cx, .Cx)
+    a.load_at(16, .Cx, "packet_count")
+    a.mov(32, .Bx, .Cx)
+    a.shl(32, .Cx, 7)
+    a.set(32, .Si, BOUNCE_AT)
+    a.load_at(32, .Di, "target")
+    a.addr32_prefix()
+    a.rep_movs(32)
+    a.store_at(32, "target", .Di)
+    a.load_at(32, .Ax, "packet_lba")
+    a.alu(.Add, 32, .Ax, .Bx)
+    a.store_at(32, "packet_lba", .Ax)
+    a.load_at(16, .Ax, "left")
+    a.alu(.Sub, 16, .Ax, .Bx)
+    a.store_at(16, "left", .Ax)
+    a.ret()
+}
+
+priv fn set_video_mode(mut a: Asm) {
+    for size in [(1280u64, 800u64), (1280u64, 720u64), (1024u64, 768u64), (800u64, 600u64)] {
+        a.set(16, .Ax, size.0)
+        a.store_at(16, "want_width", .Ax)
+        a.set(16, .Ax, size.1)
+        a.store_at(16, "want_height", .Ax)
+        a.call("find_mode")
+        a.jump_if(.Ae, "mode_found")
+    }
+    a.jump("mode_done")
+    a.label("mode_found")
+    a.mov(16, .Bx, .Cx)
+    a.alu_imm(.Or, 16, .Bx, 0x4000)
+    a.set(16, .Ax, 0x4f02)
+    a.int(0x10)
+    a.load(32, .Ax, abs(VBE_MODE + 0x28))
+    a.store(32, abs(BOOT_INFO + 8), .Ax)
+    a.load_zext(16, .Ax, abs(VBE_MODE + 0x10))
+    a.store(32, abs(BOOT_INFO + 0x10), .Ax)
+    a.load_zext(16, .Ax, abs(VBE_MODE + 0x12))
+    a.store(32, abs(BOOT_INFO + 0x14), .Ax)
+    a.load_zext(16, .Ax, abs(VBE_MODE + 0x14))
+    a.store(32, abs(BOOT_INFO + 0x18), .Ax)
+    a.label("mode_done")
+}
+
+// Returns the wanted 32-bit linear mode in cx, or carry when the card has none.
+priv fn find_mode(mut a: Asm) {
+    a.label("find_mode")
+    a.set(16, .Di, VBE_INFO)
+    a.store_imm(32, abs(VBE_INFO), 0x32454256)
+    a.set(16, .Ax, 0x4f00)
+    a.int(0x10)
+    a.alu_imm(.Cmp, 16, .Ax, 0x4f)
+    a.jump_if(.Ne, "mode_none")
+    a.load(16, .Si, abs(VBE_INFO + 0x0e))
+    a.load(16, .Ax, abs(VBE_INFO + 0x10))
+    a.load_seg(.Fs, .Ax)
+    a.label("mode_next")
+    a.byte(0x64) // fs:
+    a.load(16, .Cx, at(.Si, 0))
+    a.alu_imm(.Add, 16, .Si, 2)
+    a.alu_imm(.Cmp, 16, .Cx, 0xffff)
+    a.jump_if(.E, "mode_none")
+    a.push(.Si)
+    a.set(16, .Di, VBE_MODE)
+    a.set(16, .Ax, 0x4f01)
+    a.int(0x10)
+    a.pop(.Si)
+    a.alu_imm(.Cmp, 16, .Ax, 0x4f)
+    a.jump_if(.Ne, "mode_next")
+    a.load(16, .Ax, abs(VBE_MODE))
+    a.alu_imm(.And, 16, .Ax, 0x81)
+    a.alu_imm(.Cmp, 16, .Ax, 0x81)
+    a.jump_if(.Ne, "mode_next")
+    a.alu_mem(.Cmp, 8, abs(VBE_MODE + 0x19), 32)
+    a.jump_if(.Ne, "mode_next")
+    a.load_at(16, .Ax, "want_width")
+    a.alu_load(.Cmp, 16, .Ax, abs(VBE_MODE + 0x12))
+    a.jump_if(.Ne, "mode_next")
+    a.load_at(16, .Ax, "want_height")
+    a.alu_load(.Cmp, 16, .Ax, abs(VBE_MODE + 0x14))
+    a.jump_if(.Ne, "mode_next")
+    a.byte(0xf8) // clc
+    a.ret()
+    a.label("mode_none")
+    a.byte(0xf9) // stc
+    a.ret()
+}
+
+// Identity-maps the first 4 GiB with 2 MiB pages.
+priv fn enter_long_mode(mut a: Asm) {
+    a.label("protected")
+    a.set(16, .Ax, DATA)
+    a.load_seg(.Ds, .Ax)
+    a.load_seg(.Es, .Ax)
+    a.load_seg(.Ss, .Ax)
+    a.set(32, .Sp, 0x7c00)
+    a.set(32, .Di, PAGING_AT)
+    a.set(32, .Cx, 0x6000 / 4)
+    a.alu(.Xor, 32, .Ax, .Ax)
+    a.rep_stos(32)
+    a.store_imm(32, abs(PAGING_AT), PAGING_AT + 0x1003)
+    for i in 0..4u64 {
+        a.store_imm(32, abs(PAGING_AT + 0x1000 + i * 8), PAGING_AT + 0x2003 + i * 0x1000)
+    }
+    a.set(32, .Di, PAGING_AT + 0x2000)
+    a.set(32, .Ax, 0x83)
+    a.set(32, .Cx, 2048)
+    a.label("map")
+    a.store(32, at(.Di, 0), .Ax)
+    a.alu_imm(.Add, 32, .Ax, 0x200000)
+    a.alu_imm(.Add, 32, .Di, 8)
+    a.alu_imm(.Sub, 32, .Cx, 1)
+    a.jump_if(.Ne, "map")
+    a.read_cr(4, .Ax)
+    a.alu_imm(.Or, 32, .Ax, 0x620) // PAE, SSE state, SSE exceptions
+    a.write_cr(4, .Ax)
+    a.set(32, .Ax, PAGING_AT)
+    a.write_cr(3, .Ax)
+    a.set(32, .Cx, 0xc0000080)
+    a.rdmsr()
+    a.alu_imm(.Or, 32, .Ax, 0x100)
+    a.wrmsr()
+    a.read_cr(0, .Ax)
+    a.alu_imm(.And, 32, .Ax, 0xfffffffb) // no x87 emulation
+    a.alu_imm(.Or, 32, .Ax, 0x80000002)
+    a.write_cr(0, .Ax)
+    a.jump_far(CODE64, "long", true)
+}
+
+priv fn enter_kernel(mut a: Asm, plan: BootPlan) {
+    a.label("long")
+    a.set(64, .Sp, STACK_TOP)
+    a.alu(.Xor, 32, .Ax, .Ax)
+    a.load_seg(.Fs, .Ax)
+    a.load_seg(.Gs, .Ax)
+    a.fninit()
+    a.cld()
+
+    a.set(32, .Ax, 1)
+    a.cpuid()
+    a.shr(32, .Cx, 28)
+    a.alu_imm(.And, 32, .Cx, 1)
+    a.jump_if(.E, "no_avx")
+    a.read_cr(4, .Ax)
+    a.alu_imm(.Or, 64, .Ax, 1 << 18)
+    a.write_cr(4, .Ax)
+    a.alu(.Xor, 32, .Cx, .Cx)
+    a.alu(.Xor, 32, .Dx, .Dx)
+    a.set(32, .Ax, 7)
+    a.xsetbv()
+    a.label("no_avx")
+
+    a.alu(.Xor, 32, .Ax, .Ax)
+    a.set(64, .Di, CPU_DATA)
+    a.set(64, .Cx, 0x20000 / 8)
+    a.rep_stos(64)
+    a.set(64, .Di, TLS_AT)
+    a.set(64, .Cx, TLS_SIZE / 8)
+    a.rep_stos(64)
+    a.set(64, .Di, plan.bss_start)
+    a.set(64, .Cx, plan.bss_end - plan.bss_start)
+    a.rep_stos(8)
+
+    // The thread block ends at the thread pointer, which points to itself.
+    let thread = TLS_AT + TLS_SIZE - 0x1000
+    a.set(64, .Si, plan.tls_start)
+    a.set(64, .Di, thread - plan.tls_size)
+    a.set(64, .Cx, plan.tls_file_size)
+    a.rep_movs(8)
+    a.set(64, .Ax, thread)
+    a.store(64, abs(thread), .Ax)
+    a.set(32, .Cx, 0xc0000100)
+    a.alu(.Xor, 32, .Dx, .Dx)
+    a.wrmsr()
+
+    a.set(64, .Ax, plan.entry)
+    a.call_reg(.Ax)
+    a.label("halt")
+    a.cli()
+    a.hlt()
+    a.jump("halt")
+}
