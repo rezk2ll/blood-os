@@ -28,7 +28,9 @@ pub struct Desk {
     notice: str
     notice_at: u64
     title_click: u64
+    /// When the intro started, or 0 once it is skipped.
     born: u64
+    greeted: bool
     next_frame: u64
     frames: u64
     second: u64
@@ -42,7 +44,7 @@ pub fn Desk.new(move screen: Screen) -> Desk needs { Cpu } {
         os: Os { type_: load_type(), files: Files.mount(), sound: Speaker.start(), clip: "", now: now_ms(), fps: 0, redraw: false, requests: [] },
         windows: [], next_id: 1, focused: 0, grab: .Nothing, drawer: Drawer.new(), rite: .None, held: (false, false),
         pointer: Pointer { x: w / 2, y: h / 2, left: false, right: false, wheel: 0 },
-        notice: "", notice_at: 0, title_click: 0, born: now_ms(), next_frame: 0, frames: 0, second: 0,
+        notice: "", notice_at: 0, title_click: 0, born: now_ms(), greeted: false,next_frame: 0, frames: 0, second: 0,
     }
 }
 
@@ -102,6 +104,7 @@ priv fn Desk.toggle_full(mut d: Desk, i: u64) {
 }
 
 pub fn Desk.key(mut d: Desk, press: KeyPress) needs { Cpu } {
+    if !d.greeted { if press.down { d.born = 0 }; return }
     if d.rite is .Some(_) {
         if press.down && press.key is .Escape { d.rite = .None; d.os.sound.mixer.hush() }
         return
@@ -272,6 +275,12 @@ pub fn Desk.frame(mut d: Desk) -> bool needs { Cpu } {
         d.frames = 0
         d.second = now
     }
+    if now - d.born < INTRO_MS {
+        d.intro(now - d.born)
+        d.screen.present(d.canvas)
+        return true
+    }
+    if !d.greeted { d.greeted = true; d.open(.Terminal, "") }
     if d.rite is .Some(rite) {
         if rite.over(d.os) { d.rite = .None } else {
             rite.show(mut d.canvas, mut d.os)
