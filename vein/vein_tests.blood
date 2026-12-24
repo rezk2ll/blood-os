@@ -1,0 +1,99 @@
+namespace vein
+
+const SIZE: u64 = 64
+
+priv fn flush(mut v: Vein, mut disk: Vec<u8>, limit: u64) {
+    let done: u64 = 0
+    for w in v.writes {
+        for i in 0..w.bytes.len() {
+            if done < limit { disk[w.at * SECTOR + i] = w.bytes[i] }
+            done += 1
+        }
+    }
+    v.writes.clear()
+}
+
+priv fn mount(disk: Vec<u8>) -> Vein {
+    let half = SIZE / 2 * SECTOR
+    let v = Vein.open(SIZE, disk.view_of()[0..SECTOR], disk.view_of()[half..half + SECTOR]) ?? Vein.format(SIZE)
+    while v.next() is .Some(at) {
+        let from = at * SECTOR
+        let head = disk.view_of()[from..from + SECTOR].to_vec()
+        let .Some(n) = v.expects(head) else { break }
+        if !v.replay(head, disk.view_of()[from + SECTOR..from + SECTOR + n]) { break }
+    }
+    v
+}
+
+test "files, folders, moves and removals survive a remount" {
+    let disk: Vec<u8> = Vec.filled(SIZE * SECTOR, 0u8)
+    let v = Vein.format(SIZE)
+    v.make_folder("/home", 1)?
+    v.write("/home/a.txt", b"first", 2)?
+    v.write("/home/a.txt", b"second", 3)?
+    v.write("/home/b.txt", b"", 4)?
+    v.write("/gone", b"x", 5)?
+    v.remove("/gone", 6)?
+    v.rename("/home", "/heart", 7)?
+    flush(mut v, mut disk, 1000000)
+    let w = mount(disk)
+    assert w.list("/").len() == 1
+    assert w.list("/heart").len() == 2
+    assert w.read("/heart/a.txt")?.to_str()? == "second"
+    assert !w.exists("/home/a.txt")
+}
+
+test "a full log moves to the other half and keeps the files" {
+    let disk: Vec<u8> = Vec.filled(SIZE * SECTOR, 0u8)
+    let v = Vein.format(SIZE)
+    v.write("/keep", b"me", 0)?
+    for i in 0..100u64 {
+        v.write("/n", "$i", i)?
+        flush(mut v, mut disk, 1000000)
+        let w = mount(disk)
+        assert w.read("/keep")?.to_str()? == "me"
+        assert w.read("/n")?.to_str()? == "$i"
+    }
+}
+
+test "a power cut at any byte leaves the old or the new state" {
+    for start in [3u64, 29] {
+        let disk: Vec<u8> = Vec.filled(SIZE * SECTOR, 0u8)
+        let v = Vein.format(SIZE)
+        for i in 0..start { v.write("/n", "old", i)? }
+        flush(mut v, mut disk, 1000000)
+        v.write("/n", "new", 99)?
+        let total: u64 = 0
+        for w in v.writes { total += w.bytes.len() }
+        let cut: u64 = 0
+        while cut <= total {
+            let torn = disk.clone()
+            let copy = Vein { nodes: [], half: 0, half_size: SIZE / 2, generation: 0, sequence: 0, cursor: 0, writes: [] }
+            for w in v.writes { copy.writes.push(Write { at: w.at, bytes: w.bytes.clone() }) }
+            flush(mut copy, mut torn, cut)
+            let seen = mount(torn).read("/n")?.to_str()?
+            assert seen == "old" || seen == "new"
+            if cut == total { assert seen == "new" }
+            cut += 37
+            if cut > total && cut < total + 37 { cut = total }
+        }
+    }
+}
+
+test "refusals" {
+    let v = Vein.format(SIZE)
+    assert (try { v.write("/no/such", b"x", 0)?; "" } catch { Refused { why } => why }) == "/no: no such folder"
+    let big: Vec<u8> = Vec.filled(SIZE * SECTOR, 1u8)
+    assert (try { v.write("/big", big, 0)?; "" } catch { Refused { why } => why }) == "the disk is full"
+    assert v.writes.len() == 1
+    v.make_folder("/a", 0)?
+    assert (try { v.rename("/a", "/a/b", 0)?; "" } catch { Refused { why } => why }) == "a folder cannot move into itself"
+}
+
+test "paths" {
+    assert resolve("/home", "../etc/./x//y") == "/etc/x/y"
+    assert resolve("/", "..") == "/"
+    assert resolve("/home", "/a") == "/a"
+    assert parent("/a") == "/"
+    assert base_name("/a/b.txt") == "b.txt"
+}

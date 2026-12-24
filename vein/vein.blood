@@ -1,0 +1,267 @@
+namespace vein
+
+pub const SECTOR: u64 = 512
+const MAGIC: u32 = 0x4e494556
+const PATH_AT: u64 = 48
+const PATH_MAX: u64 = 400
+
+@derive(Copy, Eq)
+priv enum Kind { Head, File, Folder, Remove, Move }
+
+pub struct Refused { why: str }
+
+pub struct Node { path: str, folder: bool, data: Vec<u8>, changed: u64 }
+
+pub struct Entry { name: str, folder: bool, size: u64, changed: u64 }
+
+/// Bytes to put on the disk, starting at sector `at`.
+pub struct Write { at: u64, bytes: Vec<u8> }
+
+/// Every change is a record appended to a log, and the tree in memory is that log replayed.
+/// The disk has two halves. When one fills up, the live files move to the other, whose head
+/// record goes last, so a power cut at any point leaves one complete log.
+pub struct Vein {
+    nodes: Vec<Node>
+    half: u64
+    half_size: u64
+    generation: u64
+    sequence: u64
+    cursor: u64
+    writes: Vec<Write>
+}
+
+priv fn get32(b: [u8], at: u64) -> u32 {
+    let v: u32 = 0
+    for i in 0..4u64 { v |= b[at + i].to_u32() << (i * 8).to_u32() }
+    v
+}
+
+priv fn get64(b: [u8], at: u64) -> u64 { get32(b, at).to_u64() | (get32(b, at + 4).to_u64() << 32) }
+
+priv fn sectors(bytes: u64) -> u64 { (bytes + SECTOR - 1) / SECTOR }
+
+// FNV-1a over 8-byte words, which is enough to notice a record that was cut short.
+priv fn checksum(head: [u8], data: [u8]) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    let at: u64 = 0
+    while at < SECTOR {
+        if at != 40 { h = (h ^ get64(head, at)).wrapping_mul(0x100000001b3) }
+        at += 8
+    }
+    at = 0
+    while at + 8 <= data.len() { h = (h ^ get64(data, at)).wrapping_mul(0x100000001b3); h ^= h >> 29; at += 8 }
+    while at < data.len() { h = (h ^ data[at].to_u64()).wrapping_mul(0x100000001b3); at += 1 }
+    h
+}
+
+priv fn code(kind: Kind) -> u8 {
+    match kind { .Head => 0, .File => 1, .Folder => 2, .Remove => 3, .Move => 4 }
+}
+
+priv fn record(kind: Kind, generation: u64, sequence: u64, path: str, data: [u8], now: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(SECTOR + sectors(data.len()) * SECTOR, 0u8)
+    out.put_u32_le(0, MAGIC)
+    out[4] = code(kind)
+    out.put_u16_le(6, path.len().to_u16())
+    out.put_u64_le(8, generation)
+    out.put_u64_le(16, sequence)
+    out.put_u64_le(24, data.len())
+    out.put_u64_le(32, now)
+    for i in 0..path.len() { out[PATH_AT + i] = path.byte(i) }
+    let sum = checksum(out.view_of()[0..SECTOR], data)
+    out.put_u64_le(40, sum)
+    if data.len() > 0 { std.slice.copy_from(mut out.slice_mut(SECTOR, SECTOR + data.len()), data) }
+    out
+}
+
+/// An empty filesystem on a disk of `size` sectors.
+pub fn Vein.format(size: u64) -> Vein {
+    let v = Vein { nodes: [], half: 0, half_size: size / 2, generation: 1, sequence: 1, cursor: 1, writes: [] }
+    v.writes.push(Write { at: 0, bytes: record(.Head, 1, 0, "", b"", 0) })
+    v
+}
+
+priv fn generation_of(head: [u8]) -> u64 {
+    if get32(head, 0) != MAGIC || head[4] != 0 || get64(head, 40) != checksum(head, b"") { 0 } else { get64(head, 8) }
+}
+
+/// Starts from the first sector of each half; `.None` when neither holds a filesystem. The caller
+/// then replays the log: `next`, `expects`, `replay`.
+pub fn Vein.open(size: u64, first: [u8], second: [u8]) -> Option<Vein> {
+    let a = generation_of(first)
+    let b = generation_of(second)
+    if a == 0 && b == 0 { return .None }
+    .Some(Vein { nodes: [], half: if a > b { 0 } else { 1 }, half_size: size / 2, generation: std.num.max(a, b), sequence: 1, cursor: 1, writes: [] })
+}
+
+/// The sector of the next record, or `.None` at the end of the disk half.
+pub fn Vein.next(v: Vein) -> Option<u64> {
+    if v.cursor < v.half_size { .Some(v.half * v.half_size + v.cursor) } else { .None }
+}
+
+/// How many bytes of data follow this record header; `.None` when the log ends here.
+pub fn Vein.expects(v: Vein, head: [u8]) -> Option<u64> {
+    if get32(head, 0) != MAGIC || get64(head, 8) != v.generation || get64(head, 16) != v.sequence { return .None }
+    let size = get64(head, 24)
+    if size > v.half_size * SECTOR || v.cursor + 1 + sectors(size) > v.half_size { return .None }
+    .Some(size)
+}
+
+/// Applies one record. False means it never fully reached the disk, and the log ends before it.
+pub fn Vein.replay(mut v: Vein, head: [u8], data: [u8]) -> bool {
+    if get64(head, 40) != checksum(head, data) { return false }
+    let size = std.num.min((get32(head, 4) >> 16).to_u64(), PATH_MAX)
+    let path = std.text.from_utf8_lossy(head[PATH_AT..PATH_AT + size])
+    let now = get64(head, 32)
+    match head[4] {
+        1 => v.put(path, false, data.to_vec(), now)
+        2 => v.put(path, true, [], now)
+        3 => v.drop_tree(path)
+        4 => v.move_tree(path, std.text.from_utf8_lossy(data))
+        _ => {}
+    }
+    v.sequence += 1
+    v.cursor += 1 + sectors(data.len())
+    true
+}
+
+priv fn Vein.index(v: Vein, path: str) -> Option<u64> {
+    for i in 0..v.nodes.len() { if v.nodes[i].path == path { return .Some(i) } }
+    .None
+}
+
+priv fn Vein.put(mut v: Vein, path: str, folder: bool, move data: Vec<u8>, now: u64) {
+    if v.index(path) is .Some(i) {
+        v.nodes[i].data = move data
+        v.nodes[i].changed = now
+        return
+    }
+    v.nodes.push(Node { path: path.clone(), folder, data: move data, changed: now })
+}
+
+priv fn inside(path: str, folder: str) -> bool {
+    path.len() > folder.len() && path.starts_with(folder) && path.byte(folder.len()) == '/'
+}
+
+priv fn Vein.drop_tree(mut v: Vein, path: str) {
+    let old = std.mem.replace(mut v.nodes, [])
+    for n in move old { if n.path != path && !inside(n.path, path) { v.nodes.push(move n) } }
+}
+
+priv fn Vein.move_tree(mut v: Vein, from: str, to: str) {
+    for n in mut v.nodes {
+        if n.path == from || inside(n.path, from) { n.path = "$to${n.path[from.len()..]}" }
+    }
+}
+
+/// Sectors a fresh log of the current files would take.
+priv fn Vein.live(v: Vein) -> u64 {
+    let total: u64 = 1
+    for n in v.nodes { total += 1 + sectors(n.data.len()) }
+    total
+}
+
+priv fn Vein.append(mut v: Vein, kind: Kind, path: str, data: [u8], now: u64) fails { Refused } {
+    let need = 1 + sectors(data.len())
+    if v.cursor + need > v.half_size {
+        if v.live() + need > v.half_size { fail Refused { why: "the disk is full" } }
+        v.compact()
+    }
+    v.writes.push(Write { at: v.half * v.half_size + v.cursor, bytes: record(kind, v.generation, v.sequence, path, data, now) })
+    v.sequence += 1
+    v.cursor += need
+}
+
+priv fn Vein.compact(mut v: Vein) {
+    v.half = 1 - v.half
+    v.generation += 1
+    v.sequence = 1
+    v.cursor = 1
+    let base = v.half * v.half_size
+    for n in v.nodes {
+        v.writes.push(Write { at: base + v.cursor, bytes: record(if n.folder { .Folder } else { .File }, v.generation, v.sequence, n.path, n.data, n.changed) })
+        v.sequence += 1
+        v.cursor += 1 + sectors(n.data.len())
+    }
+    v.writes.push(Write { at: base, bytes: record(.Head, v.generation, 0, "", b"", 0) })
+}
+
+/// Joins `path` onto `folder` and resolves `.` and `..`.
+pub fn resolve(folder: str, path: str) -> str {
+    let parts: Vec<str> = []
+    let whole = if path.starts_with("/") { path.clone() } else { "$folder/$path" }
+    for part in std.text.split(whole, "/") {
+        if part == "" || part == "." { continue }
+        if part == ".." { if parts.len() > 0 { parts.truncate(parts.len() - 1) }; continue }
+        parts.push(part.clone())
+    }
+    let out = ""
+    for part in parts { out.push("/"); out.push(part) }
+    if out == "" { "/" } else { out }
+}
+
+pub fn parent(path: str) -> str { resolve(path, "..") }
+
+pub fn base_name(path: str) -> str {
+    let at = path.rfind("/") ?? 0
+    if path.len() <= 1 { "/" } else { path[at + 1..].clone() }
+}
+
+pub fn Vein.is_folder(v: Vein, path: str) -> bool {
+    path == "/" || if v.index(path) is .Some(i) { v.nodes[i].folder } else { false }
+}
+
+pub fn Vein.exists(v: Vein, path: str) -> bool { path == "/" || v.index(path) is .Some(_) }
+
+pub fn Vein.read(v: Vein, path: str) -> Vec<u8> fails { Refused } {
+    let .Some(i) = v.index(path) else { fail Refused { why: "$path: no such file" } }
+    if v.nodes[i].folder { fail Refused { why: "$path: is a folder" } }
+    v.nodes[i].data.clone()
+}
+
+/// What a folder holds, folders first, then by name.
+pub fn Vein.list(v: Vein, folder: str) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for n in v.nodes {
+        if parent(n.path) == folder { out.push(Entry { name: base_name(n.path), folder: n.folder, size: n.data.len(), changed: n.changed }) }
+    }
+    out.sort_by_key({ e => "${if e.folder { 0u64 } else { 1u64 }}${e.name}" })
+    out
+}
+
+priv fn Vein.allow(v: Vein, path: str) fails { Refused } {
+    if path.len() > PATH_MAX { fail Refused { why: "that path is too long" } }
+    if !v.is_folder(parent(path)) { fail Refused { why: "${parent(path)}: no such folder" } }
+}
+
+pub fn Vein.write(mut v: Vein, path: str, data: [u8], now: u64) fails { Refused } {
+    v.allow(path)?
+    if v.is_folder(path) { fail Refused { why: "$path: is a folder" } }
+    v.append(.File, path, data, now)?
+    v.put(path, false, data.to_vec(), now)
+}
+
+pub fn Vein.make_folder(mut v: Vein, path: str, now: u64) fails { Refused } {
+    v.allow(path)?
+    if v.exists(path) { fail Refused { why: "$path: already exists" } }
+    v.append(.Folder, path, b"", now)?
+    v.put(path, true, [], now)
+}
+
+pub fn Vein.remove(mut v: Vein, path: str, now: u64) fails { Refused } {
+    if v.index(path) is .None { fail Refused { why: "$path: no such file" } }
+    v.append(.Remove, path, b"", now)?
+    v.drop_tree(path)
+}
+
+pub fn Vein.rename(mut v: Vein, from: str, to: str, now: u64) fails { Refused } {
+    v.allow(to)?
+    if v.index(from) is .None { fail Refused { why: "$from: no such file" } }
+    if v.exists(to) { fail Refused { why: "$to: already exists" } }
+    if inside(to, from) { fail Refused { why: "a folder cannot move into itself" } }
+    v.append(.Move, from, to, now)?
+    v.move_tree(from, to)
+}
+
+/// Bytes of log left before it has to be rewritten, and the size of one half.
+pub fn Vein.space(v: Vein) -> (u64, u64) { ((v.half_size - v.live()) * SECTOR, v.half_size * SECTOR) }

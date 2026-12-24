@@ -1,0 +1,5 @@
+/// A small log-structured filesystem. It never touches a disk: it says which sectors to write.
+Package {
+    name: "vein"
+    caps: []
+}

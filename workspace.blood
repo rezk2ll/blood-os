@@ -1,4 +1,4 @@
 Workspace {
     toolchain: "0.0.22"
-    members: ["draw", "forge","kernel"]
+    members: ["draw", "forge", "kernel", "vein"]
 }
