@@ -16,6 +16,7 @@ priv fn run() needs { Cpu } {
     desk.open(.Terminal, "")
     log("desktop up after ${now_ms()} ms")
     while desk.running {
+        desk.os.sound.feed()
         input.poll(mut desk)
         if !desk.frame() { Cpu.wait() }
     }

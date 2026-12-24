@@ -1,0 +1,123 @@
+namespace kernel
+
+const TRACKS: [(str, sound.Kind, f32); 7] = [("kick", .Kick, 0.0), ("snare", .Snare, 0.0), ("hat", .Hat, 0.0), ("clap", .Clap, 0.0), ("bass", .Bass, 61.74), ("choir", .Choir, 246.94), ("drip", .Drip, 520.0)]
+
+// One bit per step, first step lowest.
+const BEATS: [(str, u64, [u32; 7]); 4] = [
+    ("march", 104, [0x4911, 0x1010, 0x5555, 0x0000, 0xdddd, 0x0001, 0x8000]),
+    ("rush", 150, [0x0525, 0x1010, 0xffff, 0x1000, 0x2525, 0x0000, 0x4040]),
+    ("sleep", 72, [0x0401, 0x0100, 0x1111, 0x0000, 0x0401, 0x0001, 0x8820]),
+    ("empty", 120, [0, 0, 0, 0, 0, 0, 0]),
+]
+
+pub struct Drums { grid: Vec<u32>, tempo: u64, playing: bool, step: u64, next_at: u64, set: bool, chosen: u64 }
+
+pub fn Drums.new() -> Drums {
+    let d = Drums { grid: [], tempo: 0, playing: false, step: 0, next_at: 0, set: false, chosen: 0 }
+    d.choose(0)
+    d
+}
+
+priv fn Drums.choose(mut d: Drums, i: u64) {
+    d.chosen = i
+    d.tempo = BEATS[i].1
+    d.grid.clear()
+    for bits in BEATS[i].2 { d.grid.push(bits) }
+}
+
+priv fn Drums.step_frames(d: Drums) -> u64 { sound.RATE * 15 / d.tempo }
+
+priv fn pad_at(track: u64, step: u64, c: draw.Canvas) -> draw.Rect {
+    let w = (c.w - 90 - 16) / 16
+    let h = (c.h - 60 - 34) / 7
+    draw.rect(90 + step.to_i64() * w, 56 + track.to_i64() * h, w, h)
+}
+
+pub fn Drums.on(mut d: Drums, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
+    match e {
+        .Draw => { d.draw(mut c, mut os); return }
+        .Tick => {
+            if !d.playing { return }
+            // Notes go in ahead of time, so a slow frame never makes the beat late.
+            while d.next_at < os.sound.mixer.clock + 6000 {
+                for t in 0..TRACKS.len() {
+                    if d.grid[t] >> d.step.to_u32() & 1 == 0 { continue }
+                    os.sound.mixer.play(sound.Note { at: d.next_at, kind: TRACKS[t].1, freq: TRACKS[t].2, volume: 0.9, frames: d.step_frames() * if TRACKS[t].1 is .Choir { 12 } else { 1 } })
+                }
+                d.next_at += d.step_frames()
+                d.step = (d.step + 1) % 16
+            }
+        }
+        .Press { x, y } => {
+            if y < 44 {
+                for i in 0..BEATS.len() { if x >= 220 + i.to_i64() * 74 && x < 220 + i.to_i64() * 74 + 70 { d.choose(i) } }
+                if x < 100 { d.toggle(mut os) }
+            }
+            d.paint_pad(x, y, true, c)
+        }
+        .Drag { x, y } => d.paint_pad(x, y, false, c)
+        .Wheel { by } => d.tempo = std.num.clamp(d.tempo.to_i64() + by * 2, 40, 240).to_u64()
+        .Type { press } => {
+            if !press.down { return }
+            match press.key {
+                .Char { c: k } => {
+                    if k == ' ' { d.toggle(mut os) }
+                    if k >= '1' && k <= '4' { d.choose((k - 49).to_u64()) }
+                }
+                .Up => d.tempo = std.num.min(d.tempo + 2, 240)
+                .Down => d.tempo = std.num.max(d.tempo - 2, 40)
+                _ => {}
+            }
+        }
+        _ => return
+    }
+    os.redraw = true
+}
+
+priv fn Drums.toggle(mut d: Drums, mut os: Os) {
+    d.playing = !d.playing
+    d.step = 0
+    d.next_at = os.sound.mixer.clock + 1000
+    if !d.playing { os.sound.mixer.hush() }
+}
+
+priv fn Drums.paint_pad(mut d: Drums, x: i64, y: i64, first: bool, c: draw.Canvas) {
+    for t in 0..TRACKS.len() {
+        for s in 0..16u64 {
+            if !pad_at(t, s, c).contains(x, y) { continue }
+            let bit = 1u32 << s.to_u32()
+            if first { d.set = d.grid[t] & bit == 0 }
+            d.grid[t] = if d.set { d.grid[t] | bit } else { d.grid[t] & (0xffffu32 - bit) }
+        }
+    }
+}
+
+priv fn Drums.draw(d: Drums, mut c: draw.Canvas, mut os: Os) {
+    c.fill(c.bounds(), PANEL)
+    let _ = os.type_.text(mut c, BOLD, 14, 16, 14, if d.playing { "■ stop" } else { "▸ bleed" }, BLOOD)
+    let _ = os.type_.text(mut c, MONO, 14, 110, 14, "${d.tempo} bpm", TEXT)
+    for i in 0..BEATS.len() {
+        let x = 220 + i.to_i64() * 74
+        let on = i == d.chosen
+        if on { c.brush(draw.rect(x, 12, 62, 22), BLOOD, i.to_u32() * 9 + 2) }
+        let _ = os.type_.text(mut c, if on { BOLD } else { MONO }, 14, x + 8, 14, BEATS[i].0, if on { INK } else { MUTED })
+    }
+    let ahead = d.next_at.to_i64() - os.sound.heard().to_i64()
+    let behind = ahead / d.step_frames().to_i64() + 1
+    let now = (d.step.to_i64() + 160 - behind).to_u64() % 16
+    for t in 0..TRACKS.len() {
+        let label = pad_at(t, 0, c)
+        let _ = os.type_.text(mut c, MONO, 14, 16, label.y + label.h / 2 - 9, TRACKS[t].0, TEXT)
+        for s in 0..16u64 {
+            let r = pad_at(t, s, c)
+            let here = d.playing && s == now
+            c.fill(r.inset(1), if here { RAISED } else if s / 4 % 2 == 0 { INK } else { PANEL })
+            let on = d.grid[t] >> s.to_u32() & 1 == 1
+            let cx = (r.x * 2 + r.w).to_f32() * 0.5
+            let cy = (r.y * 2 + r.h).to_f32() * 0.5
+            let size = std.num.min(r.w, r.h).to_f32() * 0.5
+            if on { c.disc(cx, cy, if here { size * 0.92 } else { size * 0.66 }, if here { WET } else { BLOOD }, 256) } else { c.disc(cx, cy, size * 0.14, EDGE, 256) }
+        }
+    }
+    let _ = os.type_.text(mut c, MONO, 12, 16, c.h - 24, "space plays   1-4 beats   up and down set the tempo   draw on the pads", MUTED)
+}

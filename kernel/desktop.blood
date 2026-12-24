@@ -36,7 +36,7 @@ pub fn Desk.new(move screen: Screen) -> Desk needs { Cpu } {
     let h = screen.h
     Desk {
         running: true, canvas: draw.Canvas.new(w, h, INK), ink: Ink.new(w, h), drips: Drips.new(), screen,
-        os: Os { type_: load_type(), files: Files.mount(), clip: "", now: now_ms(), fps: 0, redraw: false, requests: [] },
+        os: Os { type_: load_type(), files: Files.mount(), sound: Speaker.start(), clip: "", now: now_ms(), fps: 0, redraw: false, requests: [] },
         windows: [], next_id: 1, focused: 0, grab: .Nothing, drawer: Drawer.new(),
         pointer: Pointer { x: w / 2, y: h / 2, left: false, right: false, wheel: 0 },
         notice: "", notice_at: 0, title_click: 0, born: now_ms(), next_frame: 0, frames: 0, second: 0,
@@ -83,6 +83,7 @@ priv fn Desk.close(mut d: Desk, i: u64) {
     if d.windows[i].phase is .Closing { return }
     d.windows[i].enter(.Closing, d.os.now)
     d.drips.bleed(d.windows[i].place, 26)
+    d.os.sound.mixer.now(.Drip, 420.0, 0.8)
 }
 
 priv fn Desk.toggle_full(mut d: Desk, i: u64) {
@@ -98,6 +99,13 @@ priv fn Desk.toggle_full(mut d: Desk, i: u64) {
 }
 
 pub fn Desk.key(mut d: Desk, press: KeyPress) needs { Cpu } {
+    if press.down && press.key is .F { n: 9 | 10 } {
+        let step: f32 = if press.key is .F { n: 9 } { -0.1 } else { 0.1 }
+        d.os.sound.mixer.volume = std.num.clamp(d.os.sound.mixer.volume + step, 0.0, 1.0)
+        d.os.sound.mixer.now(.Drip, 520.0, 0.8)
+        d.os.requests.push(.Say { text: "volume ${(d.os.sound.mixer.volume * 100.0 + 0.5).to_i64()}%" })
+        return
+    }
     if press.key is .Super {
         if press.down { d.drawer.toggle(d.os.now) }
         return

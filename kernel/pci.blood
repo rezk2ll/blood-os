@@ -1,0 +1,31 @@
+namespace kernel
+
+/// A PCI function's address in configuration space.
+@derive(Copy)
+pub struct Device { at: u32 }
+
+pub fn Device.get(d: Device, offset: u32) -> u32 needs { Cpu } {
+    Cpu.out32(0xcf8, d.at | offset)
+    Cpu.in32(0xcfc)
+}
+
+pub fn Device.set(d: Device, offset: u32, v: u32) needs { Cpu } {
+    Cpu.out32(0xcf8, d.at | offset)
+    Cpu.out32(0xcfc, v)
+}
+
+/// Lets the device answer on its ports and memory and read and write ours.
+pub fn Device.enable(d: Device) needs { Cpu } { d.set(4, d.get(4) & 0xffff | 7) }
+
+/// The first device with this vendor and one of these ids.
+pub fn find_device(vendor: u32, ids: [u32]) -> Option<Device> needs { Cpu } {
+    for bus in 0..8u32 {
+        for slot in 0..32u32 {
+            let d = Device { at: 0x80000000 | (bus << 16) | (slot << 11) }
+            let id = d.get(0)
+            if id & 0xffff != vendor { continue }
+            for want in ids { if id >> 16 == want { return .Some(d) } }
+        }
+    }
+    .None
+}

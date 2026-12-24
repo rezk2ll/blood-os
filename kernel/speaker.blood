@@ -1,0 +1,55 @@
+namespace kernel
+
+// Low memory the boot loader is done with: a descriptor list, then its 32 buffers.
+const AUDIO_LIST: u64 = 0x10000
+const AUDIO_BUFFERS: u64 = 0x11000
+const BLOCK: u64 = 512
+const AHEAD: u32 = 6
+
+/// AC97 sound out. Without a card the mixer's clock still runs, so everything timed to it moves.
+pub struct Speaker { mixer: sound.Mixer, port: u16, next: u32, since: u64 }
+
+pub fn Speaker.start() -> Speaker needs { Cpu } {
+    let quiet = Speaker { mixer: sound.Mixer.new(), port: 0, next: 0, since: now_ms() }
+    let .Some(card) = find_device(0x8086, [0x2415u32, 0x2425, 0x2445]) else { return quiet }
+    card.enable()
+    let volume = (card.get(0x10) & 0xfffc).to_u16()
+    let port = (card.get(0x14) & 0xfffc).to_u16()
+    Cpu.out32(port + 0x2c, 2)
+    Cpu.out16(volume, 0)
+    Cpu.out16(volume + 2, 0)
+    Cpu.out16(volume + 0x18, 0)
+    Cpu.out8(port + 0x1b, 2)
+    let asked = now_ms()
+    while Cpu.in8(port + 0x1b) & 2 != 0 { if now_ms() - asked > 100 { return quiet } }
+    for i in 0..32u64 {
+        Cpu.poke32(AUDIO_LIST + i * 8, (AUDIO_BUFFERS + i * BLOCK * 4).to_u32())
+        Cpu.poke32(AUDIO_LIST + i * 8 + 4, (BLOCK * 2).to_u32())
+    }
+    Cpu.out32(port + 0x10, AUDIO_LIST.to_u32())
+    let s = Speaker { mixer: sound.Mixer.new(), port, next: 0, since: now_ms() }
+    for _ in 0..AHEAD { s.push_block() }
+    Cpu.out8(port + 0x1b, 1)
+    s
+}
+
+priv fn Speaker.push_block(mut s: Speaker) needs { Cpu } {
+    Cpu.show(AUDIO_BUFFERS + s.next.to_u64() * BLOCK * 4, s.mixer.render(BLOCK), BLOCK * 4)
+    Cpu.out8(s.port + 0x15, s.next.to_u8())
+    s.next = (s.next + 1) % 32
+}
+
+/// Keeps the card a few blocks ahead. Call it often.
+pub fn Speaker.feed(mut s: Speaker) needs { Cpu } {
+    if s.port == 0 {
+        while now_ms() - s.since >= 32 { s.since += 32; let _ = s.mixer.render(1536) }
+        return
+    }
+    while (s.next + 32 - Cpu.in8(s.port + 0x14).to_u32()) % 32 < AHEAD { s.push_block() }
+}
+
+/// The frame coming out of the speaker about now.
+pub fn Speaker.heard(s: Speaker) -> u64 {
+    let queued = if s.port == 0 { 0 } else { AHEAD.to_u64() * BLOCK }
+    if s.mixer.clock > queued { s.mixer.clock - queued } else { 0 }
+}
