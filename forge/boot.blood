@@ -39,17 +39,7 @@ pub fn boot_sector() -> Vec<u8> fails { UndefinedLabel } {
     a.jump_far(0, "stage2", false)
     a.label("failed")
     a.set_label(.Si, "message")
-    a.label("print")
-    a.lodsb()
-    a.test(8, .Ax, .Ax)
-    a.jump_if(.E, "stop")
-    a.set(8, .Sp, 0x0e) // ah
-    a.set(16, .Bx, 7)
-    a.int(0x10)
-    a.jump("print")
-    a.label("stop")
-    a.hlt()
-    a.jump("stop")
+    print_and_stop(mut a)
     a.align(4)
     a.label("packet")
     a.word(0x10)
@@ -75,6 +65,7 @@ pub fn second_stage(plan: BootPlan) -> Vec<u8> fails { UndefinedLabel } {
     a.alu(.Xor, 16, .Ax, .Ax)
     a.rep_stos(16)
     a.sti()
+    check_processor(mut a)
     enable_a20(mut a)
     read_memory_map(mut a)
     load_range(mut a, "kernel", KERNEL_LBA, KERNEL_AT, plan.kernel_sectors)
@@ -89,6 +80,12 @@ pub fn second_stage(plan: BootPlan) -> Vec<u8> fails { UndefinedLabel } {
 
     load_chunk(mut a)
     find_mode(mut a)
+    a.label("old_processor")
+    a.set_label(.Si, "too_old")
+    a.jump("print")
+    a.label("disk_failed")
+    a.set_label(.Si, "message")
+    print_and_stop(mut a)
 
     a.bits = 32
     enter_long_mode(mut a)
@@ -123,8 +120,45 @@ pub fn second_stage(plan: BootPlan) -> Vec<u8> fails { UndefinedLabel } {
     a.word(0)
     a.label("drive")
     a.byte(0)
+    a.label("message")
+    a.text("BloodOS: cannot read the rest of the disk")
+    a.label("too_old")
+    a.text("BloodOS: this processor has no AVX2, and the kernel is made of it")
     a.pad_to(STAGE2_SECTORS * 512)
     a.finish()?
+}
+
+// Writes the text at SI through the BIOS, then sleeps.
+priv fn print_and_stop(mut a: Asm) {
+    a.label("print")
+    a.lodsb()
+    a.test(8, .Ax, .Ax)
+    a.jump_if(.E, "stop")
+    a.set(8, .Sp, 0x0e) // ah
+    a.set(16, .Bx, 7)
+    a.int(0x10)
+    a.jump("print")
+    a.label("stop")
+    a.hlt()
+    a.jump("stop")
+}
+
+// Without AVX2 the kernel dies on its first lines, with nothing on screen to say why.
+priv fn check_processor(mut a: Asm) {
+    a.alu(.Xor, 32, .Ax, .Ax)
+    a.cpuid()
+    a.alu_imm(.Cmp, 32, .Ax, 7)
+    a.jump_if(.B, "old_processor")
+    a.set(32, .Ax, 1)
+    a.cpuid()
+    a.alu_imm(.And, 32, .Cx, 0x14000000) // AVX and XSAVE
+    a.alu_imm(.Cmp, 32, .Cx, 0x14000000)
+    a.jump_if(.Ne, "old_processor")
+    a.set(32, .Ax, 7)
+    a.alu(.Xor, 32, .Cx, .Cx)
+    a.cpuid()
+    a.alu_imm(.And, 32, .Bx, 0x20) // AVX2
+    a.jump_if(.E, "old_processor")
 }
 
 priv fn enable_a20(mut a: Asm) {
@@ -187,7 +221,6 @@ priv fn load_chunk(mut a: Asm) {
     a.set(8, .Sp, 0x42) // ah
     a.load_at(8, .Dx, "drive")
     a.int(0x13)
-    a.label("disk_failed")
     a.jump_if(.B, "disk_failed")
     a.cli()
     a.push_seg(.Ds)
@@ -342,11 +375,6 @@ priv fn enter_kernel(mut a: Asm, plan: BootPlan) {
     a.fninit()
     a.cld()
 
-    a.set(32, .Ax, 1)
-    a.cpuid()
-    a.shr(32, .Cx, 28)
-    a.alu_imm(.And, 32, .Cx, 1)
-    a.jump_if(.E, "no_avx")
     a.read_cr(4, .Ax)
     a.alu_imm(.Or, 64, .Ax, 1 << 18)
     a.write_cr(4, .Ax)
@@ -354,7 +382,6 @@ priv fn enter_kernel(mut a: Asm, plan: BootPlan) {
     a.alu(.Xor, 32, .Dx, .Dx)
     a.set(32, .Ax, 7)
     a.xsetbv()
-    a.label("no_avx")
 
     a.alu(.Xor, 32, .Ax, .Ax)
     a.set(64, .Di, CPU_DATA)

@@ -10,7 +10,7 @@ I tried this once before in assembly and it took far too long. Blood is a small 
 
 ## Run it
 
-You need an x86-64 Linux machine with [Blood 0.0.22](https://github.com/anomalyco/blood), clang and lld 18, and QEMU.
+You need an x86-64 Linux machine with AVX2, [Blood 0.0.22](https://github.com/anomalyco/blood), clang and lld 18, and QEMU.
 
 ```sh
 git clone https://github.com/rezk2ll/blood-os
