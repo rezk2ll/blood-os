@@ -1,0 +1,76 @@
+namespace kernel
+
+const STATE: str = "/state"
+const SESSION: str = "/state/windows"
+/// How long the restored windows have to last before they are noted down again.
+const PROVEN_MS: u64 = 5000
+
+/// Writes a file the system keeps for itself.
+pub fn Os.remember(mut os: Os, path: str, text: str) needs { Cpu } {
+    try {
+        if !os.files.fs.exists(STATE) { os.files.fs.make_folder(STATE, unix_time())? }
+        os.files.fs.write(path, text, unix_time())?
+    } catch { vein.Refused { why } => log("state: $why") }
+    os.files.sync()
+}
+
+/// What such a file says, or nothing.
+pub fn Os.recall(os: Os, path: str) -> str {
+    try { std.text.from_utf8_lossy(os.files.fs.read(path)?) } catch { vein.Refused { .. } => "" }
+}
+
+priv fn numbers(r: draw.Rect) -> str { "${r.x} ${r.y} ${r.w} ${r.h}" }
+
+// A window a line: its tool, whether it shows, its place, the place to go back to, and what it has open.
+priv fn Desk.session(d: Desk) -> str {
+    let out = ""
+    for w in d.windows {
+        if w.phase is .Closing { continue }
+        let back = if w.restore is .Some(r) { r } else { w.place }
+        let shown = if w.phase is .Hidden | .Hiding { "hidden" } else { "shown" }
+        out.push("${w.tool.name()} $shown ${numbers(w.place)} ${numbers(back)} ${w.app.path()}\n")
+    }
+    out
+}
+
+/// Notes down which windows are open, when that changed.
+pub fn Desk.keep_session(mut d: Desk) needs { Cpu } {
+    if !d.greeted || d.grab != .Nothing || d.os.now < d.restored + PROVEN_MS { return }
+    let now = d.session()
+    if now == d.session_kept { return }
+    d.os.remember(SESSION, now)
+    d.session_kept = now
+}
+
+/// Opens what was open when the machine stopped. False when that was nothing.
+pub fn Desk.restore_session(mut d: Desk) -> bool needs { Cpu } {
+    d.restored = d.os.now
+    let all = d.os.recall(SESSION)
+    if all == "" { return false }
+    // Forgotten until they prove harmless, so a window that brings the system down does it once.
+    d.os.remember(SESSION, "")
+    for line in std.text.split(all, "\n") {
+        let words = std.text.splitn(line, " ", 11)
+        if words.len() < 11 { continue }
+        let n: Vec<i64> = []
+        for k in 2..10u64 { n.push(words[k].parse_i64() ?? 0) }
+        for tool in TOOLS {
+            if tool.name() != words[0] { continue }
+            d.open(tool, words[10])
+            let i = d.windows.len() - 1
+            let place = d.fitting(draw.rect(n[0], n[1], n[2], n[3]))
+            let back = d.fitting(draw.rect(n[4], n[5], n[6], n[7]))
+            d.windows[i].resize(place)
+            if n[0] != n[4] || n[1] != n[5] || n[2] != n[6] || n[3] != n[7] { d.windows[i].restore = .Some(back) }
+            if words[1] == "hidden" { d.windows[i].phase = .Hidden }
+        }
+    }
+    d.windows.len() > 0
+}
+
+// The same place on this screen, which may be smaller than the last one.
+priv fn Desk.fitting(d: Desk, r: draw.Rect) -> draw.Rect {
+    let w = std.num.clamp(r.w, 220, d.screen.w)
+    let h = std.num.clamp(r.h, 140, d.screen.h - BAR)
+    draw.rect(std.num.clamp(r.x, 60 - w, d.screen.w - 60), std.num.clamp(r.y, BAR, d.screen.h - 40), w, h)
+}

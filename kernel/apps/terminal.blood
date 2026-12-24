@@ -17,11 +17,13 @@ pub struct Terminal {
 
 const LINES_KEPT: u64 = 3000
 
-pub fn Terminal.new() -> Terminal {
-    Terminal {
+pub fn Terminal.new(folder: str, os: Os) -> Terminal {
+    let t = Terminal {
         shell: shell.Shell.new(), lines: ["${shell.RED}blood os${shell.PLAIN}  type ${shell.RED}help${shell.PLAIN} to see what it knows", ""],
         input: "", at: 0, recall: 0, back: 0, blink: 0, waiting: 0, into: "",
     }
+    if folder != "" && os.files.fs.is_folder(folder) { t.shell.folder = folder.clone() }
+    t
 }
 
 pub fn Terminal.asked(mut t: Terminal, id: u64) { t.waiting = id }

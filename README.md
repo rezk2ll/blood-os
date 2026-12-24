@@ -25,7 +25,7 @@ Files you save inside Blood OS live in the image and survive a rebuild. Delete t
 
 ## What is in it
 
-- A desktop with windows you can drag, resize, hide and tab through. Close one and it bleeds out over the wallpaper.
+- A desktop with windows you can drag, resize, hide and tab through. Close one and it bleeds out over the wallpaper. The ones still open come back after a restart.
 - A terminal with pipes, redirects, globs, scripts, tab completion and a calculator. Type `help`.
 - A filesystem that keeps your files when the power is cut in the middle of a write.
 - An editor, a file browser and a drum machine.

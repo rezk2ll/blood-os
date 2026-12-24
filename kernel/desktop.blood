@@ -36,6 +36,9 @@ pub struct Desk {
     /// When the intro started, or 0 once it is skipped.
     born: u64
     greeted: bool
+    /// When the windows of the last session were opened, and the session as the disk has it.
+    restored: u64
+    session_kept: str
     next_frame: u64
     frames: u64
     second: u64
@@ -50,7 +53,7 @@ pub fn Desk.new(move screen: Screen) -> Desk needs { Cpu } {
         windows: [], next_id: 1, focused: 0, grab: .Nothing, drawer: Drawer.new(), rite: .None, held: (false, false), super_: (false, false),
         moon: Moon.new(), touched: now_ms(),
         pointer: Pointer { x: w / 2, y: h / 2, left: false, right: false, wheel: 0 },
-        notice: "", notice_at: 0, title_click: 0, born: now_ms(), greeted: false, next_frame: 0, frames: 0, second: 0,
+        notice: "", notice_at: 0, title_click: 0, born: now_ms(), greeted: false, restored: 0, session_kept: "", next_frame: 0, frames: 0, second: 0,
     }
     d.os.tune()
     d
@@ -297,8 +300,8 @@ priv fn Desk.serve(mut d: Desk) needs { Cpu } {
             .Open { tool, path } => d.open(tool, path)
             .CloseMe => { if d.top() is .Some(top) { d.close(top) } }
             .Say { text } => { d.notice = text; d.notice_at = d.os.now }
-            .PowerOff => { if d.may_stop() { d.running = false } }
-            .Reboot => { if d.may_stop() { Cpu.reset() } }
+            .PowerOff => { if d.may_stop() { d.keep_session(); d.running = false } }
+            .Reboot => { if d.may_stop() { d.keep_session(); Cpu.reset() } }
             .Rite => d.rite = .Some(Rite.begin(mut d.os))
             .Moon => d.moon.rise(true, d.os.now)
         }
@@ -332,13 +335,17 @@ pub fn Desk.frame(mut d: Desk) -> bool needs { Cpu } {
         d.os.fps = d.frames * 1000 / (now - d.second)
         d.frames = 0
         d.second = now
+        d.keep_session()
     }
     if now - d.born < INTRO_MS {
         d.intro(now - d.born)
         d.screen.present(d.canvas)
         return true
     }
-    if !d.greeted { d.greeted = true; d.open(.Terminal, "") }
+    if !d.greeted {
+        d.greeted = true
+        if !d.restore_session() { d.open(.Terminal, "") }
+    }
     if d.rite is .Some(rite) {
         if rite.over(d.os) { d.rite = .None } else {
             rite.show(mut d.canvas, mut d.os)

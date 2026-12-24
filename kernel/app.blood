@@ -123,7 +123,7 @@ pub enum App {
 
 pub fn Tool.launch(t: Tool, path: str, mut os: Os) -> App needs { Cpu } {
     match t {
-        .Terminal => .Terminal(Terminal.new())
+        .Terminal => .Terminal(Terminal.new(path, os))
         .Files => .Files(Finder.new(path))
         .Editor => .Editor(Editor.new(path, os))
         .Browser => .Browser(Browser.new(path, mut os))
@@ -134,6 +134,18 @@ pub fn Tool.launch(t: Tool, path: str, mut os: Os) -> App needs { Cpu } {
         .Vitals => .Vitals(Vitals.new())
         .Settings => .Settings(Tuning.new())
         .About => .About(About.new())
+    }
+}
+
+/// What it has open, to open it again later.
+pub fn App.path(app: App) -> str {
+    match app {
+        .Terminal(a) => a.shell.folder.clone()
+        .Files(a) => a.folder.clone()
+        .Editor(a) => a.path.clone()
+        .Browser(a) => a.url.clone()
+        .Pictures(a) => a.path.clone()
+        _ => ""
     }
 }
 
