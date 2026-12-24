@@ -1,0 +1,56 @@
+namespace kernel
+
+/// Live frame rate and memory, drawn as a heartbeat.
+pub struct Vitals { frames: Vec<i64>, last: u64 }
+
+pub fn Vitals.new() -> Vitals { Vitals { frames: Vec.filled(200, 0), last: 0 } }
+
+pub fn Vitals.on(mut v: Vitals, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
+    match e {
+        .Tick => {
+            if os.now - v.last < 33 { return }
+            v.last = os.now
+            forget_first(mut v.frames)
+            v.frames.push(beat(os.now))
+            os.redraw = true
+        }
+        .Draw => v.draw(mut c, mut os)
+        _ => {}
+    }
+}
+
+// One heartbeat a second: a small bump, then the spike.
+priv fn beat(now: u64) -> i64 {
+    let t = (now % 1000).to_i64()
+    if t < 100 { t / 12 } else if t < 180 { 8 - (t - 100) / 10 } else if t >= 300 && t < 340 { 0 - (t - 300) / 4 } else if t >= 340 && t < 420 { (t - 340) - 10 } else if t >= 420 && t < 500 { 70 - (t - 420) * 11 / 10 } else if t >= 500 && t < 560 { (t - 560) / 4 } else { 0 }
+}
+
+priv fn Vitals.draw(mut v: Vitals, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
+    c.fill(c.bounds(), PANEL)
+    let memory = memory_usage()
+    let used = memory.live / 1024
+    let _ = os.type_.text(mut c, HEAVY, 44, 24, 4, "${os.fps}", BLOOD)
+    let _ = os.type_.text(mut c, MONO, 14, 84, 32, "frames a second", MUTED)
+    let _ = os.type_.text(mut c, HEAVY, 44, 236, 4, "${used / 1024}.${used % 1024 * 10 / 1024}", BLOOD)
+    let _ = os.type_.text(mut c, MONO, 14, 320, 32, "MiB held", MUTED)
+    let bar = draw.rect(24, 78, c.w - 48, 14)
+    c.fill(bar, INK)
+    let live = memory.live
+    let total = memory.total
+    c.fill(draw.rect(bar.x, bar.y, (live * bar.w.to_u64() / total).to_i64() + 2, bar.h), BLOOD)
+    c.frame(bar, EDGE)
+    let plot = draw.rect(24, 112, c.w - 48, c.h - 136)
+    c.fill(plot, INK)
+    let gx = plot.x
+    while gx < plot.right() { c.shade(draw.rect(gx, plot.y, 1, plot.h), DRIED, 90); gx += 24 }
+    let gy = plot.y
+    while gy < plot.bottom() { c.shade(draw.rect(plot.x, gy, plot.w, 1), DRIED, 90); gy += 24 }
+    let middle = (plot.y + plot.h * 2 / 3).to_f32()
+    let step = plot.w.to_f32() / 199.0
+    for i in 1..v.frames.len() {
+        let x = plot.x.to_f32() + i.to_f32() * step
+        let fade = 40 + (i * 216 / 200).to_u32()
+        c.line(x - step, middle - v.frames[i - 1].to_f32(), x, middle - v.frames[i].to_f32(), 2.0, if i > 190 { WET } else { BLOOD }, fade)
+    }
+    c.frame(plot, EDGE)
+}

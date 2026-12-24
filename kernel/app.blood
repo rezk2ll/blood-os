@@ -1,0 +1,74 @@
+namespace kernel
+
+@derive(Copy)
+pub enum Event {
+    Draw
+    Tick
+    Press { x: i64, y: i64 }
+    Drag { x: i64, y: i64 }
+    Release { x: i64, y: i64 }
+    Wheel { by: i64 }
+    Type { press: KeyPress }
+}
+
+/// What a running app may ask of the desktop.
+pub enum Request {
+    Open { tool: Tool }
+    CloseMe
+    Say { text: str }
+    PowerOff
+}
+
+/// Everything apps share.
+pub struct Os {
+    type_: draw.Type
+    now: u64
+    fps: u64
+    redraw: bool
+    requests: Vec<Request>
+}
+
+@derive(Copy, Eq)
+pub enum Tool { About, Vitals }
+
+const TOOLS: [Tool; 2] = [.About, .Vitals]
+
+pub fn Tool.name(t: Tool) -> str {
+    match t {
+        .About => "about"
+        .Vitals => "vitals"
+    }
+}
+
+pub fn Tool.blurb(t: Tool) -> str {
+    match t {
+        .About => "what runs in these veins"
+        .Vitals => "memory, frames and pulse"
+    }
+}
+
+pub fn Tool.size(t: Tool) -> (i64, i64) {
+    match t {
+        .About => (520, 380)
+        .Vitals => (460, 330)
+    }
+}
+
+pub enum App {
+    About(About)
+    Vitals(Vitals)
+}
+
+pub fn Tool.launch(t: Tool, mut os: Os) -> App needs { Cpu } {
+    match t {
+        .About => .About(About.new())
+        .Vitals => .Vitals(Vitals.new())
+    }
+}
+
+pub fn App.on(mut app: App, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
+    match move app {
+        .About(a) => { a.on(e, mut c, mut os); app = .About(move a) }
+        .Vitals(a) => { a.on(e, mut c, mut os); app = .Vitals(move a) }
+    }
+}

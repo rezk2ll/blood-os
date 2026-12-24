@@ -1,0 +1,42 @@
+namespace kernel
+
+/// Drops that fall off closing windows and stain the ink where they land.
+pub struct Drips { falling: Vec<Falling>, seed: u32 }
+
+@derive(Copy)
+priv struct Falling { x: f32, y: f32, speed: f32, size: f32, wait: f32 }
+
+pub fn Drips.new() -> Drips { Drips { falling: [], seed: 7 } }
+
+pub fn Drips.random(mut d: Drips) -> u32 {
+    d.seed = draw.hash(d.seed.wrapping_add(0x6d2b79f5))
+    d.seed
+}
+
+/// Lets `count` drops go along the bottom edge of `r`.
+pub fn Drips.bleed(mut d: Drips, r: draw.Rect, count: u64) {
+    for _ in 0..count {
+        let n = d.random()
+        d.falling.push(Falling {
+            x: (r.x + (n % r.w.to_u32()).to_i64()).to_f32(), y: r.bottom().to_f32(),
+            speed: 20.0, size: 2.5 + ((n >> 12) % 40).to_f32() * 0.1, wait: ((n >> 20) % 500).to_f32() * 0.001,
+        })
+    }
+}
+
+pub fn Drips.fall(mut d: Drips, dt: f32, floor: i64, mut ink: Ink, now: u64) {
+    let kept: Vec<Falling> = []
+    for f in d.falling {
+        let g = f
+        if g.wait > 0.0 { g.wait -= dt } else {
+            g.speed += 1500.0 * dt
+            g.y += g.speed * dt
+        }
+        if g.y < floor.to_f32() + 20.0 { kept.push(g) } else if g.size > 5.5 { ink.splash(g.x.to_i64(), floor, now) }
+    }
+    d.falling = move kept
+}
+
+pub fn Drips.show(d: Drips, mut c: draw.Canvas) {
+    for f in d.falling { c.drop(f.x, f.y, f.size, BLOOD, 256) }
+}

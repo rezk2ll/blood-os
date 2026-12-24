@@ -1,0 +1,37 @@
+namespace kernel
+
+pub struct About { cpu: str }
+
+pub fn About.new() -> About needs { Cpu } { About { cpu: cpu_name() } }
+
+pub fn cpu_name() -> str needs { Cpu } {
+    let words: Vec<u32> = Vec.filled(4, 0u32)
+    let bytes: Vec<u8> = []
+    for leaf in [0x80000002u32, 0x80000003, 0x80000004] {
+        Cpu.id(leaf, mut words.slice_mut(0, 4))
+        for w in words {
+            for i in 0..4u32 {
+                let c = ((w >> (i * 8)) & 0xff).to_u8()
+                if c >= 32 && c < 127 { bytes.push(c) }
+            }
+        }
+    }
+    (std.text.from_utf8(bytes) ?? "unknown").trim()
+}
+
+pub fn About.on(mut a: About, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
+    if !(e is .Draw) { return }
+    c.fill(c.bounds(), PANEL)
+    c.halftone(draw.rect(c.w - 190, 0, 190, c.h), 9, DRIED, 256, { x, y => (x * 256 / 190).to_u32() * (y + 60).to_u32() / 500 })
+    c.drop(c.w.to_f32() - 70.0, 82.0, 26.0, BLOOD, 256)
+    c.disc(c.w.to_f32() - 78.0, 78.0, 4.5, WET, 200)
+    let _ = os.type_.text(mut c, HEAVY, 64, 28, 12, "BLOOD OS", BLOOD)
+    let y: i64 = 122
+    let memory = memory_usage()
+    for row in [("language", "blood 0.0.22, all of it"), ("processor", a.cpu.clone()), ("memory", "${memory.total / 1048576} MiB"), ("kernel", "one address space, one thread"), ("license", "MIT")] {
+        let _ = os.type_.text(mut c, MONO, 14, 30, y, row.0, MUTED)
+        let _ = os.type_.text(mut c, MONO, 14, 130, y, row.1, TEXT)
+        y += 26
+    }
+    let _ = os.type_.text(mut c, MONO, 14, 30, c.h - 44, "no C, no Rust, no assembler. forge writes the opcodes.", BONE)
+}

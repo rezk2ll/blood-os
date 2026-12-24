@@ -1,0 +1,115 @@
+namespace kernel
+
+const BAR: i64 = 32
+const TITLE: i64 = 30
+
+@derive(Copy, Eq)
+pub enum Phase { Opening, Steady, Closing, Hiding, Hidden, Showing }
+
+pub struct Window {
+    id: u64
+    tool: Tool
+    app: App
+    place: draw.Rect
+    /// Where to return to when no longer maximized.
+    restore: Option<draw.Rect>
+    content: draw.Canvas
+    /// Content plus title bar and border, ready to composite.
+    surface: draw.Canvas
+    stale: bool
+    phase: Phase
+    since: u64
+}
+
+const MOVE_MS: u64 = 220
+
+pub fn Window.new(id: u64, tool: Tool, move app: App, place: draw.Rect, now: u64) -> Window {
+    Window {
+        id, tool, app, place, restore: .None, stale: true, phase: .Opening, since: now,
+        content: draw.Canvas.new(place.w - 2, place.h - TITLE - 1, PANEL),
+        surface: draw.Canvas.new(place.w, place.h, PANEL),
+    }
+}
+
+pub fn Window.resize(mut w: Window, place: draw.Rect) {
+    let same = place.w == w.place.w && place.h == w.place.h
+    w.place = place
+    if same { return }
+    w.content = draw.Canvas.new(place.w - 2, place.h - TITLE - 1, PANEL)
+    w.surface = draw.Canvas.new(place.w, place.h, PANEL)
+    w.stale = true
+}
+
+pub fn Window.send(mut w: Window, e: Event, mut os: Os) needs { Cpu } {
+    os.redraw = false
+    w.app.on(e, mut w.content, mut os)
+    if os.redraw { w.stale = true }
+}
+
+pub fn Window.visible(w: Window) -> bool { w.phase != .Hidden }
+
+pub fn Window.close_box(w: Window) -> draw.Rect { draw.rect(w.place.right() - 34, w.place.y, 34, TITLE) }
+pub fn Window.hide_box(w: Window) -> draw.Rect { draw.rect(w.place.right() - 66, w.place.y, 32, TITLE) }
+pub fn Window.grip(w: Window) -> draw.Rect { draw.rect(w.place.right() - 16, w.place.bottom() - 16, 18, 18) }
+
+pub fn Window.enter(mut w: Window, phase: Phase, now: u64) { w.phase = phase; w.since = now }
+
+priv fn Window.dress(mut w: Window, focused: bool, mut os: Os) {
+    let s = w.surface.bounds()
+    w.surface.fill(draw.rect(0, 0, s.w, TITLE), if focused { RAISED } else { INK })
+    let name = w.tool.name()
+    let wide = os.type_.width(BOLD, 14, name)
+    if focused { w.surface.brush(draw.rect(12, 6, wide + 14, 19), BLOOD, w.id.to_u32() * 77 + 5) }
+    let _ = os.type_.text(mut w.surface, BOLD, 14, 19, 6, name, if focused { INK } else { MUTED })
+    let tint = if focused { TEXT } else { MUTED }
+    let x = (s.w - 17).to_f32()
+    w.surface.line(x - 4.0, 11.0, x + 4.0, 19.0, 1.6, tint, 256)
+    w.surface.line(x - 4.0, 19.0, x + 4.0, 11.0, 1.6, tint, 256)
+    w.surface.line(x - 37.0, 15.0, x - 29.0, 15.0, 1.6, tint, 256)
+    w.surface.blit(1, TITLE, w.content, 256)
+    w.surface.frame(s, if focused { BLOOD } else { EDGE })
+}
+
+/// Redraws the window's surface if its app or focus changed.
+pub fn Window.refresh(mut w: Window, focused: bool, changed_focus: bool, mut os: Os) needs { Cpu } {
+    if !w.stale && !changed_focus { return }
+    if w.stale { w.app.on(.Draw, mut w.content, mut os); w.content.unclip() }
+    w.stale = false
+    w.dress(focused, mut os)
+}
+
+priv fn ease_out(t: f32) -> f32 {
+    let u = 1.0 - t
+    1.0 - u * u * u
+}
+
+priv fn blend(a: i64, b: i64, t: f32) -> i64 { a + ((b - a).to_f32() * t).to_i64() }
+
+pub fn between(a: draw.Rect, b: draw.Rect, t: f32) -> draw.Rect {
+    draw.rect(blend(a.x, b.x, t), blend(a.y, b.y, t), std.num.max(blend(a.w, b.w, t), 1), std.num.max(blend(a.h, b.h, t), 1))
+}
+
+pub fn Window.progress(w: Window, now: u64) -> f32 { std.num.min((now - w.since).to_f32() / MOVE_MS.to_f32(), 1.0) }
+
+/// Composites the window, partway along its opening, closing or hiding move. `tab` is where it
+/// hides.
+pub fn Window.show(w: Window, mut c: draw.Canvas, tab: draw.Rect, now: u64) {
+    let t = ease_out(w.progress(now))
+    let p = w.place
+    let small = draw.rect(p.x + p.w / 10, p.y + p.h / 10 - 24, p.w * 8 / 10, p.h * 8 / 10)
+    match w.phase {
+        .Hidden => return
+        .Steady => {
+            c.shade(draw.rect(p.x + 8, p.bottom(), p.w, 8), 0, 110)
+            c.shade(draw.rect(p.right(), p.y + 8, 8, p.h - 8), 0, 110)
+            c.blit(p.x, p.y, w.surface, 256)
+        }
+        .Opening => c.blit_scaled(between(small, p, t), w.surface, (t * 256.0).to_u32())
+        .Closing => {
+            let melted = draw.rect(p.x + p.w / 20, p.y + p.h / 3, p.w * 9 / 10, p.h)
+            c.blit_scaled(between(p, melted, t), w.surface, 256 - (t * 256.0).to_u32())
+        }
+        .Hiding => c.blit_scaled(between(p, tab, t), w.surface, 256 - (t * 200.0).to_u32())
+        .Showing => c.blit_scaled(between(tab, p, t), w.surface, 56 + (t * 200.0).to_u32())
+    }
+}
