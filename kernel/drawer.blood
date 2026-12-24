@@ -74,7 +74,7 @@ pub fn Drawer.show(d: Drawer, mut c: draw.Canvas, mut os: Os) {
         let _ = os.type_.text(mut c, BOLD, 15, r.x + 32, r.y + 8, shown[i].name(), if picked { BLOOD } else { BONE })
         let _ = os.type_.text(mut c, MONO, 12, r.x + 32, r.y + 32, shown[i].blurb(), MUTED)
     }
-    let _ = os.type_.text(mut c, MONO, 12, whole.x + 14, whole.bottom() - 23, "super opens this. alt+tab turns the wheel.", MUTED)
+    let _ = os.type_.text(mut c, MONO, 12, whole.x + 14, whole.bottom() - 23, "super opens this. super and an arrow puts a window aside.", MUTED)
     c.frame(whole, BLOOD)
     c.unclip()
 }

@@ -1,0 +1,70 @@
+namespace kernel
+
+/// The part of the screen a window dropped at this point takes, or none away from the edges.
+pub fn Desk.edge(d: Desk, x: i64, y: i64) -> Option<draw.Rect> {
+    let (w, h) = (d.screen.w, d.screen.h - BAR)
+    let left = x <= 1
+    if !left && x < w - 2 { return if y < BAR { .Some(draw.rect(0, BAR, w, h)) } else { .None } }
+    let at = if left { 0 } else { w - w / 2 }
+    // Near a corner it is a quarter, along the side a half.
+    if y < BAR + h / 6 { return .Some(draw.rect(at, BAR, w / 2, h / 2)) }
+    if y > BAR + h * 5 / 6 { return .Some(draw.rect(at, BAR + h / 2, w / 2, h - h / 2)) }
+    .Some(draw.rect(at, BAR, w / 2, h))
+}
+
+/// Puts a window in its place, remembering where it was.
+pub fn Desk.snap(mut d: Desk, i: u64, place: draw.Rect) {
+    if d.windows[i].restore is .None { d.windows[i].restore = .Some(d.windows[i].place) }
+    d.windows[i].resize(place)
+}
+
+/// Gives a window back the place it had before it was snapped.
+pub fn Desk.unsnap(mut d: Desk, i: u64) {
+    let .Some(back) = d.windows[i].restore else { return }
+    d.windows[i].restore = .None
+    d.windows[i].resize(back)
+}
+
+/// Shows where the window being dragged is about to land.
+pub fn Desk.show_edge(mut d: Desk) {
+    if !(d.grab is .Title { .. }) { return }
+    let .Some(top) = d.top() else { return }
+    if d.windows[top].restore is .Some(_) { return }
+    let .Some(place) = d.edge(d.pointer.x, d.pointer.y) else { return }
+    d.canvas.shade(place, BLOOD, 60)
+    d.canvas.frame(place, BLOOD)
+}
+
+/// A key pressed while super is held.
+pub fn Desk.shortcut(mut d: Desk, press: KeyPress) needs { Cpu } {
+    if press.key is .Char { c } {
+        match c {
+            't' => { d.open(.Terminal, ""); return }
+            'e' => { d.open(.Files, ""); return }
+            'b' => { d.open(.Browser, ""); return }
+            'd' => { d.bare(); return }
+            _ => {}
+        }
+    }
+    let .Some(top) = d.top() else { return }
+    let (w, h) = (d.screen.w, d.screen.h)
+    let middle = BAR + (h - BAR) / 2
+    match press.key {
+        .Left => { if d.edge(0, middle) is .Some(place) { d.snap(top, place) } }
+        .Right => { if d.edge(w - 1, middle) is .Some(place) { d.snap(top, place) } }
+        .Up => { if d.edge(w / 2, 0) is .Some(place) { d.snap(top, place) } }
+        .Down => { if d.windows[top].restore is .Some(_) { d.unsnap(top) } else { d.windows[top].enter(.Hiding, d.os.now) } }
+        .Char { c } => { if c == 'q' { d.close(top) } }
+        _ => {}
+    }
+}
+
+// Hides every window, or brings them all back when nothing is left to hide.
+priv fn Desk.bare(mut d: Desk) {
+    let any = d.top() is .Some(_)
+    for i in 0..d.windows.len() {
+        let phase = d.windows[i].phase
+        if any && phase is .Steady | .Opening | .Showing { d.windows[i].enter(.Hiding, d.os.now) }
+        if !any && phase is .Hidden | .Hiding { d.windows[i].enter(.Showing, d.os.now) }
+    }
+}

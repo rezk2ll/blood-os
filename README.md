@@ -43,6 +43,8 @@ It also hides a few things. Its [parent website](https://blood-lang.org) does to
 ## Keys
 
 - `Super` opens the tools. Start typing to filter them.
+- `Super` with `Left` or `Right` gives a window half the screen, `Up` all of it, and `Down` puts it back or hides it. Dragging a window to an edge or a corner does the same.
+- `Super` with `T`, `E` or `B` opens a terminal, the files or the browser. `Super+Q` closes a window and `Super+D` clears the desktop.
 - `Alt+Tab` turns through windows, `Alt+F4` closes one, `F11` fills the screen.
 - `F9` and `F10` turn the volume down and up.
 - `Print Screen` keeps a picture of the screen in `/home/shots`.
