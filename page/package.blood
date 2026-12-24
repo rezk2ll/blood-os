@@ -1,0 +1,5 @@
+/// Turns HTML into a list of styled pieces of text. Pure, so it tests on any host.
+Package {
+    name: "page"
+    caps: []
+}

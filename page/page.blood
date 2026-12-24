@@ -1,0 +1,218 @@
+namespace page
+
+/// A stretch of text in one style.
+pub struct Piece {
+    text: str
+    /// Where it leads, or empty.
+    link: str
+    bold: bool
+    mono: bool
+    /// 0 for body text, 1 to 3 for headings from big to small.
+    head: u32
+    /// Line breaks before it: 0 follows on, 1 starts a line, 2 leaves a gap.
+    gap: u32
+    indent: u32
+}
+
+pub struct Page { title: str, pieces: Vec<Piece> }
+
+const MOST_PIECES: u64 = 20000
+
+priv struct Reader {
+    page: Page
+    text: Vec<u8>
+    link: str
+    bold: bool
+    mono: bool
+    pre: bool
+    head: u32
+    gap: u32
+    indent: u32
+    /// Spaces were read but not written, since they vanish at the start of a line.
+    space: bool
+    fresh: bool
+}
+
+pub fn plain(text: str) -> Page {
+    let out: Vec<Piece> = []
+    for line in std.text.split(text, "\n") {
+        if out.len() == MOST_PIECES { break }
+        out.push(Piece { text: line.clone(), link: "", bold: false, mono: true, head: 0, gap: 1, indent: 0 })
+    }
+    Page { title: "", pieces: out }
+}
+
+pub fn read(html: [u8]) -> Page {
+    let r = Reader { page: Page { title: "", pieces: [] }, text: [], link: "", bold: false, mono: false, pre: false, head: 0, gap: 0, indent: 0, space: false, fresh: true }
+    let i: u64 = 0
+    while i < html.len() && r.page.pieces.len() < MOST_PIECES {
+        let c = html[i]
+        let next: u8 = if i + 1 < html.len() { html[i + 1] } else { 0 }
+        if c == '<' && (is_letter(next) || next == '/' || next == '!' || next == '?') {
+            i = r.tag(html, i)
+        } else if c == '&' {
+            i = r.entity(html, i)
+        } else {
+            r.put(c)
+            i += 1
+        }
+    }
+    r.flush()
+    r.page
+}
+
+priv fn is_letter(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+priv fn is_space(c: u8) -> bool { c == ' ' || c >= 9 && c <= 13 }
+priv fn small(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+
+// Where `word`, given in lower case, next starts; the end when it never does.
+priv fn seek(b: [u8], word: str, from: u64) -> u64 {
+    let i = from
+    while i + word.len() <= b.len() {
+        let k: u64 = 0
+        while k < word.len() && small(b[i + k]) == word.byte(k) { k += 1 }
+        if k == word.len() { return i }
+        i += 1
+    }
+    b.len()
+}
+
+priv fn words(b: [u8], from: u64, to: u64) -> str {
+    let out: Vec<u8> = []
+    for i in from..std.num.min(to, b.len()) { out.push(b[i]) }
+    std.text.from_utf8_lossy(out)
+}
+
+pub fn Reader.put(mut r: Reader, c: u8) {
+    if r.pre && c == 10 { r.turn(1); return }
+    if !r.pre && is_space(c) { r.space = true; return }
+    if r.space && !r.fresh { r.text.push(32) }
+    r.space = false
+    r.fresh = false
+    if c >= 32 { r.text.push(c) } else if c == 9 { r.text.push_str("    ") }
+}
+
+pub fn Reader.flush(mut r: Reader) {
+    if r.text.len() == 0 { return }
+    let text = std.text.from_utf8_lossy(r.text)
+    r.text.clear()
+    r.page.pieces.push(Piece { text, link: r.link.clone(), bold: r.bold, mono: r.mono || r.pre, head: r.head, gap: r.gap, indent: r.indent })
+    r.gap = 0
+}
+
+// Ends the line, leaving a gap when `by` is 2.
+pub fn Reader.turn(mut r: Reader, by: u32) {
+    r.flush()
+    r.gap = if r.pre && by == 1 { std.num.min(r.gap + 1, 2) } else { std.num.max(r.gap, by) }
+    r.space = false
+    r.fresh = true
+}
+
+pub fn Reader.tag(mut r: Reader, b: [u8], from: u64) -> u64 {
+    if seek(b[from..std.num.min(from + 4, b.len())], "<!--", 0) == 0 { return seek(b, "-->", from + 4) + 3 }
+    let end = from + 1
+    let quote: u8 = 0
+    while end < b.len() {
+        let c = b[end]
+        if quote != 0 { if c == quote { quote = 0 } } else if (c == '"' || c == '\'') && b[end - 1] == '=' { quote = c } else if c == '>' { break }
+        end += 1
+    }
+    let at = from + 1
+    let closing = b[at] == '/'
+    if closing { at += 1 }
+    let stop = at
+    while stop < end && !is_space(b[stop]) && b[stop] != '/' { stop += 1 }
+    let name = words(b, at, stop).lower()
+    let after = std.num.min(end + 1, b.len())
+    if !closing && (name is "script" | "style" | "title" | "textarea" | "svg" | "select") {
+        let close = seek(b, "</$name", after)
+        if name == "title" && r.page.title == "" {
+            let inner = read(b[after..close])
+            for p in inner.pieces { r.page.title.push(p.text) }
+        }
+        let past = seek(b, ">", close)
+        return std.num.min(past + 1, b.len())
+    }
+    r.style(name, closing, b[stop..std.num.max(stop, std.num.min(end, b.len()))])
+    after
+}
+
+pub fn Reader.style(mut r: Reader, name: str, closing: bool, rest: [u8]) {
+    match name {
+        "p" | "table" | "blockquote" | "dl" => r.turn(2)
+        "br" | "div" | "tr" | "dt" | "section" | "article" | "header" | "footer" | "main" | "nav" | "form" | "aside" | "figure" | "option" => r.turn(1)
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+            r.turn(2)
+            r.head = if closing { 0 } else { std.num.min((name.byte(1) - 48).to_u32(), 3) }
+        }
+        "ul" | "ol" => {
+            r.turn(if r.indent == (if closing { 1 } else { 0 }) { 2 } else { 1 })
+            if closing { r.indent = std.num.max(r.indent, 1) - 1 } else { r.indent = std.num.min(r.indent + 1, 8) }
+        }
+        "li" => { r.turn(1); if !closing { r.text.push_str("• ") } }
+        "dd" => { r.turn(1); if !closing { r.text.push_str("  ") } }
+        "td" | "th" => { r.space = true; if closing { r.put(' ') } }
+        "hr" => { r.turn(2); r.text.push_str("────────────────"); r.turn(2) }
+        "pre" => { r.turn(2); r.pre = !closing }
+        "b" | "strong" => { r.keep_space(); r.flush(); r.bold = !closing }
+        "code" | "tt" | "kbd" => { r.keep_space(); r.flush(); r.mono = !closing }
+        "a" => { r.keep_space(); r.flush(); r.link = if closing { "" } else { attribute(rest, "href") } }
+        "img" => {
+            let alt = attribute(rest, "alt")
+            if alt != "" { r.keep_space(); for i in 0..alt.len() { r.put(alt.byte(i)) } }
+        }
+        _ => {}
+    }
+}
+
+pub fn Reader.keep_space(mut r: Reader) {
+    if r.space && !r.fresh { r.text.push(32) }
+    r.space = false
+}
+
+pub fn attribute(b: [u8], name: str) -> str {
+    let i: u64 = 0
+    while i < b.len() {
+        while i < b.len() && (is_space(b[i]) || b[i] == '/') { i += 1 }
+        let start = i
+        while i < b.len() && !is_space(b[i]) && b[i] != '=' { i += 1 }
+        let key = words(b, start, i).lower()
+        while i < b.len() && is_space(b[i]) { i += 1 }
+        if i >= b.len() || b[i] != '=' { if i == start { i += 1 }; continue }
+        i += 1
+        while i < b.len() && is_space(b[i]) { i += 1 }
+        let quote: u8 = if i < b.len() && (b[i] == '"' || b[i] == '\'') { b[i] } else { 0 }
+        if quote != 0 { i += 1 }
+        let from = i
+        while i < b.len() && (if quote != 0 { b[i] != quote } else { !is_space(b[i]) }) { i += 1 }
+        if key == name { return std.text.replace(words(b, from, i), "&amp;", "&").trim().clone() }
+        i += 1
+    }
+    ""
+}
+
+const NAMED: [(str, u32); 22] = [
+    ("amp", 38), ("lt", 60), ("gt", 62), ("quot", 34), ("apos", 39), ("nbsp", 32), ("copy", 169), ("reg", 174), ("middot", 183),
+    ("mdash", 8212), ("ndash", 8211), ("lsquo", 8216), ("rsquo", 8217), ("ldquo", 8220), ("rdquo", 8221), ("hellip", 8230),
+    ("bull", 8226), ("larr", 8592), ("rarr", 8594), ("laquo", 171), ("raquo", 187), ("eacute", 233),
+]
+
+pub fn Reader.entity(mut r: Reader, b: [u8], from: u64) -> u64 {
+    let end = from + 1
+    while end < b.len() && end < from + 10 && b[end] != ';' && !is_space(b[end]) && b[end] != '<' { end += 1 }
+    let name = words(b, from + 1, end)
+    let code: u32 = 0
+    if name.starts_with("#") {
+        let hex = name.starts_with("#x") || name.starts_with("#X")
+        for k in (if hex { 2 } else { 1u64 })..name.len() {
+            let c = small(name.byte(k))
+            let digit: u32 = if c >= '0' && c <= '9' { (c - 48).to_u32() } else if hex && c >= 'a' && c <= 'f' { (c - 87).to_u32() } else { code = 0; break }
+            code = code * (if hex { 16 } else { 10 }) + digit
+        }
+    } else { for known in NAMED { if known.0 == name { code = known.1 } } }
+    if code == 0 || code > 0x10ffff || code >= 0xd800 && code < 0xe000 { r.put('&'); return from + 1 }
+    let one: Vec<u8> = []
+    one.push_scalar(code)
+    for c in one { r.put(c) }
+    if end < b.len() && b[end] == ';' { end + 1 } else { end }
+}

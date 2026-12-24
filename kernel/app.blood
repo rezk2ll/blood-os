@@ -34,15 +34,16 @@ pub struct Os {
 }
 
 @derive(Copy, Eq)
-pub enum Tool { Terminal, Files, Editor, Drums, Vitals, About }
+pub enum Tool { Terminal, Files, Editor, Browser, Drums, Vitals, About }
 
-const TOOLS: [Tool; 6] = [.Terminal, .Files, .Editor, .Drums, .Vitals, .About]
+const TOOLS: [Tool; 7] = [.Terminal, .Files, .Editor, .Browser, .Drums, .Vitals, .About]
 
 pub fn Tool.name(t: Tool) -> str {
     match t {
         .Terminal => "terminal"
         .Files => "files"
         .Editor => "editor"
+        .Browser => "browser"
         .Drums => "drums"
         .Vitals => "vitals"
         .About => "about"
@@ -54,6 +55,7 @@ pub fn Tool.blurb(t: Tool) -> str {
         .Terminal => "speak to it directly"
         .Files => "what the disk remembers"
         .Editor => "write it down"
+        .Browser => "what is left of plain http"
         .Drums => "sixteen steps, seven wounds"
         .Vitals => "memory, frames and pulse"
         .About => "what runs in these veins"
@@ -65,6 +67,7 @@ pub fn Tool.size(t: Tool) -> (i64, i64) {
         .Terminal => (720, 460)
         .Files => (700, 420)
         .Editor => (760, 520)
+        .Browser => (820, 560)
         .Drums => (720, 380)
         .Vitals => (460, 330)
         .About => (520, 380)
@@ -75,6 +78,7 @@ pub enum App {
     Terminal(Terminal)
     Files(Finder)
     Editor(Editor)
+    Browser(Browser)
     Drums(Drums)
     Vitals(Vitals)
     About(About)
@@ -85,6 +89,7 @@ pub fn Tool.launch(t: Tool, path: str, mut os: Os) -> App needs { Cpu } {
         .Terminal => .Terminal(Terminal.new())
         .Files => .Files(Finder.new())
         .Editor => .Editor(Editor.new(path, os))
+        .Browser => .Browser(Browser.new(path, mut os))
         .Drums => .Drums(Drums.new())
         .Vitals => .Vitals(Vitals.new())
         .About => .About(About.new())
@@ -96,6 +101,7 @@ pub fn App.on(mut app: App, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cp
         .Terminal(a) => { a.on(e, mut c, mut os); app = .Terminal(move a) }
         .Files(a) => { a.on(e, mut c, mut os); app = .Files(move a) }
         .Editor(a) => { a.on(e, mut c, mut os); app = .Editor(move a) }
+        .Browser(a) => { a.on(e, mut c, mut os); app = .Browser(move a) }
         .Drums(a) => { a.on(e, mut c, mut os); app = .Drums(move a) }
         .Vitals(a) => { a.on(e, mut c, mut os); app = .Vitals(move a) }
         .About(a) => { a.on(e, mut c, mut os); app = .About(move a) }

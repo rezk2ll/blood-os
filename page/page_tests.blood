@@ -1,0 +1,44 @@
+namespace page
+
+priv fn show(html: str) -> str {
+    let out = ""
+    for p in read(html).pieces {
+        out.push(if out == "" { "" } else if p.gap == 2 { "\n\n" } else if p.gap == 1 { "\n" } else { "" })
+        if p.head > 0 { out.push("#${p.head} ") }
+        out.push(if p.link != "" { "[${p.text}](${p.link})" } else if p.bold { "*${p.text}*" } else { p.text.clone() })
+    }
+    out
+}
+
+test "text flows and wraps like a page" {
+    assert show("a  b\n c<p>d</p> e") == "a b c\n\nd\n\ne"
+    assert show("<h1>Hi</h1><b>x</b> y") == "#1 Hi\n\n*x* y"
+    assert show("one <a href='/z?a=1&amp;b=2'>two</a> three") == "one [two](/z?a=1&b=2) three"
+    assert show("<ul><li>a<li>b</ul>c") == "• a\n• b\n\nc"
+    assert show("<pre>a  b\n  c</pre>") == "a  b\n  c"
+}
+
+test "what is not text stays out" {
+    assert show("a<!-- <b>no</b> -->b<script>if (1 < 2) {}</script>c") == "abc"
+    let p = read("<TITLE>Blood &amp; ink</TITLE><style>x{}</style>ok")
+    assert p.title == "Blood & ink"
+    assert p.pieces.len() == 1
+}
+
+test "entities" {
+    assert show("&lt;&#65;&#x42;&gt; AT&T &nope; &eacute;") == "<AB> AT&T &nope; é"
+}
+
+test "broken pages do not kill it" {
+    for html in ["<", "<a", "<a href=", "<a href='x", "&", "&#", "&#x;", "&#99999999", "<!--", "<script>", "</", "<title>a", "a<b", "<//>", "<h>", "<h1"] { let _ = show(html) }
+    let seed: u32 = 5
+    let alphabet = "<>/!-='\"&#x;ah1 lipre\n"
+    for _ in 0..3000u32 {
+        let html: Vec<u8> = []
+        for _ in 0..40u32 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223)
+            html.push(alphabet.byte(((seed >> 16) % alphabet.len().to_u32()).to_u64()))
+        }
+        let _ = read(html)
+    }
+}
