@@ -15,6 +15,7 @@ You need an x86-64 Linux machine with AVX2, [Blood 0.0.22](https://github.com/an
 ```sh
 git clone https://github.com/rezk2ll/blood-os
 cd blood-os
+blood pkg fetch
 blood run forge -- run
 ```
 
