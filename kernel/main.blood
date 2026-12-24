@@ -1,0 +1,25 @@
+namespace kernel
+
+extern service Cpu {
+    fn out8(port: u16, v: u8) = "cpu_out8";
+}
+
+priv fn say(s: str) needs { Cpu } { for i in 0..s.len() { Cpu.out8(0x3f8, s.byte(i)) } }
+
+@export("kmain")
+pub fn kmain() -> u64 {
+    provide { Cpu } {
+        let squares: Vec<u64> = []
+        for i in 0..100u64 { squares.push(i * i) }
+        say("bloodos: ${squares[12]}\n")
+        let boom = squares[squares.len() + 3]
+        say("not reached $boom\n")
+    }
+    1
+}
+
+@export("kpanic")
+pub fn kpanic() -> u64 {
+    provide { Cpu } { say("panic screen\n") }
+    1
+}

@@ -1,0 +1,4 @@
+Package {
+    name: "kernel"
+    ffi: Ffi { symbols: ["cpu_*", "kmain", "kpanic"] }
+}
