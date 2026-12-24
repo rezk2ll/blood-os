@@ -1,0 +1,77 @@
+namespace kernel
+
+const TABS_AT: i64 = 236
+
+/// Open windows from left to right, in the order they were opened.
+pub fn Desk.tab_order(d: Desk) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    for w in d.windows { if !(w.phase is .Closing) { ids.push(w.id) } }
+    ids.sort()
+    ids
+}
+
+pub fn Desk.tab_width(d: Desk, i: u64) -> i64 { d.os.type_.width(MONO, 14, d.windows[i].tool.name()) + 30 }
+
+/// The tab a window hides into.
+pub fn Desk.tab_place(d: Desk, id: u64) -> draw.Rect {
+    let at = TABS_AT
+    for other in d.tab_order() {
+        let .Some(i) = d.find(other) else { continue }
+        let wide = d.tab_width(i)
+        if other == id { return draw.rect(at, 4, wide, BAR - 8) }
+        at += wide
+    }
+    draw.rect(at, 4, 60, BAR - 8)
+}
+
+/// A hand-drawn underline.
+pub fn scribble(mut c: draw.Canvas, x: i64, y: i64, w: i64, color: u32) {
+    let left = x.to_f32()
+    let span = w.to_f32()
+    let base = y.to_f32()
+    c.line(left, base + 1.0, left + span * 0.55, base, 2.2, color, 256)
+    c.line(left + span * 0.5, base, left + span, base + 1.5, 2.0, color, 256)
+    c.line(left + span, base + 1.5, left + span * 0.12, base + 4.0, 1.6, color, 230)
+}
+
+pub fn Desk.show_bar(mut d: Desk) needs { Cpu } {
+    d.canvas.fill(draw.rect(0, 0, d.screen.w, BAR), INK)
+    d.canvas.fill(draw.rect(0, BAR - 1, d.screen.w, 1), EDGE)
+    let pulse = 1.0 + beat(d.os.now).to_f32() * 0.004
+    d.canvas.drop(20.0, 19.0, 6.0 * pulse, BLOOD, 256)
+    let _ = d.os.type_.text(mut d.canvas, BOLD, 14, 36, 7, "blood os", BONE)
+    let _ = d.os.type_.text(mut d.canvas, MONO, 14, 124, 7, "tools [${TOOLS.len()}]", if d.drawer.open { BLOOD } else { TEXT })
+    for id in d.tab_order() {
+        let .Some(i) = d.find(id) else { continue }
+        let at = d.tab_place(id)
+        let hidden = d.windows[i].phase is .Hidden | .Hiding
+        let _ = d.os.type_.text(mut d.canvas, MONO, 14, at.x + 15, 7, d.windows[i].tool.name(), if hidden { MUTED } else { BONE })
+        if !hidden { scribble(mut d.canvas, at.x + 13, 24, at.w - 26, if id == d.focused { BLOOD } else { EDGE }) }
+    }
+    let time = clock_text()
+    let wide = d.os.type_.width(BOLD, 14, time)
+    let _ = d.os.type_.text(mut d.canvas, BOLD, 14, d.screen.w - wide - 16, 7, time, BONE)
+    let rate = "${d.os.fps} fps"
+    let rate_wide = d.os.type_.width(MONO, 14, rate)
+    let _ = d.os.type_.text(mut d.canvas, MONO, 14, d.screen.w - wide - rate_wide - 36, 7, rate, MUTED)
+}
+
+priv fn cmos(at: u8) -> u64 needs { Cpu } {
+    Cpu.out8(0x70, at)
+    let v = Cpu.in8(0x71).to_u64()
+    (v >> 4) * 10 + (v & 15)
+}
+
+pub struct Date { year: u64, month: u64, day: u64, hour: u64, minute: u64, second: u64 }
+
+/// The battery clock, which PCs keep in BCD.
+pub fn today() -> Date needs { Cpu } {
+    Date { year: 2000 + cmos(9), month: cmos(8), day: cmos(7), hour: cmos(4), minute: cmos(2), second: cmos(0) }
+}
+
+pub fn two(v: u64) -> str { if v < 10 { "0$v" } else { "$v" } }
+
+priv fn clock_text() -> str needs { Cpu } {
+    let t = today()
+    "${two(t.hour)}:${two(t.minute)}"
+}
