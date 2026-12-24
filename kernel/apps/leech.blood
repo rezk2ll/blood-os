@@ -1,0 +1,163 @@
+namespace kernel
+
+@derive(Copy, Eq)
+priv enum Mood { Waiting, Alive, Dead }
+
+/// Drink the drops, do not bite yourself. The walls lead to the other side.
+pub struct Leech {
+    body: Vec<(i64, i64)>
+    way: (i64, i64)
+    /// Turns typed ahead, so two quick keys both count.
+    turns: Vec<(i64, i64)>
+    drop: (i64, i64)
+    mood: Mood
+    moved: u64
+    grow: u64
+    best: u64
+    seed: u32
+}
+
+const POND_W: i64 = 28
+const POND_H: i64 = 17
+const STEP: i64 = 22
+const BEST_FILE: str = "/home/notes/leech.txt"
+
+pub fn Leech.new(os: Os) -> Leech {
+    let best = try { std.text.from_utf8_lossy(os.files.fs.read(BEST_FILE)?).trim().parse_u64()? } catch {
+        vein.Refused { .. } => 0
+        std.Malformed { .. } => 0
+        std.Overflow { .. } => 0
+    }
+    let l = Leech { body: [], way: (1, 0), turns: [], drop: (0, 0), mood: .Waiting, moved: 0, grow: 0, best, seed: (os.now & 0xffff).to_u32() + 1 }
+    l.reset()
+    l
+}
+
+priv fn Leech.reset(mut l: Leech) {
+    l.body = [(8, 8), (7, 8), (6, 8), (5, 8)]
+    l.way = (1, 0)
+    l.turns.clear()
+    l.grow = 0
+    l.place()
+}
+
+priv fn Leech.score(l: Leech) -> u64 { l.body.len() + l.grow - 4 }
+
+priv fn Leech.on_body(l: Leech, at: (i64, i64)) -> bool {
+    for p in l.body { if p.0 == at.0 && p.1 == at.1 { return true } }
+    false
+}
+
+priv fn Leech.place(mut l: Leech) {
+    l.seed = draw.hash(l.seed + 1)
+    let cells = POND_W * POND_H
+    let at = (l.seed % cells.to_u32()).to_i64()
+    // From a random cell on, the first free one: this ends even when the pond is nearly full.
+    for i in 0..cells {
+        let p = ((at + i) % cells % POND_W, (at + i) % cells / POND_W)
+        if !l.on_body(p) { l.drop = p; return }
+    }
+}
+
+priv fn Leech.move_on(mut l: Leech, mut os: Os) needs { Cpu } {
+    if l.turns.try_remove(0) is .Some(t) { l.way = t }
+    let head = ((l.body[0].0 + l.way.0 + POND_W) % POND_W, (l.body[0].1 + l.way.1 + POND_H) % POND_H)
+    let tail: Option<(i64, i64)> = .None
+    if l.grow > 0 { l.grow -= 1 } else { tail = l.body.try_pop() }
+    if l.on_body(head) {
+        if tail is .Some(p) { l.body.push(p) }
+        l.mood = .Dead
+        os.sound.mixer.now(.Kick, 60.0, 1.0)
+        os.sound.mixer.now(.Choir, 110.0, 0.7)
+        if l.score() > l.best {
+            l.best = l.score()
+            let line: Vec<u8> = []
+            line.push_str("${l.best}\n")
+            try { os.files.fs.write(BEST_FILE, line, unix_time())? } catch { vein.Refused { .. } => {} }
+            os.files.sync()
+        }
+        return
+    }
+    let _ = l.body.insert(0, head) ?? return
+    if head.0 == l.drop.0 && head.1 == l.drop.1 {
+        l.grow += 2
+        os.sound.mixer.now(.Drip, 420.0 + (l.score() % 12).to_f32() * 40.0, 0.8)
+        l.place()
+    }
+}
+
+priv fn Leech.turn(mut l: Leech, way: (i64, i64)) {
+    if l.mood == .Waiting { l.mood = .Alive }
+    let last = if l.turns.len() > 0 { l.turns[l.turns.len() - 1] } else { l.way }
+    // Neither the way it already goes nor straight back into its neck.
+    if way.0.abs() == last.0.abs() || l.turns.len() >= 3 { return }
+    l.turns.push(way)
+}
+
+pub fn Leech.on(mut l: Leech, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
+    match e {
+        .Draw => { l.draw(mut c, mut os); return }
+        .Tick => {
+            if l.mood != .Alive { return }
+            let pause = 130 - std.num.min(l.score(), 70)
+            if os.now - l.moved < pause { return }
+            l.moved = os.now
+            l.move_on(mut os)
+        }
+        .Type { press } => {
+            if !press.down { return }
+            match press.key {
+                .Up | .Char { c: 'w' } => l.turn((0, -1))
+                .Down | .Char { c: 's' } => l.turn((0, 1))
+                .Left | .Char { c: 'a' } => l.turn((-1, 0))
+                .Right | .Char { c: 'd' } => l.turn((1, 0))
+                .Enter | .Char { c: ' ' } => {
+                    if l.mood == .Dead { l.reset() }
+                    l.mood = if l.mood == .Alive { .Waiting } else { .Alive }
+                }
+                _ => return
+            }
+        }
+        _ => return
+    }
+    os.redraw = true
+}
+
+priv fn Leech.draw(l: Leech, mut c: draw.Canvas, mut os: Os) {
+    c.fill(c.bounds(), PANEL)
+    let left = (c.w - POND_W * STEP) / 2
+    let top: i64 = 40
+    c.fill(draw.rect(left, top, POND_W * STEP, POND_H * STEP), INK)
+    c.frame(draw.rect(left - 1, top - 1, POND_W * STEP + 2, POND_H * STEP + 2), EDGE)
+    let half = STEP.to_f32() * 0.5
+    let swell = (((os.now / 90) % 6).to_f32() - 3.0).abs() * 0.4
+    c.drop((left + l.drop.0 * STEP).to_f32() + half, (top + l.drop.1 * STEP).to_f32() + half + 1.0, 5.0 + swell, WET, 256)
+    let n = l.body.len()
+    for k in 0..n {
+        let i = n - 1 - k
+        let p = l.body[i]
+        let x = (left + p.0 * STEP).to_f32() + half
+        let y = (top + p.1 * STEP).to_f32() + half
+        let color = if l.mood == .Dead { DRIED } else { draw.mix(BLOOD, DRIED, (i * 200 / n).to_u32()) }
+        let r = 9.5 - i.to_f32() / n.to_f32() * 4.0
+        if i > 0 {
+            let q = l.body[i - 1]
+            // Not across the pond, when it went through a wall.
+            if (q.0 - p.0).abs() + (q.1 - p.1).abs() == 1 { c.line(x, y, (left + q.0 * STEP).to_f32() + half, (top + q.1 * STEP).to_f32() + half, r * 2.0, color, 256) }
+        }
+        c.disc(x, y, r, color, 256)
+        if i == 0 {
+            let side = (l.way.1.to_f32() * 4.0, l.way.0.to_f32() * 4.0)
+            for s in [-1.0f32, 1.0] { c.disc(x + l.way.0.to_f32() * 3.0 + side.0 * s, y + l.way.1.to_f32() * 3.0 + side.1 * s, 2.0, BONE, 256) }
+        }
+    }
+    let _ = os.type_.text(mut c, BOLD, 14, left, 12, "${l.score()} drunk", BONE)
+    let best = "best ${std.num.max(l.best, l.score())}"
+    let _ = os.type_.text(mut c, MONO, 14, left + POND_W * STEP - os.type_.width(MONO, 14, best), 12, best, MUTED)
+    if l.mood == .Alive { return }
+    let (title, hint) = if l.mood == .Dead { ("BIT ITSELF", "space to try again") } else { ("LEECH", "arrows to swim, space to rest") }
+    let w = os.type_.width(HEAVY, 54, title)
+    c.brush(draw.rect((c.w - w) / 2 - 24, c.h / 2 - 62, w + 48, 92), BLOOD, 5)
+    let _ = os.type_.text(mut c, HEAVY, 54, (c.w - w) / 2, c.h / 2 - 56, title, INK)
+    let _ = os.type_.text(mut c, MONO, 14, (c.w - os.type_.width(MONO, 14, hint)) / 2, c.h / 2 + 44, hint, TEXT)
+}
