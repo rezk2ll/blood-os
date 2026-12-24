@@ -322,6 +322,7 @@ priv fn Desk.serve(mut d: Desk) needs { Cpu } {
             .CloseMe => { if d.top() is .Some(top) { d.close(top) } }
             .Say { text } => { d.notice = text; d.notice_at = d.os.now; d.pressing = false }
             .Remind { text } => { d.notice = text; d.notice_at = d.os.now; d.pressing = true }
+            .Spell { text } => d.spelled = text
             .PowerOff => { if d.may_stop() { d.keep_session(); d.running = false } }
             .Reboot => { if d.may_stop() { d.keep_session(); Cpu.reset() } }
             .Rite => d.rite = .Some(Rite.begin(mut d.os, d.screen.w, d.screen.h))

@@ -16,6 +16,8 @@ pub enum Act {
     /// Start a tool, on this file or address unless it is empty.
     Open { tool: str, path: str }
     Say { text: str }
+    /// Have the wallpaper write this, or nothing.
+    Spell { text: str }
     /// Get a page, and keep it in this file unless the path is empty.
     Fetch { address: str, path: str }
     Ping { host: str }

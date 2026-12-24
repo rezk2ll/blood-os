@@ -277,6 +277,7 @@ priv fn Terminal.act(mut t: Terminal, act: shell.Act, mut os: Os) needs { Cpu } 
         .Close => os.requests.push(.CloseMe)
         .Open { tool, path } => { for known in TOOLS { if known.name() == tool { os.requests.push(.Open { tool: known, path: path.clone() }) } } }
         .Say { text } => os.requests.push(.Say { text: text.clone() })
+        .Spell { text } => os.requests.push(.Spell { text: text.clone() })
         .Fetch { address, path } => {
             t.into = path.clone()
             try { t.asked(os.cable.stack.fetch(address)?) } catch { net.Refused { why } => t.print("${shell.RED}$why${shell.PLAIN}") }

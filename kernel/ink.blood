@@ -70,7 +70,7 @@ pub fn Ink.spell(mut ink: Ink, word: str, mut type_: draw.Type) {
     ink.word = word.clone()
     if word == "" { ink.pool.flow.take_shape([]); return }
     let face = draw.Canvas.new(pool.WIDE.to_i64(), ink.pool.flow.high.to_i64(), 0)
-    let size = std.num.min(face.w * 82 / type_.width(HEAVY, 100, word), face.h * 6 / 10)
+    let size = std.num.min(face.w * 82 / std.num.max(type_.width(HEAVY, 100, word), 1), face.h * 6 / 10)
     let x = (face.w - type_.width(HEAVY, size.to_u64(), word)) / 2
     let _ = type_.text(mut face, HEAVY, size.to_u64(), x, face.h / 2 - size * 3 / 4, word, 0xffffff)
     ink.pool.flow.take_shape(pool.spots(face, BEADS))

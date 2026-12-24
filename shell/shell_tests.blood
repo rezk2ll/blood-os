@@ -98,6 +98,17 @@ test "text filters" {
     assert on(["seq 12 | grep 1 | head -2"]) == "1\n10\n"
 }
 
+test "spelling" {
+    let fs = vein.Vein.format(4096)
+    fs.make_folder("/home", 0)?
+    let s = Shell.new()
+    for line in ["spell good night", "echo good night | spell"] {
+        let out = s.run(line, mut fs, facts())
+        assert out.acts.len() == 1 && out.acts[0] is .Spell { text } && text == "GOOD NIGHT"
+    }
+    assert on(["spell a word that is too long"]) == "spell: 14 letters at most\n"
+}
+
 test "globs" {
     assert matches("*.md", "a.md")
     assert matches("a*b*c", "axxbyyc")

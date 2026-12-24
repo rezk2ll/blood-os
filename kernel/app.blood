@@ -16,6 +16,7 @@ pub enum Request {
     Open { tool: Tool, path: str }
     CloseMe
     Say { text: str }
+    Spell { text: str }
     /// Like a notice, but it stays until it is clicked.
     Remind { text: str }
     PowerOff
