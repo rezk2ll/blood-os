@@ -22,8 +22,7 @@ priv fn run() needs { Cpu } {
     }
     desk.flatline()
     log("bloodos: goodbye")
-    // The power port of QEMU's chipset. Elsewhere the machine just stops.
-    Cpu.out16(0x604, 0x2000)
+    power_off()
     Cpu.cli()
     while !desk.running { Cpu.wait() }
 }

@@ -1,0 +1,89 @@
+namespace kernel
+
+// What ACPI wants written, and where, for the machine to switch itself off.
+priv struct OffSwitch { a: u16, b: u16, value_a: u16, value_b: u16, smi: u16, enable: u8 }
+
+priv fn reads(at: u64, text: str) -> bool needs { Cpu } {
+    for i in 0..text.len() { if Cpu.peek8(at + i) != text.byte(i) { return false } }
+    true
+}
+
+priv fn sums_to_zero(at: u64, size: u64) -> bool needs { Cpu } {
+    let sum: u8 = 0
+    for i in 0..size { sum = sum.wrapping_add(Cpu.peek8(at + i)) }
+    sum == 0
+}
+
+// The firmware leaves the first pointer somewhere in its own area, on a 16 byte boundary.
+priv fn root_table() -> Option<u64> needs { Cpu } {
+    let ebda = (Cpu.peek32(0x40c) & 0xffff).to_u64() << 4
+    for area in [(ebda, 1024u64), (0xe0000, 0x20000)] {
+        if area.0 < 0x80000 { continue }
+        let at = area.0
+        while at < area.0 + area.1 {
+            if reads(at, "RSD PTR ") && sums_to_zero(at, 20) { return .Some(Cpu.peek32(at + 16).to_u64()) }
+            at += 16
+        }
+    }
+    .None
+}
+
+priv fn table(root: u64, name: str) -> Option<u64> needs { Cpu } {
+    let size = Cpu.peek32(root + 4).to_u64()
+    if !reads(root, "RSDT") || size > 4096 { return .None }
+    let at: u64 = 36
+    while at + 4 <= size {
+        let t = Cpu.peek32(root + at).to_u64()
+        if reads(t, name) { return .Some(t) }
+        at += 4
+    }
+    .None
+}
+
+// The sleep types sit in a package named _S5_, in bytecode this finds without running it.
+priv fn off_types(dsdt: u64) -> Option<(u16, u16)> needs { Cpu } {
+    let size = std.num.min(Cpu.peek32(dsdt + 4).to_u64(), 0x400000)
+    let at = dsdt + 36
+    while at + 16 < dsdt + size {
+        if Cpu.peek8(at) == '_' && reads(at, "_S5_") && Cpu.peek8(at + 4) == 0x12 {
+            // The package's length takes one to four bytes, then comes its count.
+            let p = at + 5 + (Cpu.peek8(at + 5) >> 6).to_u64() + 2
+            let found: Vec<u16> = []
+            for _ in 0..2u64 {
+                if Cpu.peek8(p) == 0x0a { p += 1 }
+                found.push((Cpu.peek8(p) & 7).to_u16())
+                p += 1
+            }
+            return .Some((found[0], found[1]))
+        }
+        at += 1
+    }
+    .None
+}
+
+priv fn off_switch() -> Option<OffSwitch> needs { Cpu } {
+    let .Some(root) = root_table() else { return .None }
+    let .Some(facp) = table(root, "FACP") else { return .None }
+    let .Some(types) = off_types(Cpu.peek32(facp + 40).to_u64()) else { return .None }
+    let port_a = (Cpu.peek32(facp + 64) & 0xffff).to_u16()
+    if port_a == 0 { return .None }
+    .Some(OffSwitch {
+        a: port_a, b: (Cpu.peek32(facp + 68) & 0xffff).to_u16(), value_a: (types.0 << 10) | 0x2000, value_b: (types.1 << 10) | 0x2000,
+        smi: (Cpu.peek32(facp + 48) & 0xffff).to_u16(), enable: Cpu.peek8(facp + 52),
+    })
+}
+
+/// Cuts the power. It only comes back on a machine that will not say how.
+pub fn power_off() needs { Cpu } {
+    let .Some(s) = off_switch() else { log("power: no acpi"); return }
+    if Cpu.in16(s.a) & 1 == 0 && s.smi != 0 && s.enable != 0 {
+        Cpu.out8(s.smi, s.enable)
+        let from = now_ms()
+        while Cpu.in16(s.a) & 1 == 0 && now_ms() - from < 1000 { Cpu.wait() }
+    }
+    log("power: off through port ${s.a}")
+    Cpu.out16(s.a, s.value_a)
+    if s.b != 0 { Cpu.out16(s.b, s.value_b) }
+    let from = now_ms()
+    while now_ms() - from < 500 { Cpu.wait() }
+}
