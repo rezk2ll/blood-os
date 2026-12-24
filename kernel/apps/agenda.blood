@@ -1,0 +1,206 @@
+namespace kernel
+
+/// A month on the left, and what the chosen day asks for on the right.
+pub struct Agenda { day: u64, picked: u64, typed: str, seen: str }
+
+const MONTH_WIDE: i64 = 316
+const DAY_CELL: i64 = 41
+const GRID_TOP: i64 = 92
+const CHORE_TOP: i64 = 64
+const CHORE_ROW: i64 = 30
+
+priv fn day_now() -> u64 needs { Cpu } { shell.seconds_of(today()) / 86400 }
+
+pub fn Agenda.new() -> Agenda needs { Cpu } { Agenda { day: day_now(), picked: 0, typed: "", seen: "" } }
+
+priv fn planner_text(os: Os) -> str { try { std.text.from_utf8_lossy(os.files.fs.read(shell.PLANNER_AT)?) } catch { vein.Refused { .. } => "" } }
+
+// The day in the top left corner of the grid, a monday, and the first of the month.
+priv fn Agenda.corner(a: Agenda) -> (u64, u64) {
+    let d = shell.date_of(a.day * 86400)
+    let first = a.day + 1 - d.day
+    (first - std.num.min(shell.weekday(first), first), first)
+}
+
+priv fn Agenda.go(mut a: Agenda, by: i64) {
+    let to = a.day.to_i64() + by
+    // The first days of 1970 have no whole week before them.
+    if to < 31 || to > 2900000 { return }
+    a.day = to.to_u64()
+    a.picked = 0
+}
+
+priv fn Agenda.month(mut a: Agenda, on: bool) {
+    let d = shell.date_of(a.day * 86400)
+    let (year, month) = if on { if d.month == 12 { (d.year + 1, 1u64) } else { (d.year, d.month + 1) } } else if d.month == 1 { (d.year - 1, 12u64) } else { (d.year, d.month - 1) }
+    let to = shell.day_of(year, month, std.num.min(d.day, shell.days_in(year, month)))
+    a.go(to.to_i64() - a.day.to_i64())
+}
+
+priv fn keep_planner(p: shell.Planner, mut os: Os) needs { Cpu } {
+    try { p.save(mut os.files.fs, unix_time())? } catch { vein.Refused { why } => os.requests.push(.Say { text: why }) }
+    os.files.sync()
+}
+
+priv fn Agenda.toggle(a: Agenda, mut os: Os) needs { Cpu } {
+    let p = shell.load_planner(os.files.fs)
+    let all = p.on_day(a.day, day_now())
+    if a.picked >= all.len() { return }
+    let i = all[a.picked]
+    p.chores[i].done = !p.chores[i].done
+    if p.chores[i].done { os.sound.mixer.now(.Drip, 620.0, 0.7) }
+    keep_planner(p, mut os)
+}
+
+pub fn Agenda.on(mut a: Agenda, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
+    match e {
+        .Draw => { a.draw(mut c, mut os); return }
+        .Tick => {
+            if a.seen == planner_text(os) { return }
+        }
+        .Wheel { by } => a.month(by < 0)
+        .Press { x, y } => a.press(x, y, mut os)
+        .Type { press } => { if press.down { a.key(press, mut os) } else { return } }
+        _ => return
+    }
+    os.redraw = true
+}
+
+priv fn Agenda.press(mut a: Agenda, x: i64, y: i64, mut os: Os) needs { Cpu } {
+    if x < MONTH_WIDE {
+        if y < 56 { if x > MONTH_WIDE - 40 { a.month(true) } else if x > MONTH_WIDE - 80 { a.month(false) }; return }
+        let (col, row) = ((x - 14) / DAY_CELL, (y - GRID_TOP) / DAY_CELL)
+        if x < 14 || y < GRID_TOP || col > 6 || row > 5 { return }
+        a.go(a.corner().0.to_i64() + row * 7 + col - a.day.to_i64())
+        return
+    }
+    if y < CHORE_TOP { return }
+    let count = shell.load_planner(os.files.fs).on_day(a.day, day_now()).len()
+    let at = ((y - CHORE_TOP) / CHORE_ROW).to_u64()
+    if at >= count { return }
+    a.picked = at
+    if x < MONTH_WIDE + 44 { a.toggle(mut os) }
+}
+
+priv fn Agenda.key(mut a: Agenda, press: KeyPress, mut os: Os) needs { Cpu } {
+    match press.key {
+        .Left => a.go(-1)
+        .Right => a.go(1)
+        .Up => a.go(-7)
+        .Down => a.go(7)
+        .PageUp => a.month(false)
+        .PageDown => a.month(true)
+        .Home => { a.day = day_now(); a.picked = 0 }
+        .Tab => {
+            let count = shell.load_planner(os.files.fs).on_day(a.day, day_now()).len()
+            a.picked = if a.picked + 1 >= count { 0 } else { a.picked + 1 }
+        }
+        .Escape => a.typed = ""
+        .Backspace => a.typed = a.typed[..shell.left_of(a.typed, a.typed.len())].clone()
+        .Delete => {
+            let p = shell.load_planner(os.files.fs)
+            let all = p.on_day(a.day, day_now())
+            if a.picked >= all.len() { return }
+            let _ = p.chores.try_remove(all[a.picked])
+            if a.picked > 0 { a.picked -= 1 }
+            keep_planner(p, mut os)
+        }
+        .Enter => {
+            if a.typed.trim() == "" { a.toggle(mut os); return }
+            let p = shell.load_planner(os.files.fs)
+            if p.add(a.day, a.typed) { a.typed = ""; keep_planner(p, mut os) }
+        }
+        .Char { c } => {
+            if press.ctrl { if c == 'v' { a.typed.push(os.clip_line()) }; return }
+            a.typed.push_scalar(c)
+        }
+        _ => {}
+    }
+}
+
+priv fn Agenda.draw(mut a: Agenda, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
+    a.seen = planner_text(os)
+    let p = shell.load_planner(os.files.fs)
+    let now = day_now()
+    c.fill(c.bounds(), PANEL)
+    a.draw_month(p, now, mut c, mut os)
+    let left = MONTH_WIDE
+    c.fill(draw.rect(left, 0, 1, c.h), EDGE)
+    let title = if a.day == now { "today" } else if a.day == now + 1 { "tomorrow" } else { shell.WEEKDAYS[shell.weekday(a.day)].clone() }
+    let end = os.type_.text(mut c, BOLD, 18, left + 20, 18, title, BLOOD)
+    let _ = os.type_.text(mut c, MONO, 12, end + 14, 23, shell.day_text(a.day), MUTED)
+    let all = p.on_day(a.day, now)
+    c.clip_to(draw.rect(left + 1, CHORE_TOP - 4, c.w - left, c.h - CHORE_TOP - 62))
+    for k in 0..all.len() {
+        let y = CHORE_TOP + k.to_i64() * CHORE_ROW
+        let done = p.chores[all[k]].done
+        if k == a.picked { c.fill(draw.rect(left + 10, y - 3, c.w - left - 20, CHORE_ROW - 3), RAISED) }
+        let (cx, cy) = ((left + 28).to_f32(), (y + 11).to_f32())
+        if done { c.drop(cx, cy, 6.0, BLOOD, 256) } else { c.ring(cx, cy, 5.0, 6.5, MUTED, 256) }
+        let x = left + 48
+        if p.chores[all[k]].at is .Some(m) { x = os.type_.text(mut c, BOLD, 14, x, y + 2, shell.minute_text(m), if done { MUTED } else { BLOOD }) + 12 }
+        let stop = os.type_.text(mut c, MONO, 14, x, y + 2, p.chores[all[k]].text, if done { MUTED } else { TEXT })
+        if done { c.fill(draw.rect(x, y + 11, stop - x, 2), DRIED) }
+        if p.chores[all[k]].day < a.day { let _ = os.type_.text(mut c, MONO, 11, stop + 12, y + 5, "since ${shell.day_text(p.chores[all[k]].day)}", DRIED) }
+    }
+    if all.len() == 0 { let _ = os.type_.text(mut c, MONO, 14, left + 20, CHORE_TOP, "nothing asks for your blood", MUTED) }
+    c.unclip()
+    c.fill(draw.rect(left + 1, c.h - 62, c.w, 62), INK)
+    if a.typed == "" {
+        c.fill(draw.rect(left + 18, c.h - 52, 2, 18), BLOOD)
+        let _ = os.type_.text(mut c, MONO, 14, left + 26, c.h - 51, "9:30 call home", MUTED)
+    } else {
+        // A long line shows its end, where the typing happens.
+        let over = std.num.max(os.type_.width(MONO, 14, a.typed) - (c.w - left - 44), 0)
+        c.clip_to(draw.rect(left + 14, c.h - 62, c.w - left - 24, 36))
+        let stop = os.type_.text(mut c, MONO, 14, left + 18 - over, c.h - 51, a.typed, BONE)
+        c.fill(draw.rect(stop + 1, c.h - 52, 2, 18), BLOOD)
+        c.unclip()
+    }
+    let _ = os.type_.text(mut c, MONO, 11, left + 18, c.h - 22, "enter adds or ticks   tab next   del removes", MUTED)
+}
+
+priv fn Agenda.draw_month(a: Agenda, p: shell.Planner, now: u64, mut c: draw.Canvas, mut os: Os) {
+    let d = shell.date_of(a.day * 86400)
+    let end = os.type_.text(mut c, HEAVY, 30, 18, 8, std.text.upper(shell.MONTHS[d.month - 1]), BLOOD)
+    let _ = os.type_.text(mut c, MONO, 13, end + 10, 25, "${d.year}", MUTED)
+    let _ = os.type_.text(mut c, MONO, 16, MONTH_WIDE - 66, 18, "◂", BLOOD)
+    let _ = os.type_.text(mut c, MONO, 16, MONTH_WIDE - 30, 18, "▸", BLOOD)
+    let (corner, first) = a.corner()
+    let days = shell.days_in(d.year, d.month)
+    for k in 0..7u64 { let _ = os.type_.text(mut c, MONO, 12, 14 + k.to_i64() * DAY_CELL + 12, GRID_TOP - 24, shell.WEEKDAYS[k][..2].clone(), MUTED) }
+    for k in 0..42u64 {
+        let day = corner + k
+        let x = 14 + (k % 7).to_i64() * DAY_CELL
+        let y = GRID_TOP + (k / 7).to_i64() * DAY_CELL
+        let mine = day >= first && day < first + days
+        if day == a.day { c.brush(draw.rect(x + 2, y + 6, DAY_CELL - 6, 27), BLOOD, k.to_u32() * 7 + 1) } else if day == now { c.frame(draw.rect(x + 2, y + 5, DAY_CELL - 5, 29), BLOOD) }
+        let n = "${shell.date_of(day * 86400).day}"
+        let ink = if day == a.day { INK } else if !mine { EDGE } else if k % 7 > 4 { MUTED } else { TEXT }
+        let font = if day == a.day || day == now { BOLD } else { MONO }
+        let _ = os.type_.text(mut c, font, 14, x + (DAY_CELL - 1 - os.type_.width(font, 14, n)) / 2, y + 10, n, ink)
+        let (some, open) = (false, false)
+        for chore in p.chores { if chore.day == day { some = true; if !chore.done { open = true } } }
+        if some && day != a.day { c.disc((x + DAY_CELL / 2).to_f32(), (y + 36).to_f32(), 2.0, if open { BLOOD } else { DRIED }, 256) }
+    }
+}
+
+/// Says out loud what has just come due.
+pub fn Desk.remind(mut d: Desk) needs { Cpu } {
+    let now = shell.seconds_of(today()) / 60
+    let last = d.reminded
+    if now == last { return }
+    d.reminded = now
+    // After a jump of the clock, only what is due this minute.
+    let since = if last == 0 || now < last || now - last > 60 { now - 1 } else { last }
+    let due = shell.load_planner(d.os.files.fs).due(since, now)
+    if due.len() == 0 { return }
+    let text = due[0].clone()
+    if due.len() > 1 { text.push("   and ${due.len() - 1} more") }
+    d.os.requests.push(.Remind { text })
+    // The moon would cover it.
+    d.touched = d.os.now
+    d.moon.up = false
+    d.os.sound.mixer.now(.Choir, 220.0, 0.8)
+    d.os.sound.mixer.now(.Drip, 520.0, 0.9)
+}

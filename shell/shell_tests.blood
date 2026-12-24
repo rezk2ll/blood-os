@@ -1,6 +1,6 @@
 namespace shell
 
-priv fn facts() -> Facts { Facts { now: 0, date: "today", uptime: "1s", processor: "p", memory: "m", screen: "s", tools: ["about"], network: "none", keyboards: ["us", "fr"] } }
+priv fn facts() -> Facts { Facts { now: 0, today: 20811, date: "today", uptime: "1s", processor: "p", memory: "m", screen: "s", tools: ["about"], network: "none", keyboards: ["us", "fr"] } }
 
 priv fn on(lines: Vec<str>) -> str {
     let s = Shell.new()

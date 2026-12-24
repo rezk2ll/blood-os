@@ -83,7 +83,7 @@ priv fn facts() -> shell.Facts needs { Cpu } {
     let tools: Vec<str> = []
     for tool in TOOLS { tools.push(tool.name()) }
     shell.Facts {
-        now: unix_time(), date: "${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}:${two(t.minute)}:${two(t.second)}",
+        now: unix_time(), today: shell.seconds_of(t) / 86400, date: "${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}:${two(t.minute)}:${two(t.second)}",
         uptime: span_text(now_ms()), processor: cpu_name(), screen: "${screen.w}x${screen.h}",
         memory: "${m.live / 1048576} MiB held of ${m.total / 1048576} MiB", tools, network: "", keyboards: hand.names(),
     }

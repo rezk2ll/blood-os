@@ -1,0 +1,161 @@
+namespace shell
+
+pub const PLANNER_AT: str = "/home/planner.txt"
+
+/// Something to do on a day, counted since 1970, and at a minute of it when that matters.
+pub struct Chore { day: u64, at: Option<u64>, done: bool, text: str }
+
+/// The planner is a text file with a chore a line, like `2026-12-25 09:30 [ ] call home`.
+pub struct Planner {
+    chores: Vec<Chore>
+    /// Lines that are something else, kept as they are.
+    others: Vec<str>
+}
+
+pub const WEEKDAYS: [str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+pub const MONTHS: [str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
+
+/// 0 is monday.
+pub fn weekday(day: u64) -> u64 { (day + 3) % 7 }
+
+pub fn day_of(year: u64, month: u64, day: u64) -> u64 { seconds_of(Date { year, month, day, hour: 0, minute: 0, second: 0 }) / 86400 }
+
+pub fn days_in(year: u64, month: u64) -> u64 {
+    if month == 12 { 31 } else { day_of(year, month + 1, 1) - day_of(year, month, 1) }
+}
+
+priv fn two_digits(v: u64) -> str { if v < 10 { "0$v" } else { "$v" } }
+
+pub fn day_text(day: u64) -> str {
+    let d = date_of(day * 86400)
+    "${d.year}-${two_digits(d.month)}-${two_digits(d.day)}"
+}
+
+pub fn minute_text(at: u64) -> str { "${two_digits(at / 60)}:${two_digits(at % 60)}" }
+
+priv fn read_minute(word: str) -> Option<u64> {
+    let parts = std.text.split(word, ":")
+    if parts.len() != 2 || parts[1].len() != 2 { return .None }
+    let hour = parts[0].parse_u64() ?? return .None
+    let minute = parts[1].parse_u64() ?? return .None
+    if hour > 23 || minute > 59 { .None } else { .Some(hour * 60 + minute) }
+}
+
+/// The day a word names: a date, a weekday from today on, today, tomorrow, or a number of days like +3.
+pub fn read_day(word: str, today: u64) -> Option<u64> {
+    let low = word.lower()
+    if low == "today" { return .Some(today) }
+    if low == "tomorrow" { return .Some(today + 1) }
+    for i in 0..7u64 { if WEEKDAYS[i] == low { return .Some(today + (i + 7 - weekday(today)) % 7) } }
+    if low.starts_with("+") {
+        let more = low[1..].clone().parse_u64() ?? return .None
+        return if more > 36500 { .None } else { .Some(today + more) }
+    }
+    let parts = std.text.split(low, "-")
+    if parts.len() != 3 { return .None }
+    let year = parts[0].parse_u64() ?? return .None
+    let month = parts[1].parse_u64() ?? return .None
+    let day = parts[2].parse_u64() ?? return .None
+    if year < 1970 || year > 9999 || month < 1 || month > 12 || day < 1 || day > days_in(year, month) { return .None }
+    .Some(day_of(year, month, day))
+}
+
+priv fn read_chore(line: str) -> Option<Chore> {
+    let words = std.text.split_whitespace(line)
+    if words.len() < 3 || !words[0].contains("-") { return .None }
+    let day = read_day(words[0], 0) ?? return .None
+    let at = read_minute(words[1])
+    let k: u64 = if at is .Some(_) { 2 } else { 1 }
+    // An empty box is two words, a ticked one is one.
+    let done = words[k] == "[x]"
+    if !done && words[k] != "[" { return .None }
+    if !done { k += 1; if k >= words.len() || words[k] != "]" { return .None } }
+    .Some(Chore { day, at, done, text: join(words, k + 1, " ") })
+}
+
+pub fn read_planner(text: str) -> Planner {
+    let p = Planner { chores: [], others: [] }
+    for line in lines(text) {
+        if read_chore(line) is .Some(c) { p.chores.push(c) } else { p.others.push(line.clone()) }
+    }
+    p
+}
+
+pub fn Planner.show(p: Planner) -> str {
+    let out = ""
+    for line in p.others { out.push("$line\n") }
+    for c in p.chores {
+        out.push(day_text(c.day))
+        if c.at is .Some(m) { out.push(" ${minute_text(m)}") }
+        out.push(" ${if c.done { "[x]" } else { "[ ]" }} ${c.text}\n")
+    }
+    out
+}
+
+pub fn load_planner(fs: vein.Vein) -> Planner {
+    let data = fs.read(PLANNER_AT) ?? return read_planner("")
+    read_planner(std.text.from_utf8_lossy(data))
+}
+
+pub fn Planner.save(p: Planner, mut fs: vein.Vein, now: u64) fails { vein.Refused } { fs.write(PLANNER_AT, p.show(), now)? }
+
+/// Adds a chore. A time in front of it, like `9:30 call home`, says when. False when there is nothing to do in it.
+pub fn Planner.add(mut p: Planner, day: u64, what: str) -> bool {
+    let words = std.text.split_whitespace(what)
+    if words.len() == 0 { return false }
+    let at = read_minute(words[0])
+    let text = join(words, if at is .Some(_) { 1 } else { 0 }, " ")
+    if text == "" { return false }
+    p.chores.push(Chore { day, at, done: false, text })
+    true
+}
+
+priv fn Chore.rank(c: Chore) -> u64 { c.day * 1441 + (c.at ?? 1440) }
+
+/// Which chores a day shows, in order. Today also has what earlier days left undone.
+pub fn Planner.on_day(p: Planner, day: u64, today: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..p.chores.len() {
+        let mine = p.chores[i].day == day || day == today && p.chores[i].day < today && !p.chores[i].done
+        if !mine { continue }
+        let k = out.len()
+        out.push(i)
+        while k > 0 && p.chores[out[k - 1]].rank() > p.chores[i].rank() { out.swap(k, k - 1); k -= 1 }
+    }
+    out
+}
+
+/// What falls due after the minute `from`, up to and with the minute `to`, both counted since 1970.
+pub fn Planner.due(p: Planner, from: u64, to: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in p.chores {
+        let .Some(m) = c.at else { continue }
+        let when = c.day * 1440 + m
+        if !c.done && when > from && when <= to { out.push("${minute_text(m)}  ${c.text}") }
+    }
+    out
+}
+
+/// The `plan` command: alone it lists what lies ahead, with words it adds a chore.
+priv fn plan(words: Vec<str>, mut fs: vein.Vein, now: u64, today: u64) -> str fails { vein.Refused } {
+    let p = load_planner(fs)
+    if words.len() > 1 {
+        let named = read_day(words[1], today)
+        let day = named ?? today
+        if !p.add(day, join(words, if named is .Some(_) { 2 } else { 1 }, " ")) { fail vein.Refused { why: "usage: plan [day] [9:30] what to do" } }
+        p.save(mut fs, now)?
+        return "$RED${WEEKDAYS[weekday(day)]}$PLAIN ${day_text(day)}\n"
+    }
+    let out = ""
+    for day in today..today + 7 {
+        let all = p.on_day(day, today)
+        if all.len() == 0 { continue }
+        out.push("$RED${if day == today { "today" } else { WEEKDAYS[weekday(day)] }}$PLAIN\n")
+        for i in all {
+            let when = if p.chores[i].at is .Some(m) { minute_text(m) } else { "     " }
+            let text = p.chores[i].text.clone()
+            out.push(if p.chores[i].done { "  $DIM$when  $text$PLAIN\n" } else { "  $when  $text\n" })
+        }
+    }
+    if out == "" { "nothing planned this week\n" } else { out }
+}

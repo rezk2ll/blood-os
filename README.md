@@ -30,6 +30,7 @@ Files you save inside Blood OS live in the image and survive a rebuild. Delete t
 - A filesystem that keeps your files when the power is cut in the middle of a write.
 - An editor, a file browser and a drum machine.
 - A picture viewer for PNG, JPEG, GIF, SVG, WebP, BMP and QOI. Animations play, and any picture can be the wallpaper.
+- A planner with a calendar and reminders. It keeps everything in `/home/planner.txt`, and `plan friday 9:30 call home` adds to it from the terminal.
 - Two ways to waste time: `bath`, a tank to pour blood into, and `leech`, a snake that drinks.
 - A network stack (ARP, DHCP, DNS, TCP, TLS, HTTP) and a web browser on top of it, with pictures, bookmarks and downloads. Type words instead of an address and it asks [DuckDuckGo](https://duckduckgo.com).
 - Settings for the volume, the time zone, the wallpaper and the keyboard (US, UK, French or German, with dead keys). They live in `/home/settings.txt`.

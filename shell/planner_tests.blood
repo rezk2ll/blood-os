@@ -1,0 +1,54 @@
+namespace shell
+
+// 2026-12-24, a thursday.
+const EVE: u64 = 20811
+
+test "days have names and lengths" {
+    assert day_text(EVE) == "2026-12-24"
+    assert WEEKDAYS[weekday(EVE)] == "thursday"
+    assert days_in(2024, 2) == 29
+    assert days_in(2026, 2) == 28
+    assert days_in(2026, 12) == 31
+}
+
+test "words for days" {
+    assert read_day("tomorrow", EVE) == .Some(EVE + 1)
+    assert read_day("Thursday", EVE) == .Some(EVE)
+    assert read_day("wednesday", EVE) == .Some(EVE + 6)
+    assert read_day("+10", EVE) == .Some(EVE + 10)
+    assert read_day("2026-12-31", EVE) == .Some(EVE + 7)
+    for word in ["2026-13-01", "2026-02-30", "milk", "+", "1-2", ""] { assert read_day(word, EVE) == .None }
+}
+
+test "a planner survives being written and read" {
+    let p = read_planner("# mine\n2026-12-24 09:30 [ ] call home\n2026-12-25 [x] eat too much\n")
+    assert p.chores.len() == 2
+    assert p.add(EVE, "18:05 light the fire")
+    assert p.add(EVE, "  wrap   things ")
+    assert !p.add(EVE, " 9:00 ")
+    let text = p.show()
+    assert text == "# mine\n2026-12-24 09:30 [ ] call home\n2026-12-25 [x] eat too much\n2026-12-24 18:05 [ ] light the fire\n2026-12-24 [ ] wrap things\n"
+    assert read_planner(text).show() == text
+}
+
+test "today carries what was left undone" {
+    let p = read_planner("")
+    let _ = p.add(EVE, "later")
+    let _ = p.add(EVE, "20:00 dinner")
+    let _ = p.add(EVE, "8:00 bread")
+    let _ = p.add(EVE - 3, "old")
+    assert p.on_day(EVE, EVE) == [3u64, 2, 1, 0]
+    p.chores[3].done = true
+    assert p.on_day(EVE, EVE) == [2u64, 1, 0]
+    assert p.on_day(EVE - 3, EVE) == [3u64]
+}
+
+test "chores fall due once" {
+    let p = read_planner("")
+    let _ = p.add(EVE, "8:00 bread")
+    let eight = EVE * 1440 + 480
+    assert p.due(eight - 1, eight).len() == 1
+    assert p.due(eight, eight + 5).len() == 0
+    p.chores[0].done = true
+    assert p.due(eight - 1, eight).len() == 0
+}

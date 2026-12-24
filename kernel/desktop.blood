@@ -32,6 +32,8 @@ pub struct Desk {
     focused: u64
     notice: str
     notice_at: u64
+    /// The notice is a reminder, and stays until it is clicked.
+    pressing: bool
     title_click: u64
     /// When the intro started, or 0 once it is skipped.
     born: u64
@@ -39,6 +41,8 @@ pub struct Desk {
     /// When the windows of the last session were opened, and the session as the disk has it.
     restored: u64
     session_kept: str
+    /// The last minute whose chores were announced.
+    reminded: u64
     next_frame: u64
     frames: u64
     second: u64
@@ -53,7 +57,7 @@ pub fn Desk.new(move screen: Screen) -> Desk needs { Cpu } {
         windows: [], next_id: 1, focused: 0, grab: .Nothing, drawer: Drawer.new(), rite: .None, held: (false, false), super_: (false, false),
         moon: Moon.new(), touched: now_ms(),
         pointer: Pointer { x: w / 2, y: h / 2, left: false, right: false, wheel: 0 },
-        notice: "", notice_at: 0, title_click: 0, born: now_ms(), greeted: false, restored: 0, session_kept: "", next_frame: 0, frames: 0, second: 0,
+        notice: "", notice_at: 0, pressing: false, title_click: 0, born: now_ms(), greeted: false, restored: 0, session_kept: "", reminded: 0, next_frame: 0, frames: 0, second: 0,
     }
     d.os.tune()
     d
@@ -108,6 +112,7 @@ priv fn Desk.warned(mut d: Desk, what: str) -> bool {
     if d.notice == what && d.os.now - d.notice_at < 4000 { return true }
     d.notice = what.clone()
     d.notice_at = d.os.now
+    d.pressing = false
     d.os.sound.mixer.now(.Kick, 60.0, 0.7)
     false
 }
@@ -207,6 +212,11 @@ pub fn Desk.pointer_moved(mut d: Desk, dx: i64, dy: i64, left: bool, right: bool
 }
 
 priv fn Desk.pressed(mut d: Desk, x: i64, y: i64) needs { Cpu } {
+    if d.pressing && d.notice != "" && y >= BAR && y < BAR + 56 && x > d.screen.w - d.os.type_.width(MONO, 14, d.notice) - 56 {
+        d.notice = ""
+        d.open(.Planner, "")
+        return
+    }
     if y < BAR { d.bar_pressed(x); return }
     if d.drawer.open {
         if d.drawer.hit(x, y) is .Some(tool) { d.open(tool, "") }
@@ -299,7 +309,8 @@ priv fn Desk.serve(mut d: Desk) needs { Cpu } {
         match move request {
             .Open { tool, path } => d.open(tool, path)
             .CloseMe => { if d.top() is .Some(top) { d.close(top) } }
-            .Say { text } => { d.notice = text; d.notice_at = d.os.now }
+            .Say { text } => { d.notice = text; d.notice_at = d.os.now; d.pressing = false }
+            .Remind { text } => { d.notice = text; d.notice_at = d.os.now; d.pressing = true }
             .PowerOff => { if d.may_stop() { d.keep_session(); d.running = false } }
             .Reboot => { if d.may_stop() { d.keep_session(); Cpu.reset() } }
             .Rite => d.rite = .Some(Rite.begin(mut d.os))
@@ -336,6 +347,7 @@ pub fn Desk.frame(mut d: Desk) -> bool needs { Cpu } {
         d.frames = 0
         d.second = now
         d.keep_session()
+        if d.greeted { d.remind() }
     }
     if now - d.born < INTRO_MS {
         d.intro(now - d.born)
@@ -416,12 +428,14 @@ priv fn Desk.shoot(mut d: Desk) needs { Cpu } {
 
 priv fn Desk.show_notice(mut d: Desk) {
     let age = d.os.now - d.notice_at
-    if d.notice.len() == 0 || age > 4000 { return }
+    if d.notice.len() == 0 { return }
+    if age > 4000 && !d.pressing { d.notice = ""; return }
     let wide = d.os.type_.width(MONO, 14, d.notice) + 40
     let slide = if age < 200 { (200 - age).to_i64() / 4 } else { 0 }
     let r = draw.rect(d.screen.w - wide - 16, BAR + 14 - slide, wide, 38)
     d.canvas.fill(r, RAISED)
-    d.canvas.frame(r, BLOOD)
+    // A reminder beats until it is answered.
+    d.canvas.frame(r, if d.pressing && d.os.now % 1000 < 160 { BONE } else { BLOOD })
     let _ = d.os.type_.text(mut d.canvas, MONO, 14, r.x + 20, r.y + 9, d.notice, BONE)
 }
 
