@@ -1,0 +1,6 @@
+/// The command language: parsing, pipes, and commands over files. The kernel only draws its replies.
+Package {
+    name: "shell"
+    deps: [Dep { name: "vein" }]
+    caps: []
+}

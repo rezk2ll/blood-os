@@ -1,0 +1,64 @@
+namespace shell
+
+priv fn facts() -> Facts { Facts { now: 0, date: "today", uptime: "1s", processor: "p", memory: "m", screen: "s", tools: ["about"] } }
+
+priv fn on(lines: Vec<str>) -> str {
+    let s = Shell.new()
+    let fs = vein.Vein.format(4096)
+    try { fs.make_folder("/home", 0)? } catch { vein.Refused { why } => return why }
+    let out = ""
+    for l in lines { out = s.run(l, mut fs, facts()).text }
+    strip(out)
+}
+
+test "pipes and redirects" {
+    assert on(["echo b > x", "echo a >> x", "echo a >> x", "cat x | sort | uniq"]) == "a\nb\n"
+    assert on(["seq 20 | tail -2"]) == "19\n20\n"
+    assert on(["echo 'a | b' \"c;d\" ; echo z"]) == "a | b c;d\nz\n"
+    assert on(["ls | "]) == "a pipe needs a command on both sides\n"
+    assert on(["echo a >"]) == "> needs a file name\n"
+    assert on(["echo 'a"]) == "a quote is never closed\n"
+}
+
+test "files" {
+    assert on(["mkdir d", "touch d/a.md d/b.md d/c.txt", "ls d/*.md | wc"]).len() > 0
+    assert on(["mkdir d", "touch d/a.md d/b.md d/c.txt", "echo d/*.md"]) == "d/a.md d/b.md\n"
+    assert on(["mkdir d", "cd d", "echo hi > f", "cp f g", "mv g ..", "cat ../g"]) == "hi\n"
+    assert on(["mkdir d", "cd d", "rm ../d", "pwd"]) == "/\n"
+    assert on(["cat nope"]) == "/home/nope: no such file\n"
+    assert on(["nope"]) == "nope: no such command. help lists them\n"
+}
+
+test "text filters" {
+    assert on(["echo héllo | rev"]) == "olléh\n"
+    assert on(["echo one two | wc"]) == "1 lines, 2 words, 8 bytes\n"
+    assert on(["seq 12 | grep 1 | head -2"]) == "1\n10\n"
+}
+
+test "globs" {
+    assert matches("*.md", "a.md")
+    assert matches("a*b*c", "axxbyyc")
+    assert !matches("a*b", "a")
+    assert matches("*", "")
+}
+
+test "sums" {
+    assert calculate("2 + 3 * 4")? == "14"
+    assert calculate("(2+3)*4 - -1")? == "21"
+    assert calculate("2^3^2")? == "512"
+    assert calculate("1/4")? == "0.25"
+    assert calculate("7 % 4")? == "3"
+    assert on(["calc 1/0"]) == "calc: nothing divides by zero\n"
+    assert on(["calc 1+"]) == "calc: expected a number\n"
+}
+
+test "completion" {
+    let s = Shell.new()
+    let fs = vein.Vein.format(4096)
+    fs.make_folder("/home", 0)?
+    fs.write("/home/readme.md", b"", 0)?
+    assert s.complete("cat re", fs) == "adme.md "
+    assert s.complete("shut", fs) == "down "
+    assert s.complete("cat /ho", fs) == "me/"
+    assert s.complete("zzz", fs) == ""
+}

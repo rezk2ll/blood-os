@@ -1,0 +1,313 @@
+namespace shell
+
+pub const COMMANDS: [(str, str); 38] = [
+    ("help", "this list"), ("ls", "what a folder holds"), ("cd", "go to a folder"), ("pwd", "where you are"),
+    ("cat", "print files"), ("echo", "print words"), ("touch", "make an empty file"), ("mkdir", "make folders"),
+    ("rm", "remove files and folders"), ("mv", "move or rename"), ("cp", "copy a file"), ("tree", "a folder and all below"),
+    ("find", "paths holding a word"), ("grep", "lines holding a word"), ("head", "first lines"), ("tail", "last lines"),
+    ("wc", "count lines, words, bytes"), ("sort", "sort lines"), ("uniq", "drop repeated lines"), ("rev", "turn lines around"),
+    ("upper", "make loud"), ("lower", "make quiet"), ("hex", "bytes of a file"), ("seq", "count"),
+    ("calc", "do sums"), ("date", "day and time"), ("uptime", "since the last boot"), ("mem", "memory"),
+    ("df", "disk space"), ("pulse", "the machine at a glance"), ("history", "what you typed"), ("clear", "wipe the screen"),
+    ("open", "start a tool"), ("edit", "edit a file"), ("say", "show a notice"), ("exit", "close the terminal"), ("reboot", "start again"), ("shutdown", "stop the heart"),
+]
+
+priv fn say(text: str) -> Reply { Reply { text: text.clone(), act: .Nothing } }
+
+priv fn need(words: Vec<str>, count: u64, usage: str) fails { vein.Refused } {
+    if words.len() <= count { fail vein.Refused { why: "usage: $usage" } }
+}
+
+priv fn lines(text: str) -> Vec<str> {
+    let out = std.text.split(text, "\n")
+    if out.len() > 0 && out[out.len() - 1] == "" { out.truncate(out.len() - 1) }
+    out
+}
+
+priv fn join(words: Vec<str>, from: u64, between: str) -> str {
+    let out = ""
+    for i in from..words.len() { if i > from { out.push(between) }; out.push(words[i]) }
+    out
+}
+
+priv fn pad(s: str, wide: u64) -> str {
+    let out = s.clone()
+    while out.len() < wide { out.push(" ") }
+    out
+}
+
+pub fn size_text(n: u64) -> str {
+    if n < 1024 { "$n B" } else if n < 1048576 { "${n / 1024}.${n % 1024 * 10 / 1024} KiB" } else { "${n / 1048576}.${n % 1048576 * 10 / 1048576} MiB" }
+}
+
+priv fn number(s: str) -> u64 fails { vein.Refused } {
+    try { s.parse_u64()? } catch { std.Malformed { .. } => fail vein.Refused { why: "$s: not a number" }, std.Overflow { .. } => fail vein.Refused { why: "$s: too big" } }
+}
+
+/// The text a filter works on: the files it was given, or what came down the pipe.
+priv fn Shell.input(s: Shell, words: Vec<str>, from: u64, input: str, piped: bool, fs: vein.Vein) -> str fails { vein.Refused } {
+    if words.len() <= from {
+        if !piped { fail vein.Refused { why: "${words[0]}: give it a file or a pipe" } }
+        return input.clone()
+    }
+    let out = ""
+    for i in from..words.len() { out.push(std.text.from_utf8_lossy(fs.read(vein.resolve(s.folder, words[i]))?)) }
+    out
+}
+
+pub fn Shell.command(mut s: Shell, words: Vec<str>, input: str, piped: bool, mut fs: vein.Vein, facts: Facts) -> Reply fails { vein.Refused } {
+    let name = words[0].clone()
+    let out = ""
+    if name == "help" {
+        for c in COMMANDS { out.push("$RED${pad(c.0, 10)}$PLAIN${c.1}\n") }
+        out.push("${DIM}a | b pipes, > and >> write to files, tab completes, up recalls$PLAIN\n")
+        return say(out)
+    }
+    if name == "ls" {
+        let path = if words.len() > 1 { vein.resolve(s.folder, words[1]) } else { s.folder.clone() }
+        if !fs.is_folder(path) { fail vein.Refused { why: "$path: no such folder" } }
+        for e in fs.list(path) {
+            if e.folder { out.push("$RED${e.name}/$PLAIN\n") } else { out.push("${pad(e.name, 24)}$DIM${size_text(e.size)}$PLAIN\n") }
+        }
+        return say(out)
+    }
+    if name == "cd" {
+        let path = if words.len() > 1 { vein.resolve(s.folder, words[1]) } else { "/home" }
+        if !fs.is_folder(path) { fail vein.Refused { why: "$path: no such folder" } }
+        s.folder = path
+        return say("")
+    }
+    if name == "pwd" { return say("${s.folder}\n") }
+    if name == "echo" { return say("${join(words, 1, " ")}\n") }
+    if name == "cat" { return say(s.input(words, 1, input, piped, fs)?) }
+    if name == "touch" || name == "mkdir" {
+        need(words, 1, "$name name")?
+        for i in 1..words.len() {
+            let path = vein.resolve(s.folder, words[i])
+            if name == "mkdir" { fs.make_folder(path, facts.now)? } else if !fs.exists(path) { fs.write(path, b"", facts.now)? }
+        }
+        return say("")
+    }
+    if name == "rm" {
+        need(words, 1, "rm name")?
+        for i in 1..words.len() { fs.remove(vein.resolve(s.folder, words[i]), facts.now)? }
+        if !fs.is_folder(s.folder) { s.folder = "/" }
+        return say("")
+    }
+    if name == "mv" || name == "cp" {
+        need(words, 2, "$name from to")?
+        let from = vein.resolve(s.folder, words[1])
+        let to = vein.resolve(s.folder, words[2])
+        if fs.is_folder(to) { to = vein.resolve(to, vein.base_name(from)) }
+        if name == "mv" { fs.rename(from, to, facts.now)? } else { fs.write(to, fs.read(from)?, facts.now)? }
+        return say("")
+    }
+    if name == "tree" {
+        let path = if words.len() > 1 { vein.resolve(s.folder, words[1]) } else { s.folder.clone() }
+        out.push("$RED$path$PLAIN\n")
+        branch(path, "", fs, mut out)
+        return say(out)
+    }
+    if name == "find" {
+        need(words, 1, "find word")?
+        search(s.folder, words[1], fs, mut out)
+        return say(out)
+    }
+    if name == "grep" {
+        need(words, 1, "grep word [file]")?
+        for line in lines(s.input(words, 2, input, piped, fs)?) {
+            if line.contains(words[1]) { out.push("${line.replace(words[1], "$RED${words[1]}$PLAIN")}\n") }
+        }
+        return say(out)
+    }
+    if name == "head" || name == "tail" {
+        let count: u64 = 10
+        let from: u64 = 1
+        if words.len() > 1 && words[1].starts_with("-") { count = number(words[1][1..].clone())?; from = 2 }
+        let all = lines(s.input(words, from, input, piped, fs)?)
+        let start = if name == "tail" && all.len() > count { all.len() - count } else { 0 }
+        for i in start..std.num.min(start + count, all.len()) { out.push("${all[i]}\n") }
+        return say(out)
+    }
+    if name == "wc" {
+        let text = s.input(words, 1, input, piped, fs)?
+        return say("${lines(text).len()} lines, ${std.text.split_whitespace(text).len()} words, ${text.len()} bytes\n")
+    }
+    if name == "sort" || name == "uniq" || name == "rev" {
+        let all = lines(s.input(words, 1, input, piped, fs)?)
+        if name == "sort" { all.sort() }
+        if name == "uniq" { all.dedup() }
+        for line in all {
+            if name == "rev" {
+                let turned: Vec<std.text.Char> = []
+                for c in line.chars() { turned.push(c) }
+                turned.reverse()
+                for c in turned { out.push_char(c) }
+                out.push("\n")
+            } else { out.push("$line\n") }
+        }
+        return say(out)
+    }
+    if name == "upper" { return say(std.text.upper(s.input(words, 1, input, piped, fs)?)) }
+    if name == "lower" { return say(std.text.lower(s.input(words, 1, input, piped, fs)?)) }
+    if name == "hex" {
+        need(words, 1, "hex file")?
+        return say(hex_dump(fs.read(vein.resolve(s.folder, words[1]))?))
+    }
+    if name == "seq" {
+        need(words, 1, "seq count")?
+        let n = number(words[1])?
+        if n > 10000 { fail vein.Refused { why: "seq: 10000 at most" } }
+        for i in 1..n + 1 { out.push("$i\n") }
+        return say(out)
+    }
+    if name == "calc" { return say("${calculate(join(words, 1, " "))?}\n") }
+    if name == "date" { return say("${facts.date}\n") }
+    if name == "uptime" { return say("${facts.uptime}\n") }
+    if name == "mem" { return say("${facts.memory}\n") }
+    if name == "df" {
+        let space = fs.space()
+        return say("${size_text(space.0)} free of ${size_text(space.1)}\n")
+    }
+    if name == "pulse" {
+        let art = ["     .     ", "    / \\    ", "   /   \\   ", "  /     \\  ", " (       ) ", " (  o    ) ", "  \\     /  ", "   `---'   "]
+        let rows = [("blood os", ""), ("--------", ""), ("processor", facts.processor.clone()), ("memory", facts.memory.clone()), ("screen", facts.screen.clone()), ("uptime", facts.uptime.clone()), ("shell", "${COMMANDS.len()} commands"), ("language", "blood")]
+        for i in 0..art.len() { out.push("$RED${art[i]}  ${pad(rows[i].0, 11)}$PLAIN${rows[i].1}\n") }
+        return say(out)
+    }
+    if name == "history" {
+        for i in 0..s.history.len() { out.push("$DIM${pad("${i + 1}", 5)}$PLAIN${s.history[i]}\n") }
+        return say(out)
+    }
+    if name == "clear" { return Reply { text: "", act: .Clear } }
+    if name == "exit" { return Reply { text: "", act: .Close } }
+    if name == "reboot" { return Reply { text: "", act: .Reboot } }
+    if name == "shutdown" { return Reply { text: "", act: .PowerOff } }
+    if name == "say" { return Reply { text: "", act: .Say { text: if piped { input.trim() } else { join(words, 1, " ") } } } }
+    if name == "open" {
+        need(words, 1, "open tool")?
+        if !facts.tools.contains(words[1]) { fail vein.Refused { why: "${words[1]}: no such tool. there are ${join(facts.tools, 0, ", ")}" } }
+        return Reply { text: "", act: .Open { tool: words[1].clone() } }
+    }
+    if name == "edit" {
+        need(words, 1, "edit file")?
+        let path = vein.resolve(s.folder, words[1])
+        if fs.is_folder(path) { fail vein.Refused { why: "$path: is a folder" } }
+        return Reply { text: "", act: .Edit { path } }
+    }
+    if name == "blood" { return say("${RED}it is already in you.$PLAIN\n") }
+    if name == "sudo" { return say("there is no root here. only a heart.\n") }
+    if name == "vim" || name == "emacs" { return say("${RED}that is a different kind of cult.$PLAIN try edit.\n") }
+    fail vein.Refused { why: "$name: no such command. help lists them" }
+}
+
+priv fn branch(path: str, lead: str, fs: vein.Vein, mut out: str) {
+    let all = fs.list(path)
+    for i in 0..all.len() {
+        let last = i + 1 == all.len()
+        let e = all[i].name.clone()
+        out.push("$DIM$lead${if last { "└─ " } else { "├─ " }}$PLAIN")
+        out.push(if all[i].folder { "$RED$e/$PLAIN\n" } else { "$e\n" })
+        if all[i].folder { branch(vein.resolve(path, e), "$lead${if last { "   " } else { "│  " }}", fs, mut out) }
+    }
+}
+
+priv fn search(path: str, word: str, fs: vein.Vein, mut out: str) {
+    for e in fs.list(path) {
+        let full = vein.resolve(path, e.name)
+        if e.name.contains(word) { out.push("$full\n") }
+        if e.folder { search(full, word, fs, mut out) }
+    }
+}
+
+priv fn hex_dump(data: Vec<u8>) -> str {
+    let out = ""
+    let digits = "0123456789abcdef"
+    let at: u64 = 0
+    while at < data.len() && at < 4096 {
+        out.push(DIM)
+        for d in [12u64, 8, 4, 0] { let k = (at >> d.to_u32()) & 15; out.push(digits[k..k + 1]) }
+        out.push("  $PLAIN")
+        let text = ""
+        for i in 0..16u64 {
+            if at + i >= data.len() { out.push("   "); continue }
+            let b = data[at + i].to_u64()
+            out.push(digits[b >> 4..(b >> 4) + 1])
+            out.push(digits[b & 15..(b & 15) + 1])
+            out.push(" ")
+            if b >= 32 && b < 127 { text.push_scalar(b.to_u32()) } else { text.push(".") }
+        }
+        out.push(" $RED$text$PLAIN\n")
+        at += 16
+    }
+    out
+}
+
+priv struct Sum { text: str, at: u64 }
+
+/// Arithmetic with `+ - * / % ^` and parentheses.
+pub fn calculate(text: str) -> str fails { vein.Refused } {
+    let c = Sum { text: text.replace(" ", ""), at: 0 }
+    let v = c.add(0)?
+    if c.at < c.text.len() { fail vein.Refused { why: "calc: did not expect ${c.text[c.at..]}" } }
+    let out = ""
+    if v == std.f64.trunc(v) && v < 1e15 && v > -1e15 { out.push_i64(v.to_i64()) } else { out.push_f64_shortest(v) }
+    out
+}
+
+priv fn Sum.peek(c: Sum) -> u8 { if c.at < c.text.len() { c.text.byte(c.at) } else { 0 } }
+
+priv fn Sum.add(mut c: Sum, depth: u64) -> f64 fails { vein.Refused } {
+    let v = c.multiply(depth)?
+    loop {
+        let op = c.peek()
+        if op != '+' && op != '-' { return v }
+        c.at += 1
+        let w = c.multiply(depth)?
+        v = if op == '+' { v + w } else { v - w }
+    }
+}
+
+priv fn Sum.multiply(mut c: Sum, depth: u64) -> f64 fails { vein.Refused } {
+    let v = c.power(depth)?
+    loop {
+        let op = c.peek()
+        if op != '*' && op != '/' && op != '%' { return v }
+        c.at += 1
+        let w = c.power(depth)?
+        if op != '*' && w == 0.0 { fail vein.Refused { why: "calc: nothing divides by zero" } }
+        v = if op == '*' { v * w } else if op == '/' { v / w } else { v - w * std.f64.trunc(v / w) }
+    }
+}
+
+priv fn Sum.power(mut c: Sum, depth: u64) -> f64 fails { vein.Refused } {
+    let v = c.atom(depth)?
+    if c.peek() != '^' { return v }
+    c.at += 1
+    std.f64.pow(v, c.power(depth + 1)?)
+}
+
+priv fn Sum.atom(mut c: Sum, depth: u64) -> f64 fails { vein.Refused } {
+    if depth > 60 { fail vein.Refused { why: "calc: too deep" } }
+    if c.peek() == '-' { c.at += 1; return 0.0 - c.atom(depth + 1)? }
+    if c.peek() == '(' {
+        c.at += 1
+        let v = c.add(depth + 1)?
+        if c.peek() != ')' { fail vein.Refused { why: "calc: a parenthesis is never closed" } }
+        c.at += 1
+        return v
+    }
+    let v: f64 = 0.0
+    let scale: f64 = 0.0
+    let start = c.at
+    while c.peek() >= '0' && c.peek() <= '9' || c.peek() == '.' {
+        let d = c.peek()
+        if d == '.' { scale = 1.0 } else {
+            if scale > 0.0 { scale *= 10.0 }
+            v = v * 10.0 + (d - 48).to_f64()
+        }
+        c.at += 1
+    }
+    if c.at == start { fail vein.Refused { why: "calc: expected a number" } }
+    if scale > 0.0 { v / scale } else { v }
+}

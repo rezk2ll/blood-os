@@ -1,0 +1,183 @@
+namespace shell
+
+/// One byte that colors the text after it. They are dropped when a reply goes to a file or a pipe.
+pub const RED: str = "\u{1}"
+pub const DIM: str = "\u{2}"
+pub const PLAIN: str = "\u{3}"
+
+/// What the machine looks like right now, for the commands that report on it.
+pub struct Facts { now: u64, date: str, uptime: str, processor: str, memory: str, screen: str, tools: Vec<str> }
+
+/// What a command wants from the desktop once its text is printed.
+pub enum Act {
+    Nothing
+    Clear
+    Close
+    Open { tool: str }
+    Edit { path: str }
+    Say { text: str }
+    Reboot
+    PowerOff
+}
+
+pub struct Reply { text: str, act: Act }
+
+pub struct Shell { folder: str, history: Vec<str> }
+
+pub fn Shell.new() -> Shell { Shell { folder: "/home", history: [] } }
+
+priv enum Token { Word { text: str, glob: bool }, Pipe, Into, Onto, Then }
+
+priv struct Stage { words: Vec<str>, into: str, onto: bool }
+
+priv fn tokens(line: str) -> Vec<Token> fails { vein.Refused } {
+    let out: Vec<Token> = []
+    let i: u64 = 0
+    while i < line.len() {
+        let c = line.byte(i)
+        if c == ' ' { i += 1; continue }
+        if c == '#' { break }
+        if c == '|' { out.push(.Pipe); i += 1; continue }
+        if c == ';' { out.push(.Then); i += 1; continue }
+        if c == '>' {
+            let twice = i + 1 < line.len() && line.byte(i + 1) == '>'
+            out.push(if twice { .Onto } else { .Into })
+            i += if twice { 2 } else { 1 }
+            continue
+        }
+        let word: Vec<u8> = []
+        let glob = false
+        let quote: u8 = 0
+        while i < line.len() {
+            let b = line.byte(i)
+            if quote != 0 { if b == quote { quote = 0 } else { word.push(b) }; i += 1; continue }
+            if b == '"' || b == '\'' { quote = b; i += 1; continue }
+            if b == ' ' || b == '|' || b == ';' || b == '>' { break }
+            if b == '*' { glob = true }
+            word.push(b)
+            i += 1
+        }
+        if quote != 0 { fail vein.Refused { why: "a quote is never closed" } }
+        out.push(.Word { text: std.text.from_utf8_lossy(word), glob })
+    }
+    out
+}
+
+/// Matches `*` against any run of bytes.
+pub fn matches(pattern: str, name: str) -> bool {
+    let p: u64 = 0
+    let n: u64 = 0
+    let star: Option<u64> = .None
+    let mark: u64 = 0
+    while n < name.len() {
+        if p < pattern.len() && pattern.byte(p) == '*' { star = .Some(p); mark = n; p += 1 }
+        else if p < pattern.len() && pattern.byte(p) == name.byte(n) { p += 1; n += 1 }
+        else if star is .Some(s) { p = s + 1; mark += 1; n = mark }
+        else { return false }
+    }
+    while p < pattern.len() && pattern.byte(p) == '*' { p += 1 }
+    p == pattern.len()
+}
+
+// Where the text after the last `mark` starts, or 0.
+priv fn after(s: str, mark: str) -> u64 { try { s.rfind(mark)? + 1 } catch { std.NotFound { .. } => 0 } }
+
+priv fn Shell.expand(s: Shell, word: str, fs: vein.Vein) -> Vec<str> {
+    let at = after(word, "/")
+    let prefix = word[..at].clone()
+    let pattern = word[at..].clone()
+    let found: Vec<str> = []
+    for e in fs.list(vein.resolve(s.folder, if prefix == "" { "." } else { prefix })) {
+        if matches(pattern, e.name) { found.push("$prefix${e.name}") }
+    }
+    if found.len() == 0 { found.push(word.clone()) }
+    found
+}
+
+/// Runs a line: commands separated by `;`, each a pipeline that may end in `> file` or `>> file`.
+pub fn Shell.run(mut s: Shell, line: str, mut fs: vein.Vein, facts: Facts) -> Reply {
+    let line = line.trim()
+    if line == "" { return Reply { text: "", act: .Nothing } }
+    if s.history.len() == 0 || s.history[s.history.len() - 1] != line { s.history.push(line.clone()) }
+    let text = ""
+    let act: Act = .Nothing
+    try {
+        let stages: Vec<Stage> = [Stage { words: [], into: "", onto: false }]
+        let want_file = false
+        for t in tokens(line)? {
+            let last = stages.len() - 1
+            match t {
+                .Word { text: word, glob } => {
+                    if want_file { stages[last].into = word.clone(); want_file = false; continue }
+                    if glob { for w in s.expand(word, fs) { stages[last].words.push(w.clone()) } } else { stages[last].words.push(word.clone()) }
+                }
+                .Pipe => stages.push(Stage { words: [], into: "", onto: false })
+                .Into => want_file = true
+                .Onto => { want_file = true; stages[last].onto = true }
+                .Then => {
+                    let done = std.mem.replace(mut stages, [Stage { words: [], into: "", onto: false }])
+                    let reply = s.pipeline(done, mut fs, facts)?
+                    text.push(reply.text)
+                    act = move reply.act
+                }
+            }
+        }
+        if want_file { fail vein.Refused { why: "> needs a file name" } }
+        let reply = s.pipeline(stages, mut fs, facts)?
+        text.push(reply.text)
+        if !(reply.act is .Nothing) { act = move reply.act }
+    } catch { vein.Refused { why } => text.push("$RED$why$PLAIN\n") }
+    Reply { text, act: move act }
+}
+
+pub fn strip(text: str) -> str {
+    let out: Vec<u8> = []
+    for i in 0..text.len() { if text.byte(i) > 3 { out.push(text.byte(i)) } }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn Shell.pipeline(mut s: Shell, stages: Vec<Stage>, mut fs: vein.Vein, facts: Facts) -> Reply fails { vein.Refused } {
+    let input = ""
+    let act: Act = .Nothing
+    for i in 0..stages.len() {
+        if stages[i].words.len() == 0 {
+            if stages.len() == 1 { break }
+            fail vein.Refused { why: "a pipe needs a command on both sides" }
+        }
+        let reply = s.command(stages[i].words, input, i > 0, mut fs, facts)?
+        act = move reply.act
+        input = if i + 1 < stages.len() || stages[i].into != "" { strip(reply.text) } else { reply.text.clone() }
+        if stages[i].into != "" {
+            let path = vein.resolve(s.folder, stages[i].into)
+            let whole = if stages[i].onto && fs.exists(path) { fs.read(path)? } else { [] }
+            whole.push_str(input)
+            fs.write(path, whole, facts.now)?
+            input = ""
+        }
+    }
+    Reply { text: input, act: move act }
+}
+
+/// Finishes the last word of `line` from commands or file names; the text to add.
+pub fn Shell.complete(s: Shell, line: str, fs: vein.Vein) -> str {
+    let at = after(line, " ")
+    let word = line[at..].clone()
+    let found: Vec<str> = []
+    if at == 0 {
+        for c in COMMANDS { if c.0.starts_with(word) { found.push("${c.0} ") } }
+    } else {
+        let slash = after(word, "/")
+        let start = word[slash..].clone()
+        for e in fs.list(vein.resolve(s.folder, if slash == 0 { "." } else { word[..slash].clone() })) {
+            if e.name.starts_with(start) { found.push("${word[..slash]}${e.name}${if e.folder { "/" } else { " " }}") }
+        }
+    }
+    if found.len() == 0 { return "" }
+    let shared = found[0].len()
+    for f in found {
+        let n: u64 = 0
+        while n < shared && n < f.len() && f.byte(n) == found[0].byte(n) { n += 1 }
+        shared = n
+    }
+    if shared <= word.len() { "" } else { found[0][word.len()..shared].clone() }
+}
