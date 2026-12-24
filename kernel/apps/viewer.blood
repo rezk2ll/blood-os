@@ -1,0 +1,130 @@
+namespace kernel
+
+/// One picture at a time, out of a folder.
+pub struct Viewer {
+    path: str
+    picture: Option<eye.Picture>
+    note: str
+    /// The picture at the size it is shown, or empty when it has to be scaled again.
+    ready: draw.Canvas
+    /// 1 fits the window.
+    zoom: f32
+    /// Where the middle of the window falls on the picture, from 0 to 1.
+    at: (f32, f32)
+    held: (i64, i64)
+    opened: u64
+}
+
+const CAPTION: i64 = 30
+// Past this many pixels a picture is stretched while it is drawn instead of before.
+const READY_MOST: i64 = 6000000
+
+pub fn Viewer.new(path: str, mut os: Os) -> Viewer {
+    let v = Viewer { path: "", picture: .None, note: "", ready: draw.Canvas.new(0, 0, 0), zoom: 1.0, at: (0.5, 0.5), held: (0, 0), opened: 0 }
+    if path == "" { v.turn(1, mut os) } else { v.load(path, mut os) }
+    v
+}
+
+priv fn Viewer.load(mut v: Viewer, path: str, mut os: Os) {
+    v.path = path.clone()
+    v.zoom = 1.0
+    v.at = (0.5, 0.5)
+    v.ready = draw.Canvas.new(0, 0, 0)
+    v.opened = os.now
+    v.note = ""
+    v.picture = try { .Some(eye.open(os.files.fs.read(path)?)?) } catch {
+        vein.Refused { why } => { v.note = why; .None }
+        eye.Blind { why } => { v.note = why; .None }
+    }
+}
+
+// The next picture of the folder, or the one before.
+priv fn Viewer.turn(mut v: Viewer, by: i64, mut os: Os) {
+    let folder = if v.path == "" { "/home/shots" } else { vein.parent(v.path) }
+    let all: Vec<str> = []
+    for e in os.files.fs.list(folder) { if !e.folder && shell.is_picture(e.name) { all.push(vein.resolve(folder, e.name)) } }
+    if all.len() == 0 { v.note = "no pictures yet. the print screen key takes one"; return }
+    let count = all.len().to_i64()
+    let now: i64 = for i in 0..all.len() { if all[i] == v.path { break i.to_i64() } } else { if by > 0 { -1 } else { 0 } }
+    v.load(all[((now + by + count) % count).to_u64()], mut os)
+}
+
+priv fn Viewer.scale(mut v: Viewer, by: f32) {
+    v.zoom = std.num.clamp(v.zoom * by, 1.0, 40.0)
+    v.ready = draw.Canvas.new(0, 0, 0)
+}
+
+pub fn Viewer.on(mut v: Viewer, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
+    match e {
+        .Draw => { v.draw(mut c, mut os); return }
+        .Tick => {
+            let .Some(p) = std.mem.replace(mut v.picture, .None) else { return }
+            let moved = p.play(os.now - v.opened)
+            v.picture = .Some(p)
+            if !moved { return }
+            v.ready = draw.Canvas.new(0, 0, 0)
+        }
+        .Wheel { by } => v.scale(if by > 0 { 1.25 } else { 0.8 })
+        .Press { x, y } => v.held = (x, y)
+        .Drag { x, y } => {
+            let size = v.size(c)
+            v.at.0 -= (x - v.held.0).to_f32() / size.0.to_f32()
+            v.at.1 -= (y - v.held.1).to_f32() / size.1.to_f32()
+            v.held = (x, y)
+        }
+        .Type { press } => {
+            if !press.down { return }
+            match press.key {
+                .Left | .PageUp => v.turn(-1, mut os)
+                .Right | .PageDown | .Char { c: ' ' } => v.turn(1, mut os)
+                .Up | .Char { c: '+' | '=' } => v.scale(1.25)
+                .Down | .Char { c: '-' } => v.scale(0.8)
+                .Char { c: '0' } => v.scale(0.0)
+                .Char { c: 'w' } => {
+                    if v.picture is .None { return }
+                    os.settings.wallpaper = v.path.clone()
+                    os.keep_settings()
+                }
+                _ => return
+            }
+        }
+        _ => return
+    }
+    os.redraw = true
+}
+
+priv fn Viewer.size(v: Viewer, c: draw.Canvas) -> (i64, i64) {
+    let .Some(p) = v.picture else { return (1, 1) }
+    let (w, h) = eye.within(p.w(), p.h(), c.w, c.h - CAPTION)
+    (std.num.max((w.to_f32() * v.zoom).to_i64(), 1), std.num.max((h.to_f32() * v.zoom).to_i64(), 1))
+}
+
+// Keeps the edges of a picture larger than the window outside of it, and centers a smaller one.
+priv fn hold(at: f32, size: i64, room: i64) -> f32 {
+    if size <= room { return 0.5 }
+    let half = room.to_f32() * 0.5 / size.to_f32()
+    std.num.clamp(at, half, 1.0 - half)
+}
+
+priv fn Viewer.draw(mut v: Viewer, mut c: draw.Canvas, mut os: Os) {
+    c.fill(c.bounds(), INK)
+    let room = draw.rect(0, 0, c.w, c.h - CAPTION)
+    let size = v.size(c)
+    v.at = (hold(v.at.0, size.0, room.w), hold(v.at.1, size.1, room.h))
+    let left = if v.path == "" { "" } else { vein.base_name(v.path) }
+    if v.picture is .Some(p) {
+        let place = draw.rect(room.w / 2 - (v.at.0 * size.0.to_f32()).to_i64(), room.h / 2 - (v.at.1 * size.1.to_f32()).to_i64(), size.0, size.1)
+        let small = size.0 * size.1 <= READY_MOST
+        if v.ready.w == 0 || small && (v.ready.w, v.ready.h) != size { v.ready = if small { p.fit(size.0, size.1, p.ground()) } else { p.fit(p.w(), p.h(), p.ground()) } }
+        c.clip_to(room)
+        if small { c.blit(place.x, place.y, v.ready, 256) } else { c.blit_scaled(place, v.ready, 256) }
+        c.unclip()
+        left.push("  ${p.w()}x${p.h()}  ${size.0 * 100 / p.w()}%")
+    }
+    if v.note != "" { let _ = os.type_.text(mut c, MONO, 14, 24, 24, v.note, MUTED) }
+    c.fill(draw.rect(0, room.h, c.w, CAPTION), PANEL)
+    let end = os.type_.text(mut c, MONO, 14, 14, room.h + 6, left, BONE)
+    let help = "arrows turn   wheel zooms   w hangs it on the wall"
+    let wide = os.type_.width(MONO, 12, help)
+    if end + wide + 30 < c.w { let _ = os.type_.text(mut c, MONO, 12, c.w - wide - 14, room.h + 8, help, MUTED) }
+}

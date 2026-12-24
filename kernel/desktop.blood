@@ -151,6 +151,10 @@ pub fn Desk.key(mut d: Desk, press: KeyPress) needs { Cpu } {
         d.os.requests.push(.Say { text: "volume ${d.os.settings.volume}%" })
         return
     }
+    if press.key is .Print {
+        if press.down { d.shoot() }
+        return
+    }
     if press.key is .Super {
         if press.down { d.drawer.toggle(d.os.now) }
         return
@@ -339,11 +343,12 @@ pub fn Desk.frame(mut d: Desk) -> bool needs { Cpu } {
     let focus = if d.top() is .Some(i) { d.windows[i].id } else { 0 }
     let changed = focus != d.focused
     d.focused = focus
+    if d.os.settings.wallpaper.starts_with("/") && d.ink.dried != d.os.settings.wallpaper { d.hang() }
     d.ink.paint(d.os.settings.wallpaper, now)
     d.canvas.blit(0, 0, d.ink.canvas, 256)
     let mark = d.screen.h / 5
     let wide = d.os.type_.width(HEAVY, mark.to_u64(), "BLOOD")
-    let _ = d.os.type_.text(mut d.canvas, HEAVY, mark.to_u64(), d.screen.w - wide - 36, d.screen.h - mark * 3 / 2 + 6, "BLOOD", 0x2a0a10)
+    if !d.os.settings.wallpaper.starts_with("/") { let _ = d.os.type_.text(mut d.canvas, HEAVY, mark.to_u64(), d.screen.w - wide - 36, d.screen.h - mark * 3 / 2 + 6, "BLOOD", 0x2a0a10) }
     for i in 0..d.windows.len() {
         let id = d.windows[i].id
         d.windows[i].refresh(id == focus, changed, mut d.os)
@@ -357,6 +362,31 @@ pub fn Desk.frame(mut d: Desk) -> bool needs { Cpu } {
     show_pointer(mut d.canvas, d.pointer)
     d.screen.present(d.canvas)
     true
+}
+
+priv fn Desk.hang(mut d: Desk) {
+    let path = d.os.settings.wallpaper.clone()
+    let why = try {
+        let p = eye.open(d.os.files.fs.read(path)?)?
+        d.ink.hang(path, p.cover(d.screen.w, d.screen.h))
+        return
+    } catch { vein.Refused { why } => why, eye.Blind { why } => why }
+    d.os.settings.wallpaper = "flowing"
+    d.os.requests.push(.Say { text: "no wallpaper: $why" })
+}
+
+/// Keeps what is on the screen as a picture.
+priv fn Desk.shoot(mut d: Desk) needs { Cpu } {
+    let t = today()
+    let path = "/home/shots/${t.year}-${two(t.month)}-${two(t.day)}_${two(t.hour)}-${two(t.minute)}-${two(t.second)}.png"
+    let said = try {
+        if !d.os.files.fs.exists("/home/shots") { d.os.files.fs.make_folder("/home/shots", unix_time())? }
+        d.os.files.fs.write(path, eye.png(d.canvas), unix_time())?
+        "kept in $path"
+    } catch { vein.Refused { why } => why }
+    d.os.files.sync()
+    d.os.sound.mixer.now(.Clap, 900.0, 0.6)
+    d.os.requests.push(.Say { text: said })
 }
 
 priv fn Desk.show_notice(mut d: Desk) {

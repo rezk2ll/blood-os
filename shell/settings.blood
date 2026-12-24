@@ -24,7 +24,7 @@ pub fn Settings.rows(s: Settings, keyboards: Vec<str>) -> Vec<(str, str, str)> {
         ("volume", "${s.volume}", "0 to 100"),
         ("keys", s.keys.clone(), join(keyboards, 0, ", ")),
         ("zone", zone_text(s.zone), "hours from utc, like +1 or -3:30"),
-        ("wallpaper", s.wallpaper.clone(), "flowing, still, black"),
+        ("wallpaper", s.wallpaper.clone(), "flowing, still, black, or a picture"),
     ]
 }
 
@@ -49,7 +49,7 @@ pub fn Settings.change(mut s: Settings, name: str, value: str, keyboards: Vec<st
         "volume" => { let v = value.parse_u64() ?? 101; if v <= 100 { s.volume = v }; v <= 100 }
         "keys" => { let known = keyboards.contains(value); if known { s.keys = value.clone() }; known }
         "zone" => { let z = read_zone(value); if z is .Some(m) { s.zone = m }; z is .Some(_) }
-        "wallpaper" => { let known = for w in WALLPAPERS { if w == value { break true } } else { false }; if known { s.wallpaper = value.clone() }; known }
+        "wallpaper" => { let known = for w in WALLPAPERS { if w == value { break true } } else { value.starts_with("/") && is_picture(value) }; if known { s.wallpaper = value.clone() }; known }
         _ => fail vein.Refused { why: "$name: no such setting" }
     }
     if ok { return }
@@ -70,7 +70,7 @@ pub fn Settings.turn(mut s: Settings, name: str, on: bool, keyboards: Vec<str>) 
 priv fn beside(all: Vec<str>, now: str, on: bool) -> str {
     let n = all.len()
     for i in 0..n { if all[i] == now { return all[(i + if on { 1 } else { n - 1 }) % n].clone() } }
-    now.clone()
+    if n == 0 { now.clone() } else { all[0].clone() }
 }
 
 /// What the file says. Lines that make no sense leave the usual value.
@@ -80,7 +80,9 @@ pub fn load_settings(fs: vein.Vein, keyboards: Vec<str>) -> Settings {
     for line in lines(std.text.from_utf8_lossy(data)) {
         let words = std.text.split_whitespace(line)
         if words.len() < 2 { continue }
-        try { s.change(words[0], words[1], keyboards)? } catch { vein.Refused { .. } => {} }
+        // The name of a picture may hold spaces.
+        let value = if words[0] == "wallpaper" { join(words, 1, " ") } else { words[1].clone() }
+        try { s.change(words[0], value, keyboards)? } catch { vein.Refused { .. } => {} }
     }
     s
 }

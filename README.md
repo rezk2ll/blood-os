@@ -29,6 +29,7 @@ Files you save inside Blood OS live in the image and survive a rebuild. Delete t
 - A terminal with pipes, redirects, globs, scripts, tab completion and a calculator. Type `help`.
 - A filesystem that keeps your files when the power is cut in the middle of a write.
 - An editor, a file browser and a drum machine.
+- A picture viewer for PNG, JPEG, GIF, SVG, WebP, BMP and QOI. Animations play, and any picture can be the wallpaper.
 - Two ways to waste time: `bath`, a tank to pour blood into, and `leech`, a snake that drinks.
 - A network stack (ARP, DHCP, DNS, TCP, TLS, HTTP) and a web browser on top of it. Type words instead of an address and it asks [DuckDuckGo](https://duckduckgo.com).
 - Settings for the volume, the time zone, the wallpaper and the keyboard (US, UK, French or German, with dead keys). They live in `/home/settings.txt`.
@@ -44,6 +45,7 @@ It also hides a few things. Its [parent website](https://blood-lang.org) does to
 - `Super` opens the tools. Start typing to filter them.
 - `Alt+Tab` turns through windows, `Alt+F4` closes one, `F11` fills the screen.
 - `F9` and `F10` turn the volume down and up.
+- `Print Screen` keeps a picture of the screen in `/home/shots`.
 - `Ctrl+L` in the browser goes to the address bar.
 - The editor has the usual ones: `Ctrl` with `S`, `Z`, `Y`, `C`, `X`, `V`, `A`, `F` to find and `G` to go to a line.
 
@@ -74,6 +76,7 @@ flowchart LR
 The parts that do not touch hardware are separate packages, so their tests run on your machine:
 
 - `draw`: canvases, shapes and TrueType text
+- `eye`: pictures, on top of Blood's `image` and `svg` packages
 - `vein`: the filesystem
 - `shell`: the command language
 - `sound`: the synthesizer

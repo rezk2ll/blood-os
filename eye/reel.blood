@@ -1,0 +1,90 @@
+namespace eye
+
+/// An animated GIF, cut into its frames. Each frame is unpacked as a GIF of its own and laid over the last.
+pub struct Reel {
+    /// The header and colors every frame shares.
+    head: Vec<u8>
+    shots: Vec<Shot>
+    next: u64
+    due: u64
+    /// What the last frame leaves behind.
+    under: Vec<u8>
+}
+
+/// `bytes` holds the frame's timing and picture blocks.
+priv struct Shot { bytes: Vec<u8>, wait: u64, leaves: Leaves, x: u64, y: u64, w: u64, h: u64 }
+
+@derive(Copy, Eq)
+priv enum Leaves { Itself, Hole, Before }
+
+const MOST_SHOTS: u64 = 2000
+
+// Past the chain of sub-blocks that starts at `at`, or .None when it runs out of file.
+priv fn past_blocks(d: [u8], at: u64) -> Option<u64> {
+    let i = at
+    while i < d.len() {
+        if d[i] == 0 { return .Some(i + 1) }
+        i += d[i].to_u64() + 1
+    }
+    .None
+}
+
+priv fn two(d: [u8], at: u64) -> u64 { d[at].to_u64() + d[at + 1].to_u64() * 256 }
+
+priv fn table(flags: u8) -> u64 { if flags & 0x80 == 0 { 0 } else { let bits = (flags & 7).to_u32() + 1; 3u64 << bits } }
+
+/// The animation in a GIF, or none when it holds a single picture. A file cut short plays as far as it goes.
+pub fn cut(d: [u8]) -> Option<Reel> {
+    if d.len() < 13 || !(d[..3] == b"GIF"[..]) { return .None }
+    let at = 13 + table(d[10])
+    if at > d.len() { return .None }
+    let r = Reel { head: d[..at].to_vec(), shots: [], next: 0, due: 0, under: [] }
+    let control: (u64, u64) = (0, 0)
+    while at + 10 < d.len() && r.shots.len() < MOST_SHOTS {
+        if d[at] == 0x21 {
+            let .Some(end) = past_blocks(d, at + 2) else { break }
+            if d[at + 1] == 0xf9 && end - at == 8 { control = (at, end) }
+            at = end
+        } else if d[at] == 0x2c {
+            let .Some(end) = past_blocks(d, at + 11 + table(d[at + 9])) else { break }
+            let s = Shot { bytes: d[control.0..control.1].to_vec(), wait: 0, leaves: .Itself, x: two(d, at + 1), y: two(d, at + 3), w: two(d, at + 5), h: two(d, at + 7) }
+            if s.bytes.len() == 8 {
+                s.wait = two(s.bytes, 4) * 10
+                s.leaves = match (s.bytes[3] >> 2) & 7 { 2 => .Hole, 3 => .Before, _ => .Itself }
+            }
+            s.bytes.push_bytes(d[at..end])
+            s.bytes.push(0x3b)
+            r.shots.push(move s)
+            control = (0, 0)
+            at = end
+        } else { break }
+    }
+    if r.shots.len() < 2 { .None } else { .Some(r) }
+}
+
+/// Lays the next frame over `on` and says when the one after it is due, in milliseconds from now.
+pub fn Reel.step(mut r: Reel, mut on: image.Image) fails { image.Error } {
+    if r.next == 0 {
+        r.under = Vec.filled(on.pixels.len(), 0u8)
+    }
+    let shot = r.shots[r.next]
+    let whole = r.head.clone()
+    whole.push_bytes(shot.bytes)
+    let new = image.decode(whole, CAPS)?
+    if new.pixels.len() != on.pixels.len() { fail image.Error.Malformed }
+    on.pixels = r.under.clone()
+    for i in 0..new.pixels.len() / 4 {
+        if new.pixels[i * 4 + 3] == 0 { continue }
+        for k in 0..4u64 { on.pixels[i * 4 + k] = new.pixels[i * 4 + k] }
+    }
+    if shot.leaves != .Before { r.under = on.pixels.clone() }
+    if shot.leaves == .Hole {
+        let wide = on.w.to_u64()
+        for y in shot.y..std.num.min(shot.y + shot.h, on.h.to_u64()) {
+            for x in shot.x..std.num.min(shot.x + shot.w, wide) { for k in 0..4u64 { r.under[(y * wide + x) * 4 + k] = 0 } }
+        }
+    }
+    // Browsers slow down frames that ask for no wait at all, and pictures count on it.
+    r.due += if shot.wait < 20 { 100 } else { shot.wait }
+    r.next = (r.next + 1) % r.shots.len()
+}

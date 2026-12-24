@@ -51,8 +51,10 @@ priv fn Tuning.draw(t: Tuning, rows: Vec<(str, str, str)>, mut c: draw.Canvas, m
         let _ = os.type_.text(mut c, MONO, 12, 28, y + 29, rows[i].2, MUTED)
         let _ = os.type_.text(mut c, MONO, 14, c.w - 240, y + 16, "◂", BLOOD)
         let _ = os.type_.text(mut c, MONO, 14, c.w - 44, y + 16, "▸", BLOOD)
-        let wide = os.type_.width(BOLD, 14, rows[i].1)
-        let _ = os.type_.text(mut c, BOLD, 14, c.w - 137 - wide / 2, y + 12, rows[i].1, BONE)
+        let value = if rows[i].1.starts_with("/") { vein.base_name(rows[i].1) } else { rows[i].1.clone() }
+        if value.len() > 20 { value = "${value[..shell.left_of(value, 18)]}.." }
+        let wide = os.type_.width(BOLD, 14, value)
+        let _ = os.type_.text(mut c, BOLD, 14, c.w - 137 - wide / 2, y + 12, value, BONE)
         if rows[i].0 == "volume" {
             c.fill(draw.rect(c.w - 217, y + 38, 160, 3), EDGE)
             c.fill(draw.rect(c.w - 217, y + 38, os.settings.volume.to_i64() * 160 / 100, 3), BLOOD)

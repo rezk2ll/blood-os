@@ -13,9 +13,16 @@ pub const COMMANDS: [(str, str); 44] = [
     ("run", "the lines of a file, one by one"), ("net", "address and traffic"), ("ping", "is a machine alive"), ("fetch", "get a page or a file"), ("crash", "see how it dies"),
 ]
 
+/// Whether the name of a file says it is a picture.
+pub fn is_picture(path: str) -> bool {
+    let low = std.text.lower(path)
+    for end in [".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".bmp", ".qoi"] { if low.ends_with(end) { return true } }
+    false
+}
+
 /// The tool that shows what is at this path.
 pub fn tool_for(path: str, fs: vein.Vein) -> str {
-    if fs.is_folder(path) { "files" } else if std.text.lower(path).ends_with(".html") { "browser" } else { "editor" }
+    if fs.is_folder(path) { "files" } else if is_picture(path) { "pictures" } else if std.text.lower(path).ends_with(".html") { "browser" } else { "editor" }
 }
 
 priv fn say(text: str) -> Reply { Reply { text: text.clone(), act: .Nothing } }
@@ -223,7 +230,10 @@ pub fn Shell.command(mut s: Shell, words: Vec<str>, input: str, piped: bool, mut
             return say(out)
         }
         need(words, 2, "set name value")?
-        now.change(words[1], words[2], facts.keyboards)?
+        let value = join(words, 2, " ")
+        let path = vein.resolve(s.folder, value)
+        if words[1] == "wallpaper" && fs.exists(path) { value = path }
+        now.change(words[1], value, facts.keyboards)?
         now.save(mut fs, facts.now)?
         return Reply { text: "", act: .Retune }
     }

@@ -55,9 +55,9 @@ pub fn Os.keep_settings(mut os: Os) needs { Cpu } {
 }
 
 @derive(Copy, Eq)
-pub enum Tool { Terminal, Files, Editor, Browser, Drums, Bath, Leech, Vitals, Settings, About }
+pub enum Tool { Terminal, Files, Editor, Browser, Pictures, Drums, Bath, Leech, Vitals, Settings, About }
 
-const TOOLS: [Tool; 10] = [.Terminal, .Files, .Editor, .Browser, .Drums, .Bath, .Leech, .Vitals, .Settings, .About]
+const TOOLS: [Tool; 11] = [.Terminal, .Files, .Editor, .Browser, .Pictures, .Drums, .Bath, .Leech, .Vitals, .Settings, .About]
 
 pub fn Tool.name(t: Tool) -> str {
     match t {
@@ -65,6 +65,7 @@ pub fn Tool.name(t: Tool) -> str {
         .Files => "files"
         .Editor => "editor"
         .Browser => "browser"
+        .Pictures => "pictures"
         .Drums => "drums"
         .Bath => "bath"
         .Leech => "leech"
@@ -80,6 +81,7 @@ pub fn Tool.blurb(t: Tool) -> str {
         .Files => "what the disk remembers"
         .Editor => "write it down"
         .Browser => "the web, down to its words"
+        .Pictures => "look, and hang them up"
         .Drums => "sixteen steps, seven wounds"
         .Bath => "pour, and watch it settle"
         .Leech => "thirsty, and it only grows"
@@ -95,6 +97,7 @@ pub fn Tool.size(t: Tool) -> (i64, i64) {
         .Files => (700, 420)
         .Editor => (760, 520)
         .Browser => (820, 560)
+        .Pictures => (760, 540)
         .Drums => (720, 380)
         .Bath => (720, 500)
         .Leech => (660, 460)
@@ -109,6 +112,7 @@ pub enum App {
     Files(Finder)
     Editor(Editor)
     Browser(Browser)
+    Pictures(Viewer)
     Drums(Drums)
     Bath(Bath)
     Leech(Leech)
@@ -123,6 +127,7 @@ pub fn Tool.launch(t: Tool, path: str, mut os: Os) -> App needs { Cpu } {
         .Files => .Files(Finder.new(path))
         .Editor => .Editor(Editor.new(path, os))
         .Browser => .Browser(Browser.new(path, mut os))
+        .Pictures => .Pictures(Viewer.new(path, mut os))
         .Drums => .Drums(Drums.new())
         .Bath => .Bath(Bath.new())
         .Leech => .Leech(Leech.new(os))
@@ -141,6 +146,7 @@ pub fn App.on(mut app: App, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cp
         .Files(a) => { a.on(e, mut c, mut os); app = .Files(move a) }
         .Editor(a) => { a.on(e, mut c, mut os); app = .Editor(move a) }
         .Browser(a) => { a.on(e, mut c, mut os); app = .Browser(move a) }
+        .Pictures(a) => { a.on(e, mut c, mut os); app = .Pictures(move a) }
         .Drums(a) => { a.on(e, mut c, mut os); app = .Drums(move a) }
         .Bath(a) => { a.on(e, mut c, mut os); app = .Bath(move a) }
         .Leech(a) => { a.on(e, mut c, mut os); app = .Leech(move a) }

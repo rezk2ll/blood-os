@@ -1,0 +1,79 @@
+namespace eye
+
+priv fn checkers() -> draw.Canvas {
+    let c = draw.Canvas.new(6, 4, 0xdc1f3a)
+    c.fill(draw.rect(0, 0, 3, 2), 0x102030)
+    c
+}
+
+test "a canvas survives a trip through png" {
+    let c = checkers()
+    let p = open(png(c))?
+    assert p.w() == 6
+    assert !p.moves()
+    let back = p.fit(6, 4, 0)
+    for i in 0..c.px.len() { assert back.px[i] == c.px[i] }
+}
+
+test "scaling keeps flat colors" {
+    let p = open(png(draw.Canvas.new(40, 30, 0x804020)))?
+    let small = p.fit(7, 5, 0)
+    assert small.w == 7
+    assert small.get(3, 2) == 0x804020
+    let wall = p.cover(100, 20)
+    assert (wall.w, wall.h) == (100, 20)
+    assert wall.get(0, 0) == 0x804020
+}
+
+test "boxes" {
+    assert within(100, 50, 200, 200) == (100, 50)
+    assert within(400, 100, 200, 200) == (200, 50)
+    assert within(100, 400, 200, 200) == (50, 200)
+    assert within(9000, 1, 90, 90) == (90, 1)
+}
+
+test "transparent pictures get a ground they show on" {
+    let ink = Picture { image: image.Image { w: 2, h: 1, pixels: [0, 0, 0, 255, 0, 0, 0, 0] }, reel: .None, drawing: [] }
+    assert ink.ground() == LIGHT
+    let chalk = Picture { image: image.Image { w: 2, h: 1, pixels: [255, 255, 255, 255, 0, 0, 0, 0] }, reel: .None, drawing: [] }
+    assert chalk.ground() == DARK
+    let night = Picture { image: image.Image { w: 1, h: 1, pixels: [0, 0, 0, 255] }, reel: .None, drawing: [] }
+    assert night.ground() == DARK
+}
+
+test "a drawing" {
+    let p = open(b"<?xml version='1.0'?><svg xmlns='http://www.w3.org/2000/svg' width='20' height='10'><rect width='10' height='10' fill='#dc1f3a'/></svg>")?
+    assert (p.w(), p.h()) == (20, 10)
+    let c = p.fit(20, 10, DARK)
+    assert c.get(4, 4) == 0xdc1f3a
+    assert c.get(15, 4) == DARK
+    assert p.fit(200, 100, DARK).get(99, 50) == 0xdc1f3a
+}
+
+// Two frames of one pixel, black then white, 100 ms each, for ever.
+const BLINK: [u8; 67] = [
+    0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0x80, 0, 0, 0, 0, 0, 255, 255, 255,
+    0x21, 0xf9, 4, 0, 10, 0, 0, 0, 0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 0x01, 0,
+    0x21, 0xf9, 4, 0, 10, 0, 0, 0, 0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x4c, 0x01, 0, 0x3b, 0,
+]
+
+test "an animation plays and starts over" {
+    let p = open(BLINK)?
+    assert p.moves()
+    assert p.fit(1, 1, 0).get(0, 0) == 0
+    assert !p.play(50)
+    assert p.play(100)
+    assert p.fit(1, 1, 0).get(0, 0) == 0xffffff
+    assert !p.play(150)
+    assert p.play(200)
+    assert p.fit(1, 1, 0).get(0, 0) == 0
+}
+
+test "what is not a picture is refused" {
+    let whole = png(checkers())
+    let all: Vec<Vec<u8>> = [b"GIF89a".to_vec(), whole[..40].to_vec(), b"hello there".to_vec(), b"<html>".to_vec(), Vec.filled(0, 0u8)]
+    for data in all {
+        let bad = try { let _ = open(data)?; false } catch { Blind { .. } => true }
+        assert bad
+    }
+}

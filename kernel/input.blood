@@ -7,6 +7,7 @@ pub enum Key {
     Up, Down, Left, Right, Home, End, PageUp, PageDown
     F { n: u64 }
     Super
+    Print
     Other
 }
 
@@ -136,9 +137,9 @@ priv fn Input.decode(mut in_: Input, code: u8) -> Vec<KeyPress> {
     [KeyPress { key, down, shift: in_.shift, ctrl: in_.ctrl, alt: in_.alt }]
 }
 
-// Keys newer than the PC of 1981: the keypad's slash, and the volume keys.
+// Keys newer than the PC of 1981: print screen, the keypad's slash, and the volume keys.
 priv fn beyond(k: u8) -> Key {
-    match k { 0x35 => .Char { c: '/' }, 0x2e => .F { n: 9 }, 0x30 => .F { n: 10 }, _ => .Other }
+    match k { 0x37 => .Print, 0x35 => .Char { c: '/' }, 0x2e => .F { n: 9 }, 0x30 => .F { n: 10 }, _ => .Other }
 }
 
 priv fn Input.written(mut in_: Input, k: u8, down: bool) -> Vec<KeyPress> {

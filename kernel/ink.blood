@@ -20,9 +20,15 @@ pub fn forget_first<T>(mut v: Vec<T>) {
 
 pub fn Ink.new(w: i64, h: i64) -> Ink { Ink { canvas: draw.Canvas.new(w, h, INK), ripples: [], dried: "" } }
 
-/// Paints this frame of the wallpaper: flowing, still, or black.
+/// Makes a picture, the size of the screen and named `wallpaper`, the wallpaper.
+pub fn Ink.hang(mut ink: Ink, wallpaper: str, move picture: draw.Canvas) {
+    ink.canvas = move picture
+    ink.dried = wallpaper.clone()
+}
+
+/// Paints this frame of the wallpaper: flowing, still, black, or the picture that was hung.
 pub fn Ink.paint(mut ink: Ink, wallpaper: str, now: u64) {
-    if wallpaper == "black" { ink.ripples.clear() }
+    if wallpaper == "black" || wallpaper.starts_with("/") { ink.ripples.clear() }
     if ink.dried == wallpaper && ink.ripples.len() == 0 { return }
     if wallpaper == "black" { ink.canvas.fill(ink.canvas.bounds(), INK) } else { ink.flow(now, wallpaper == "still") }
     ink.dried = if wallpaper == "flowing" || ink.ripples.len() > 0 { "" } else { wallpaper.clone() }
