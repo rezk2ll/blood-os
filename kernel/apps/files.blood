@@ -1,0 +1,127 @@
+namespace kernel
+
+/// A folder at a time, with a peek at the file under the cursor.
+pub struct Finder { folder: str, picked: u64, top: u64, clicked: u64, naming: Option<str> }
+
+const PEEK: i64 = 250
+
+pub fn Finder.new() -> Finder { Finder { folder: "/home", picked: 0, top: 0, clicked: 0, naming: .None } }
+
+priv fn Finder.enter(mut f: Finder, mut os: Os) {
+    let all = os.files.fs.list(f.folder)
+    if f.picked >= all.len() { return }
+    let path = vein.resolve(f.folder, all[f.picked].name)
+    if all[f.picked].folder { f.folder = path; f.picked = 0; f.top = 0 } else { os.requests.push(.Open { tool: .Editor, path }) }
+}
+
+priv fn Finder.up(mut f: Finder) { f.folder = vein.parent(f.folder); f.picked = 0; f.top = 0 }
+
+pub fn Finder.on(mut f: Finder, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
+    let rows = std.num.max((c.h - 44 - 28) / 26, 1).to_u64()
+    let count = os.files.fs.list(f.folder).len()
+    match e {
+        .Draw => { f.draw(rows, mut c, mut os); return }
+        .Tick => return
+        .Wheel { by } => f.top = std.num.clamp(f.top.to_i64() - by, 0, std.num.max(count.to_i64() - 1, 0)).to_u64()
+        .Press { x, y } => {
+            if y < 40 { f.up() } else if x < c.w - PEEK {
+                let at = f.top + ((y - 44) / 26).to_u64()
+                if at < count {
+                    if at == f.picked && os.now - f.clicked < 400 { f.enter(mut os) }
+                    f.picked = at
+                    f.clicked = os.now
+                }
+            }
+        }
+        .Type { press } => {
+            if !press.down { return }
+            if f.naming is .Some(name) { f.name_key(name.clone(), press, mut os) } else { f.key(press, count, mut os) }
+            if f.picked < f.top { f.top = f.picked }
+            if f.picked >= f.top + rows { f.top = f.picked + 1 - rows }
+        }
+        _ => return
+    }
+    os.redraw = true
+}
+
+priv fn Finder.key(mut f: Finder, press: KeyPress, count: u64, mut os: Os) needs { Cpu } {
+    match press.key {
+        .Up => { if f.picked > 0 { f.picked -= 1 } }
+        .Down => { if f.picked + 1 < count { f.picked += 1 } }
+        .Enter | .Right => f.enter(mut os)
+        .Backspace | .Left => f.up()
+        .Char { c } => { if c == 'n' { f.naming = .Some("") } }
+        .Delete => {
+            let all = os.files.fs.list(f.folder)
+            if f.picked < all.len() {
+                try { os.files.fs.remove(vein.resolve(f.folder, all[f.picked].name), unix_time())? } catch { vein.Refused { why } => os.requests.push(.Say { text: why }) }
+                os.files.sync()
+                f.picked = std.num.min(f.picked, std.num.max(count, 2) - 2)
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn Finder.name_key(mut f: Finder, name: str, press: KeyPress, mut os: Os) needs { Cpu } {
+    match press.key {
+        .Char { c } => { let longer = name.clone(); longer.push_scalar(c); f.naming = .Some(longer) }
+        .Backspace => f.naming = .Some(name[..std.num.max(name.len(), 1) - 1].clone())
+        .Escape => f.naming = .None
+        .Enter => {
+            f.naming = .None
+            if name == "" { return }
+            let path = vein.resolve(f.folder, name)
+            try {
+                if name.ends_with("/") { os.files.fs.make_folder(path, unix_time())? } else { os.files.fs.write(path, b"", unix_time())? }
+            } catch { vein.Refused { why } => os.requests.push(.Say { text: why }) }
+            os.files.sync()
+        }
+        _ => {}
+    }
+}
+
+priv fn Finder.draw(f: Finder, rows: u64, mut c: draw.Canvas, mut os: Os) {
+    c.fill(c.bounds(), PANEL)
+    let _ = os.type_.text(mut c, MONO, 14, 16, 10, "◂", BLOOD)
+    let _ = os.type_.text(mut c, BOLD, 14, 36, 10, f.folder, BONE)
+    c.fill(draw.rect(0, 39, c.w, 1), EDGE)
+    let all = os.files.fs.list(f.folder)
+    let wide = c.w - PEEK
+    c.clip_to(draw.rect(0, 40, wide, c.h - 68))
+    for r in 0..rows {
+        let i = f.top + r
+        if i >= all.len() { break }
+        let y = 44 + r.to_i64() * 26
+        let on = i == f.picked
+        if on { c.brush(draw.rect(10, y + 2, wide - 24, 22), BLOOD, i.to_u32() * 31 + 3) }
+        let ink = if on { INK } else if all[i].folder { BLOOD } else { TEXT }
+        let _ = os.type_.text(mut c, if on { BOLD } else { MONO }, 14, 20, y + 4, "${all[i].name}${if all[i].folder { "/" } else { "" }}", ink)
+        if !all[i].folder {
+            let size = shell.size_text(all[i].size)
+            let _ = os.type_.text(mut c, MONO, 12, wide - 28 - os.type_.width(MONO, 12, size), y + 6, size, if on { INK } else { MUTED })
+        }
+    }
+    if all.len() == 0 { let _ = os.type_.text(mut c, MONO, 14, 20, 50, "bled dry", MUTED) }
+    c.clip_to(draw.rect(wide, 40, PEEK, c.h - 68))
+    c.fill(draw.rect(wide, 40, PEEK, c.h), INK)
+    c.fill(draw.rect(wide, 40, 1, c.h), EDGE)
+    if f.picked < all.len() && !all[f.picked].folder {
+        let data = try { os.files.fs.read(vein.resolve(f.folder, all[f.picked].name))? } catch { vein.Refused { .. } => [] }
+        let y: i64 = 50
+        for line in std.text.split(std.text.from_utf8_lossy(data.view_of()[..std.num.min(data.len(), 2000)]), "\n") {
+            if y > c.h { break }
+            let _ = os.type_.text(mut c, MONO, 11, wide + 12, y, line, MUTED)
+            y += 16
+        }
+    }
+    c.unclip()
+    c.fill(draw.rect(0, c.h - 28, c.w, 28), INK)
+    if f.naming is .Some(name) {
+        let end = os.type_.text(mut c, MONO, 14, 14, c.h - 23, "name: $name", BONE)
+        c.fill(draw.rect(end + 1, c.h - 22, 2, 16), BLOOD)
+        let _ = os.type_.text(mut c, MONO, 12, c.w - 200, c.h - 22, "end with / for a folder", MUTED)
+    } else {
+        let _ = os.type_.text(mut c, MONO, 12, 14, c.h - 22, "enter opens   backspace goes up   n makes   del removes", MUTED)
+    }
+}

@@ -31,13 +31,14 @@ pub struct Os {
 }
 
 @derive(Copy, Eq)
-pub enum Tool { Terminal, Editor, Vitals, About }
+pub enum Tool { Terminal, Files, Editor, Vitals, About }
 
-const TOOLS: [Tool; 4] = [.Terminal, .Editor, .Vitals, .About]
+const TOOLS: [Tool; 5] = [.Terminal, .Files, .Editor, .Vitals, .About]
 
 pub fn Tool.name(t: Tool) -> str {
     match t {
         .Terminal => "terminal"
+        .Files => "files"
         .Editor => "editor"
         .Vitals => "vitals"
         .About => "about"
@@ -47,6 +48,7 @@ pub fn Tool.name(t: Tool) -> str {
 pub fn Tool.blurb(t: Tool) -> str {
     match t {
         .Terminal => "speak to it directly"
+        .Files => "what the disk remembers"
         .Editor => "write it down"
         .Vitals => "memory, frames and pulse"
         .About => "what runs in these veins"
@@ -56,6 +58,7 @@ pub fn Tool.blurb(t: Tool) -> str {
 pub fn Tool.size(t: Tool) -> (i64, i64) {
     match t {
         .Terminal => (720, 460)
+        .Files => (700, 420)
         .Editor => (760, 520)
         .Vitals => (460, 330)
         .About => (520, 380)
@@ -64,6 +67,7 @@ pub fn Tool.size(t: Tool) -> (i64, i64) {
 
 pub enum App {
     Terminal(Terminal)
+    Files(Finder)
     Editor(Editor)
     Vitals(Vitals)
     About(About)
@@ -72,6 +76,7 @@ pub enum App {
 pub fn Tool.launch(t: Tool, path: str, mut os: Os) -> App needs { Cpu } {
     match t {
         .Terminal => .Terminal(Terminal.new())
+        .Files => .Files(Finder.new())
         .Editor => .Editor(Editor.new(path, os))
         .Vitals => .Vitals(Vitals.new())
         .About => .About(About.new())
@@ -81,6 +86,7 @@ pub fn Tool.launch(t: Tool, path: str, mut os: Os) -> App needs { Cpu } {
 pub fn App.on(mut app: App, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
     match move app {
         .Terminal(a) => { a.on(e, mut c, mut os); app = .Terminal(move a) }
+        .Files(a) => { a.on(e, mut c, mut os); app = .Files(move a) }
         .Editor(a) => { a.on(e, mut c, mut os); app = .Editor(move a) }
         .Vitals(a) => { a.on(e, mut c, mut os); app = .Vitals(move a) }
         .About(a) => { a.on(e, mut c, mut os); app = .About(move a) }
