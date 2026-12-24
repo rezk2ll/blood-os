@@ -94,6 +94,25 @@ pub fn Vein.open(size: u64, first: [u8], second: [u8]) -> Option<Vein> {
     .Some(Vein { nodes: [], half: if a > b { 0 } else { 1 }, half_size: size / 2, generation: std.num.max(a, b), sequence: 1, cursor: 1, writes: [] })
 }
 
+/// Opens a filesystem that is already in memory.
+pub fn load(disk: [u8]) -> Option<Vein> {
+    let half = disk.len() / 2
+    let v = Vein.open(disk.len() / SECTOR, disk[..SECTOR], disk[half..half + SECTOR]) ?? return .None
+    while v.next() is .Some(at) {
+        let from = at * SECTOR
+        let head = disk[from..from + SECTOR]
+        let .Some(n) = v.expects(head) else { break }
+        if !v.replay(head, disk[from + SECTOR..from + SECTOR + n]) { break }
+    }
+    .Some(v)
+}
+
+/// Puts the changes in such a disk.
+pub fn Vein.store(mut v: Vein, mut disk: [u8]) {
+    for w in v.writes { std.slice.copy_from(mut disk[w.at * SECTOR..w.at * SECTOR + w.bytes.len()], w.bytes.view_of()) }
+    v.writes.clear()
+}
+
 /// The sector of the next record, or `.None` at the end of the disk half.
 pub fn Vein.next(v: Vein) -> Option<u64> {
     if v.cursor < v.half_size { .Some(v.half * v.half_size + v.cursor) } else { .None }
@@ -203,7 +222,7 @@ pub fn resolve(folder: str, path: str) -> str {
 pub fn parent(path: str) -> str { resolve(path, "..") }
 
 pub fn base_name(path: str) -> str {
-    let at = path.rfind("/") ?? 0
+    let at = path.rfind("/") ?? return path.clone()
     if path.len() <= 1 { "/" } else { path[at + 1..].clone() }
 }
 

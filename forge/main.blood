@@ -4,7 +4,13 @@ pub struct ToolFailed { tool: str, output: str }
 pub struct BadUsage { command: str }
 pub struct TooBig { part: str, size: u64 }
 
-const USAGE: str = "usage: blood run forge -- <build|run|headless>"
+const USAGE: str = "usage: blood run forge -- <command>
+  build                     make build/bloodos.img
+  run                       make it and boot it in a window
+  headless                  make it and boot it without one
+  ls [folder]               list files inside the image, from /home on
+  put files.. [--to folder] copy files of this machine into the image
+  get path [file]           copy a file or a folder out of it"
 const ASSETS: [str; 4] = ["fonts/openmono.ttf", "fonts/openmono-bold.ttf", "fonts/anton.ttf", "certs/roots.crt"]
 
 pub fn main() -> u8 {
@@ -16,15 +22,30 @@ pub fn main() -> u8 {
                 "build" => build()?
                 "run" => { build()?; boot(true)? }
                 "headless" => { build()?; boot(false)? }
+                "ls" => show_files(if args.len() > 1 { args[1].clone() } else { "" })?
+                "put" => {
+                    let from = args.view_of()[1..].to_vec()
+                    let n = from.len()
+                    let named = n > 2 && from[n - 2] == "--to"
+                    let folder = if named { from[n - 1].clone() } else { "" }
+                    if named { from.truncate(n - 2) }
+                    if from.len() == 0 { fail BadUsage { command } }
+                    put_files(from, folder)?
+                }
+                "get" => {
+                    if args.len() < 2 { fail BadUsage { command } }
+                    get_files(args[1], if args.len() > 2 { args[2].clone() } else { vein.base_name(args[1]) })?
+                }
                 _ => fail BadUsage { command }
             }
             0
         } catch {
             ToolFailed { tool, output } => { std.sys.Stdio.eprintln("$tool failed:\n$output"); 1 }
-            BadUsage { command } => { std.sys.Stdio.eprintln("unknown command $command\n$USAGE"); 2 }
+            BadUsage { command } => { std.sys.Stdio.eprintln("cannot do that with $command\n$USAGE"); 2 }
+            vein.Refused { why } => { std.sys.Stdio.eprintln(why); 1 }
             TooBig { part, size } => { std.sys.Stdio.eprintln("$part is too big: $size bytes"); 1 }
             UndefinedLabel { name } => { std.sys.Stdio.eprintln("undefined label $name"); 1 }
-            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("cannot read or write the build files"); 1 }
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("cannot read or write a file"); 1 }
         }
     }
 }

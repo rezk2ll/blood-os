@@ -1,0 +1,54 @@
+namespace forge
+
+const IMAGE: str = "build/bloodos.img"
+
+// Opens the filesystem inside the image, which is returned too, to be written back.
+priv fn open_image() -> (Vec<u8>, vein.Vein) needs { std.sys.Fs } fails { std.sys.IoError, vein.Refused } {
+    let image = std.sys.Fs.read(IMAGE)?
+    if image.len() != IMAGE_SECTORS * 512 { fail vein.Refused { why: "$IMAGE is not a whole image" } }
+    let .Some(fs) = vein.load(image.view_of()[DISK_LBA * 512..]) else { fail vein.Refused { why: "this image has no files yet. start it once" } }
+    (image, fs)
+}
+
+/// Prints what a folder of the image holds.
+pub fn show_files(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, vein.Refused } {
+    let (_, fs) = open_image()?
+    let folder = vein.resolve("/home", path)
+    if !fs.is_folder(folder) { fail vein.Refused { why: "$folder: no such folder" } }
+    for e in fs.list(folder) { std.sys.Stdio.write_out(if e.folder { "${e.name}/\n" } else { "${e.name}  ${e.size}\n" })? }
+}
+
+priv fn put_one(from: str, to: str, now: u64, mut fs: vein.Vein) needs { std.sys.Fs } fails { std.sys.IoError, vein.Refused } {
+    let what = std.sys.Fs.stat(from)?
+    if what.kind != .Dir { fs.write(to, std.sys.Fs.read(from)?, now)?; return }
+    if !fs.is_folder(to) { fs.make_folder(to, now)? }
+    for e in std.sys.Fs.list(from)? { put_one("$from/${e.name}", vein.resolve(to, e.name), now, mut fs)? }
+}
+
+/// Copies files and folders of this machine into a folder of the image.
+pub fn put_files(from: Vec<str>, folder: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, vein.Refused } {
+    // Opening the image for writing fails while a machine runs on it, and that machine would lose what it saves.
+    try { tool("qemu-io", ["-f", "raw", "-c", "read 0 512", IMAGE])? } catch {
+        ToolFailed { .. } => fail vein.Refused { why: "$IMAGE is in use. shut the machine down first" }
+        std.sys.IoError { .. } => fail vein.Refused { why: "qemu-io is missing. it comes with qemu-utils" }
+    }
+    let (image, fs) = open_image()?
+    let to = vein.resolve("/home", folder)
+    let now = (std.sys.Clock.wall().ns / 1000000000).to_u64()
+    if !fs.is_folder(to) { fs.make_folder(to, now)? }
+    for path in from { put_one(path, vein.resolve(to, vein.base_name(path)), now, mut fs)? }
+    fs.store(mut image.slice_mut(DISK_LBA * 512, image.len()))
+    std.sys.Fs.write_atomic(IMAGE, image)?
+}
+
+/// Copies a file or a folder of the image to this machine.
+pub fn get_files(path: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError, vein.Refused } {
+    let (_, fs) = open_image()?
+    get_one(vein.resolve("/home", path), to, fs)?
+}
+
+priv fn get_one(from: str, to: str, fs: vein.Vein) needs { std.sys.Fs } fails { std.sys.IoError, vein.Refused } {
+    if !fs.is_folder(from) { std.sys.Fs.write(to, fs.read(from)?)?; return }
+    std.sys.Fs.make_dir_all(to)?
+    for e in fs.list(from) { get_one(vein.resolve(from, e.name), "$to/${e.name}", fs)? }
+}

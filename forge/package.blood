@@ -2,4 +2,5 @@
 Package {
     name: "forge"
     entry: "forge.main"
+    deps: [Dep { name: "vein" }]
 }

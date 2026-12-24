@@ -23,6 +23,14 @@ That builds `build/bloodos.img`, a raw disk image, and boots it in a QEMU window
 
 Files you save inside Blood OS live in the image and survive a rebuild. Delete the image to start clean.
 
+While the machine is off you can carry files in and out of it. This needs `qemu-io`, from the `qemu-utils` package:
+
+```sh
+blood run forge -- put photo.jpg notes --to /home/mine
+blood run forge -- ls mine
+blood run forge -- get mine/notes
+```
+
 ## What is in it
 
 - A desktop with windows you can drag, resize, hide and tab through. Close one and it bleeds out over the wallpaper. The ones still open come back after a restart.
