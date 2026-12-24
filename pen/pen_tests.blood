@@ -1,0 +1,110 @@
+namespace pen
+
+priv fn say(t: Text) -> str {
+    let p = t.picked()
+    "${t.string()}@${t.at.row}:${t.at.col}${if p.0 == p.1 { "" } else { "[${t.picked_string()}]" }}"
+}
+
+test "typing, erasing and undoing" {
+    let t = Text.new("")
+    for c in runes("  héy") { t.letter(c) }
+    t.enter()
+    t.letter('x')
+    assert say(t) == "  héy\n  x@1:3"
+    t.erase(.Left)
+    t.erase(.Left)
+    t.undo()
+    assert say(t) == "  héy\n  x@1:3"
+    t.undo()
+    t.undo()
+    assert say(t) == "  héy@0:5"
+    t.redo()
+    t.redo()
+    assert say(t) == "  héy\n  x@1:3"
+    t.undo()
+    t.letter('z')
+    t.redo()
+    assert say(t) == "  héy\n  z@1:3"
+}
+
+test "selections" {
+    let t = Text.new("one two\nthree\nfour")
+    t.walk(.WordRight, false)
+    t.walk(.Down { by: 1 }, true)
+    assert t.picked_string() == " two\nthr"
+    t.put("-\n-")
+    assert say(t) == "one-\n-ee\nfour@1:1"
+    t.undo()
+    assert t.string() == "one two\nthree\nfour"
+    t.pick_all()
+    t.erase(.Left)
+    assert say(t) == "@0:0"
+    t.undo()
+    t.pick_word(Spot { row: 0, col: 5 })
+    assert t.picked_string() == "two"
+    t.walk(.Left, false)
+    assert say(t) == "one two\nthree\nfour@0:4"
+    t.erase(.WordLeft)
+    assert say(t) == "two\nthree\nfour@0:0"
+}
+
+test "whole lines" {
+    let t = Text.new("a\nb\nc")
+    t.pick_all()
+    t.shift(false)
+    assert t.string() == "    a\n    b\n    c"
+    t.shift(true)
+    assert t.string() == "a\nb\nc"
+    assert t.take_line() == "c\n"
+    assert say(t) == "a\nb@1:0"
+    t.go(Spot { row: 0, col: 0 }, false)
+    assert t.take_line() == "a\n"
+    assert t.take_line() == "b\n"
+    assert say(t) == "@0:0"
+    t.undo()
+    t.undo()
+    t.undo()
+    assert t.string() == "a\nb\nc"
+}
+
+test "seeking goes round" {
+    let t = Text.new("Blood\nno blood here\nbloodblood")
+    let found: Vec<str> = []
+    for back in [false, false, false, false, false, true, true] { assert t.seek("bLOOD", back, true); found.push("${t.picked().0.row}:${t.picked().0.col}") }
+    assert found == ["1:3", "2:0", "2:5", "0:0", "1:3", "0:0", "2:5"]
+    assert !t.seek("nothing", false, true)
+    assert !t.seek("", false, true)
+}
+
+// Any run of edits must undo back to the start and redo to the same end.
+test "a storm of edits undoes cleanly" {
+    let seed: u32 = 7
+    for _ in 0..60u32 {
+        let start = "ab c\n\n  def\ng"
+        let t = Text.new(start)
+        for _ in 0..80u32 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223)
+            let r = (seed >> 16) % 12
+            let to = Spot { row: ((seed >> 8) % 7).to_u64(), col: ((seed >> 20) % 9).to_u64() }
+            match r {
+                0 | 1 | 2 => t.letter('a' + r)
+                3 => t.enter()
+                4 => t.put("x\ny\nz")
+                5 => t.erase(.Left)
+                6 => t.erase(.WordRight)
+                7 => t.shift(seed & 64 == 0)
+                8 => { let _ = t.take_line() }
+                9 => t.go(to, true)
+                10 => t.go(to, false)
+                _ => t.undo()
+            }
+            assert t.nearest(t.at) == t.at
+        }
+        for _ in 0..200u32 { t.redo() }
+        let last = t.string()
+        for _ in 0..200u32 { t.undo() }
+        assert t.string() == start
+        for _ in 0..200u32 { t.redo() }
+        assert t.string() == last
+    }
+}

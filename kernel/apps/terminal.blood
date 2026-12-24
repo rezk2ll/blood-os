@@ -160,7 +160,7 @@ priv fn Terminal.act(mut t: Terminal, act: shell.Act, mut os: Os) needs { Cpu } 
         .Ping { host } => {
             try { t.asked(os.cable.stack.ping(host)?) } catch { net.Refused { why } => t.print("${shell.RED}$why${shell.PLAIN}") }
         }
-        .Reboot => Cpu.reset()
+        .Reboot => os.requests.push(.Reboot)
         .PowerOff => os.requests.push(.PowerOff)
         .Crash => { let _ = t.lines[t.lines.len()].len() }
         .Rite => os.requests.push(.Rite)

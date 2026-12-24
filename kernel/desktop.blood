@@ -90,9 +90,24 @@ priv fn Desk.raise(mut d: Desk, i: u64) {
 
 priv fn Desk.close(mut d: Desk, i: u64) {
     if d.windows[i].phase is .Closing { return }
+    if d.windows[i].app.unsaved() && !d.warned("not saved. close it again to lose it") { return }
     d.windows[i].enter(.Closing, d.os.now)
     d.drips.bleed(d.windows[i].place, 26)
     d.os.sound.mixer.now(.Drip, 420.0, 0.8)
+}
+
+// True when this same warning is still on the screen; shows it otherwise.
+priv fn Desk.warned(mut d: Desk, what: str) -> bool {
+    if d.notice == what && d.os.now - d.notice_at < 4000 { return true }
+    d.notice = what.clone()
+    d.notice_at = d.os.now
+    d.os.sound.mixer.now(.Kick, 60.0, 0.7)
+    false
+}
+
+priv fn Desk.may_stop(mut d: Desk) -> bool {
+    let unsaved = for w in d.windows { if w.app.unsaved() { break true } } else { false }
+    !unsaved || d.warned("something is not saved. say it again to lose it")
 }
 
 priv fn Desk.toggle_full(mut d: Desk, i: u64) {
@@ -259,7 +274,8 @@ priv fn Desk.serve(mut d: Desk) needs { Cpu } {
             .Open { tool, path } => d.open(tool, path)
             .CloseMe => { if d.top() is .Some(top) { d.close(top) } }
             .Say { text } => { d.notice = text; d.notice_at = d.os.now }
-            .PowerOff => d.running = false
+            .PowerOff => { if d.may_stop() { d.running = false } }
+            .Reboot => { if d.may_stop() { Cpu.reset() } }
             .Rite => d.rite = .Some(Rite.begin(mut d.os))
             .Moon => d.moon.rise(true, d.os.now)
         }

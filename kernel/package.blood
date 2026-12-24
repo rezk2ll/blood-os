@@ -1,5 +1,5 @@
 Package {
     name: "kernel"
-    deps: [Dep { name: "draw" }, Dep { name: "net", caps: [.Fs] }, Dep { name: "page" }, Dep { name: "shell" }, Dep { name: "sound" }, Dep { name: "vein" }]
+    deps: [Dep { name: "draw" }, Dep { name: "net", caps: [.Fs] }, Dep { name: "page" }, Dep { name: "pen" },Dep { name: "shell" }, Dep { name: "sound" }, Dep { name: "vein" }]
     ffi: Ffi { symbols: ["cpu_*", "kmain", "kpanic"] }
 }

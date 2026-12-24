@@ -44,6 +44,7 @@ It also hides a few things. Its [parent website](https://blood-lang.org) does to
 - `Alt+Tab` turns through windows, `Alt+F4` closes one, `F11` fills the screen.
 - `F9` and `F10` turn the volume down and up.
 - `Ctrl+L` in the browser goes to the address bar.
+- The editor has the usual ones: `Ctrl` with `S`, `Z`, `Y`, `C`, `X`, `V`, `A`, `F` to find and `G` to go to a line.
 
 ## How it fits together
 
@@ -77,6 +78,7 @@ The parts that do not touch hardware are separate packages, so their tests run o
 - `sound`: the synthesizer
 - `net`: the network protocols
 - `page`: the HTML reader
+- `pen`: selections, undo and search for the editor
 
 Everything runs in one address space on one core, with no user mode. Blood checks bounds and ownership when it compiles and when it runs, and that is all the isolation there is.
 

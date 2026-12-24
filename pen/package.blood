@@ -1,0 +1,5 @@
+/// The text of an editor: lines, a cursor, a selection and what to undo. Pure, so it tests on any host.
+Package {
+    name: "pen"
+    caps: []
+}

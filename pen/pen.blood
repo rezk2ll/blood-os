@@ -1,0 +1,304 @@
+namespace pen
+
+@derive(Copy, Eq)
+pub struct Spot { row: u64, col: u64 }
+
+/// At `at`, `gone` made way for `came`. `from` is where the cursor was.
+priv struct Change { at: Spot, gone: Vec<u32>, came: Vec<u32>, from: Spot }
+
+pub struct Text {
+    /// Never empty. Lines hold no line ends.
+    lines: Vec<Vec<u32>>
+    at: Spot
+    /// The other end of the selection.
+    mark: Option<Spot>
+    dirty: bool
+    past: Vec<Change>
+    future: Vec<Change>
+    /// Whether the next letter belongs to the same undo step as the last one.
+    running: bool
+}
+
+const MOST_STEPS: u64 = 1000
+
+pub fn Text.new(from: str) -> Text {
+    let lines: Vec<Vec<u32>> = [[]]
+    for c in runes(from) { if c == 10 { lines.push([]) } else { let last = lines.len() - 1; lines[last].push(c) } }
+    Text { lines, at: Spot { row: 0, col: 0 }, mark: .None, dirty: false, past: [], future: [], running: false }
+}
+
+pub fn runes(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for ch in s.chars() { let c: u32 = ch; out.push(c) }
+    out
+}
+
+priv fn string(v: Vec<u32>) -> str {
+    let out = ""
+    for c in v { out.push_scalar(c) }
+    out
+}
+
+priv fn before(a: Spot, b: Spot) -> bool { a.row < b.row || a.row == b.row && a.col < b.col }
+
+/// Where text put at `at` ends.
+priv fn end_of(at: Spot, text: Vec<u32>) -> Spot {
+    let end = at
+    for c in text { if c == 10 { end.row += 1; end.col = 0 } else { end.col += 1 } }
+    end
+}
+
+pub fn Text.string(t: Text) -> str { string(t.between(Spot { row: 0, col: 0 }, t.end())) }
+
+pub fn Text.line(t: Text, row: u64) -> str { string(t.lines[row]) }
+
+pub fn Text.end(t: Text) -> Spot { let row = t.lines.len() - 1; Spot { row, col: t.lines[row].len() } }
+
+/// The nearest spot that exists.
+pub fn Text.nearest(t: Text, s: Spot) -> Spot {
+    let row = std.num.min(s.row, t.lines.len() - 1)
+    Spot { row, col: std.num.min(s.col, t.lines[row].len()) }
+}
+
+priv fn Text.between(t: Text, from: Spot, to: Spot) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for row in from.row..to.row + 1 {
+        if row > from.row { out.push(10) }
+        let start = if row == from.row { from.col } else { 0 }
+        let stop = if row == to.row { to.col } else { t.lines[row].len() }
+        for i in start..stop { out.push(t.lines[row][i]) }
+    }
+    out
+}
+
+/// The two ends of the selection in order, or the cursor twice.
+pub fn Text.picked(t: Text) -> (Spot, Spot) {
+    let m = t.mark ?? t.at
+    if before(m, t.at) { (m, t.at) } else { (t.at, m) }
+}
+
+pub fn Text.picked_string(t: Text) -> str { let p = t.picked(); string(t.between(p.0, p.1)) }
+
+// Puts `came` in place of everything from `from` to `to`, and the cursor after it.
+priv fn Text.swap(mut t: Text, from: Spot, to: Spot, came: Vec<u32>) -> Vec<u32> {
+    let gone = t.between(from, to)
+    let fresh: Vec<Vec<u32>> = [t.lines[from.row].view_of()[..from.col].to_vec()]
+    for c in came { if c == 10 { fresh.push([]) } else { let last = fresh.len() - 1; fresh[last].push(c) } }
+    let last = fresh.len() - 1
+    fresh[last].append_copy(t.lines[to.row].view_of()[to.col..].to_vec())
+    if from.row == to.row && fresh.len() == 1 {
+        t.lines[from.row] = fresh.try_pop() ?? []
+    } else {
+        let all = std.mem.replace(mut t.lines, [])
+        let row: u64 = 0
+        for line in move all {
+            if row == from.row { for f in fresh { t.lines.push(f.clone()) } }
+            if row < from.row || row > to.row { t.lines.push(move line) }
+            row += 1
+        }
+    }
+    t.at = end_of(from, came)
+    t.mark = .None
+    t.dirty = true
+    gone
+}
+
+priv fn Text.edit(mut t: Text, from: Spot, to: Spot, came: Vec<u32>) {
+    let was = t.at
+    let gone = t.swap(from, to, came)
+    t.future.clear()
+    if t.running && t.past.len() > 0 {
+        let last = t.past.len() - 1
+        let end = end_of(t.past[last].at, t.past[last].came)
+        if gone.len() == 0 && end == from { t.past[last].came.append_copy(came); return }
+        if came.len() == 0 && t.past[last].came.len() == 0 && end_of(from, gone) == t.past[last].at {
+            gone.append_copy(t.past[last].gone)
+            t.past[last].gone = move gone
+            t.past[last].at = from
+            return
+        }
+    }
+    if t.past.len() == MOST_STEPS { t.past.drop_front(1) }
+    t.past.push(Change { at: from, gone, came: came.clone(), from: was })
+}
+
+/// Puts text in place of the selection.
+pub fn Text.put(mut t: Text, text: str) {
+    let p = t.picked()
+    t.running = false
+    t.edit(p.0, p.1, runes(text))
+}
+
+/// Types one letter. Letters in a row undo together.
+pub fn Text.letter(mut t: Text, c: u32) {
+    let p = t.picked()
+    if p.0 != p.1 { t.running = false }
+    t.edit(p.0, p.1, [c])
+    t.running = true
+}
+
+/// Ends the line, and starts the next one as far in as this one.
+pub fn Text.enter(mut t: Text) {
+    let p = t.picked()
+    let came: Vec<u32> = [10]
+    for i in 0..p.0.col { if t.lines[p.0.row][i] == 32 { came.push(32) } else { break } }
+    t.running = false
+    t.edit(p.0, p.1, came)
+}
+
+/// Erases the selection, or what lies between the cursor and where `way` leads.
+pub fn Text.erase(mut t: Text, way: Way) {
+    let p = t.picked()
+    if p.0 == p.1 {
+        let to = t.toward(way)
+        p = if before(to, t.at) { (to, t.at) } else { (t.at, to) }
+        if p.0 == p.1 { return }
+        t.running = t.running && t.past.len() > 0 && t.past[t.past.len() - 1].came.len() == 0
+        t.edit(p.0, p.1, [])
+        t.running = true
+    } else { t.running = false; t.edit(p.0, p.1, []) }
+}
+
+/// Moves whole lines four spaces in, or back out.
+pub fn Text.shift(mut t: Text, out: bool) {
+    let p = t.picked()
+    let picked = t.mark is .Some(_)
+    let last = if p.1.row > p.0.row && p.1.col == 0 { p.1.row - 1 } else { p.1.row }
+    let came: Vec<u32> = []
+    for row in p.0.row..last + 1 {
+        if row > p.0.row { came.push(10) }
+        let skip: u64 = 0
+        if out { while skip < 4 && skip < t.lines[row].len() && t.lines[row][skip] == 32 { skip += 1 } }
+        else if t.lines[row].len() > 0 { for _ in 0..4u64 { came.push(32) } }
+        for i in skip..t.lines[row].len() { came.push(t.lines[row][i]) }
+    }
+    let was = t.at
+    t.running = false
+    t.edit(Spot { row: p.0.row, col: 0 }, Spot { row: last, col: t.lines[last].len() }, came)
+    if picked { t.mark = .Some(Spot { row: p.0.row, col: 0 }) } else { t.at = t.nearest(Spot { row: was.row, col: if out { std.num.max(was.col, 4) - 4 } else { was.col + 4 } }) }
+}
+
+/// Takes the cursor's line out and hands it over with its line end.
+pub fn Text.take_line(mut t: Text) -> str {
+    let row = t.at.row
+    let line = "${string(t.lines[row])}\n"
+    let last = row + 1 == t.lines.len()
+    let from = if last && row > 0 { Spot { row: row - 1, col: t.lines[row - 1].len() } } else { Spot { row, col: 0 } }
+    let to = if last { t.end() } else { Spot { row: row + 1, col: 0 } }
+    t.running = false
+    t.edit(from, to, [])
+    t.at = t.nearest(Spot { row, col: 0 })
+    line
+}
+
+pub fn Text.undo(mut t: Text) {
+    let .Some(c) = t.past.try_pop() else { return }
+    let _ = t.swap(c.at, end_of(c.at, c.came), c.gone)
+    t.at = c.from
+    t.running = false
+    t.future.push(move c)
+}
+
+pub fn Text.redo(mut t: Text) {
+    let .Some(c) = t.future.try_pop() else { return }
+    let _ = t.swap(c.at, end_of(c.at, c.gone), c.came)
+    t.running = false
+    t.past.push(move c)
+}
+
+/// Where a move of the cursor leads.
+@derive(Copy)
+pub enum Way {
+    Left, Right, WordLeft, WordRight
+    LineStart, LineEnd, Start, End
+    Up { by: u64 }
+    Down { by: u64 }
+}
+
+pub fn is_word(c: u32) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c > 127 }
+
+pub fn Text.toward(t: Text, way: Way) -> Spot {
+    let s = t.at
+    let n = t.lines[s.row].len()
+    match way {
+        .Left => { if s.col > 0 { s.col -= 1 } else if s.row > 0 { s.row -= 1; s.col = t.lines[s.row].len() } }
+        .Right => { if s.col < n { s.col += 1 } else if s.row + 1 < t.lines.len() { s.row += 1; s.col = 0 } }
+        .WordLeft => {
+            if s.col == 0 { return t.toward(.Left) }
+            while s.col > 0 && !is_word(t.lines[s.row][s.col - 1]) { s.col -= 1 }
+            while s.col > 0 && is_word(t.lines[s.row][s.col - 1]) { s.col -= 1 }
+        }
+        .WordRight => {
+            if s.col == n { return t.toward(.Right) }
+            while s.col < n && !is_word(t.lines[s.row][s.col]) { s.col += 1 }
+            while s.col < n && is_word(t.lines[s.row][s.col]) { s.col += 1 }
+        }
+        .LineStart => {
+            // First to where the words begin, then to the edge.
+            let first: u64 = 0
+            while first < n && t.lines[s.row][first] == 32 { first += 1 }
+            s.col = if s.col == first { 0 } else { first }
+        }
+        .LineEnd => s.col = n
+        .Start => s = Spot { row: 0, col: 0 }
+        .End => s = t.end()
+        .Up { by } => s = if s.row == 0 { Spot { row: 0, col: 0 } } else { t.nearest(Spot { row: s.row - std.num.min(by, s.row), col: s.col }) }
+        .Down { by } => s = if s.row + 1 == t.lines.len() { t.end() } else { t.nearest(Spot { row: s.row + by, col: s.col }) }
+    }
+    s
+}
+
+/// Moves the cursor, stretching the selection when `pick` is set.
+pub fn Text.go(mut t: Text, to: Spot, pick: bool) {
+    t.running = false
+    if pick { if t.mark is .None { t.mark = .Some(t.at) } } else { t.mark = .None }
+    t.at = t.nearest(to)
+}
+
+pub fn Text.walk(mut t: Text, way: Way, pick: bool) {
+    let p = t.picked()
+    // Without shift, an arrow first drops the selection at its own end.
+    if !pick && p.0 != p.1 && way is .Left | .Right { t.go(if way is .Left { p.0 } else { p.1 }, false); return }
+    t.go(t.toward(way), pick)
+}
+
+pub fn Text.pick_all(mut t: Text) { t.go(Spot { row: 0, col: 0 }, false); t.go(t.end(), true) }
+
+pub fn Text.pick_word(mut t: Text, near: Spot) {
+    let s = t.nearest(near)
+    let (from, to) = (s.col, s.col)
+    while from > 0 && is_word(t.lines[s.row][from - 1]) { from -= 1 }
+    while to < t.lines[s.row].len() && is_word(t.lines[s.row][to]) { to += 1 }
+    t.go(Spot { row: s.row, col: from }, false)
+    t.go(Spot { row: s.row, col: to }, true)
+}
+
+priv fn small(c: u32) -> u32 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+
+priv fn holds(line: Vec<u32>, what: Vec<u32>, at: u64) -> bool {
+    if at + what.len() > line.len() { return false }
+    for i in 0..what.len() { if small(line[at + i]) != small(what[i]) { return false } }
+    true
+}
+
+/// Selects the next place that says `what`, big or small letters alike, going round at the end.
+pub fn Text.seek(mut t: Text, what: str, back: bool, onward: bool) -> bool {
+    let word = runes(what)
+    if word.len() == 0 { return false }
+    let start = t.picked().0
+    let count = t.lines.len()
+    for i in 0..count + 1 {
+        let row = if back { (start.row + count * 2 - i) % count } else { (start.row + i) % count }
+        let best: Option<u64> = .None
+        for col in 0..t.lines[row].len() {
+            if i == 0 && (if back { col >= start.col } else { col < start.col || onward && col == start.col }) { continue }
+            if holds(t.lines[row], word, col) { best = .Some(col); if !back { break } }
+        }
+        if best is .Some(col) {
+            t.go(Spot { row, col }, false)
+            t.go(Spot { row, col: col + word.len() }, true)
+            return true
+        }
+    }
+    false
+}

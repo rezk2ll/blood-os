@@ -17,6 +17,7 @@ pub enum Request {
     CloseMe
     Say { text: str }
     PowerOff
+    Reboot
     Rite
     Moon
 }
@@ -106,6 +107,9 @@ pub fn Tool.launch(t: Tool, path: str, mut os: Os) -> App needs { Cpu } {
         .About => .About(About.new())
     }
 }
+
+/// Whether closing it would lose work.
+pub fn App.unsaved(app: App) -> bool { match app { .Editor(a) => a.unsaved(), _ => false } }
 
 pub fn App.on(mut app: App, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
     match move app {

@@ -2,76 +2,71 @@ namespace kernel
 
 const ROW: i64 = 20
 const GUTTER: i64 = 52
+const FOOTER: i64 = 26
+const UNTITLED: str = "/home/notes/untitled.txt"
 
-priv struct Before { lines: Vec<Vec<u32>>, row: u64, col: u64 }
+/// What the line at the bottom is asking for.
+@derive(Copy, Eq)
+priv enum Ask { Nothing, Find, Name, Line }
 
 pub struct Editor {
     path: str
-    lines: Vec<Vec<u32>>
-    row: u64
-    col: u64
+    text: pen.Text
     top: u64
     left: u64
-    dirty: bool
-    undo: Vec<Before>
-    /// Typing in one run is one undo step.
-    typing: bool
+    ask: Ask
+    answer: str
+    /// The last thing looked for.
+    sought: str
+    /// The file is not text, so writing it back would ruin it.
+    foreign: bool
+    clicked: u64
 }
 
 pub fn Editor.new(path: str, os: Os) -> Editor {
-    let ed = Editor { path: if path == "" { "/home/notes/untitled.txt" } else { path.clone() }, lines: [], row: 0, col: 0, top: 0, left: 0, dirty: false, undo: [], typing: false }
-    let data = try { os.files.fs.read(ed.path)? } catch { vein.Refused { .. } => [] }
-    for part in std.text.split(std.text.from_utf8_lossy(data), "\n") {
-        let line: Vec<u32> = []
-        for ch in part.chars() { let c: u32 = ch; line.push(c) }
-        ed.lines.push(move line)
-    }
-    if ed.lines.len() == 0 { ed.lines.push([]) }
-    ed
+    let path = if path == "" { UNTITLED.clone() } else { path.clone() }
+    let data = try { os.files.fs.read(path)? } catch { vein.Refused { .. } => [] }
+    let words = std.text.from_utf8_lossy(data)
+    let foreign = data.contains(0) || words.len() != data.len()
+    Editor { path, text: pen.Text.new(words), top: 0, left: 0, ask: .Nothing, answer: "", sought: "", foreign, clicked: 0 }
 }
 
-priv fn Editor.text(ed: Editor) -> str {
-    let out = ""
-    for i in 0..ed.lines.len() {
-        if i > 0 { out.push("\n") }
-        for c in ed.lines[i] { out.push_scalar(c) }
-    }
-    out
-}
+pub fn Editor.unsaved(ed: Editor) -> bool { ed.text.dirty && !ed.foreign }
 
 /// The width of one character, in 32nds of a pixel.
 pub fn cell_width(os: Os) -> i64 { os.type_.width(MONO, 14, "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM") }
 
-priv fn Editor.remember(mut ed: Editor) {
-    if ed.undo.len() > 100 { forget_first(mut ed.undo) }
-    ed.undo.push(Before { lines: ed.lines.clone(), row: ed.row, col: ed.col })
-    ed.dirty = true
-}
-
 priv fn Editor.keep_in_view(mut ed: Editor, rows: u64, cols: u64) {
-    if ed.row < ed.top { ed.top = ed.row }
-    if ed.row >= ed.top + rows { ed.top = ed.row + 1 - rows }
-    if ed.col < ed.left { ed.left = ed.col }
-    if ed.col >= ed.left + cols { ed.left = ed.col + 1 - cols }
+    let at = ed.text.at
+    if at.row < ed.top { ed.top = at.row }
+    if at.row >= ed.top + rows { ed.top = at.row + 1 - rows }
+    if at.col < ed.left { ed.left = at.col }
+    if at.col >= ed.left + cols { ed.left = at.col + 1 - cols }
 }
 
 pub fn Editor.on(mut ed: Editor, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
-    let rows = std.num.max((c.h - 26 - 8) / ROW, 1).to_u64()
+    let rows = std.num.max((c.h - FOOTER - 8) / ROW, 1).to_u64()
     let cols = std.num.max((c.w - GUTTER - 10) * 32 / cell_width(os), 1).to_u64()
     match e {
         .Draw => { ed.draw(rows, cols, mut c, mut os); return }
         .Wheel { by } => {
-            let last = ed.lines.len() - 1
+            let last = ed.text.lines.len() - 1
             ed.top = std.num.clamp(ed.top.to_i64() - by * 3, 0, last.to_i64()).to_u64()
         }
-        .Press { x, y } | .Drag { x, y } => {
-            ed.typing = false
-            ed.row = std.num.min(ed.top + (std.num.max(y - 6, 0) / ROW).to_u64(), ed.lines.len() - 1)
-            ed.col = std.num.min(ed.left + (std.num.max(x - GUTTER, 0) * 32 / cell_width(os)).to_u64(), ed.lines[ed.row].len())
+        .Press { x, y } => {
+            if y >= c.h - FOOTER { return }
+            ed.ask = .Nothing
+            let to = ed.under(x, y, os)
+            if os.now - ed.clicked < 350 && to.row == ed.text.at.row { ed.text.pick_word(to); ed.clicked = 0 } else { ed.text.go(to, false); ed.clicked = os.now }
+        }
+        .Drag { x, y } => {
+            if ed.clicked == 0 { return }
+            ed.text.go(ed.under(x, y, os), true)
+            ed.keep_in_view(rows, cols)
         }
         .Type { press } => {
             if !press.down { return }
-            ed.type_key(press, rows, mut os)
+            if ed.ask is .Nothing { ed.type_key(press, rows, mut os) } else { ed.answer_key(press, mut os) }
             ed.keep_in_view(rows, cols)
         }
         _ => return
@@ -79,107 +74,117 @@ pub fn Editor.on(mut ed: Editor, e: Event, mut c: draw.Canvas, mut os: Os) needs
     os.redraw = true
 }
 
+// The spot under the pointer.
+priv fn Editor.under(ed: Editor, x: i64, y: i64, os: Os) -> pen.Spot {
+    let cell = cell_width(os)
+    let row = ed.top.to_i64() + (if y < 6 { y - 6 - ROW + 1 } else { y - 6 }) / ROW
+    let col = (std.num.max(x - GUTTER, 0) * 32 + cell / 2) / cell
+    ed.text.nearest(pen.Spot { row: std.num.max(row, 0).to_u64(), col: ed.left + col.to_u64() })
+}
+
 priv fn Editor.type_key(mut ed: Editor, press: KeyPress, rows: u64, mut os: Os) needs { Cpu } {
-    let typed = press.key is .Char { .. } && !press.ctrl
-    if !typed { ed.typing = false }
-    let width = ed.lines[ed.row].len()
+    let way: pen.Way = match press.key {
+        .Left => if press.ctrl { .WordLeft } else { .Left }
+        .Right => if press.ctrl { .WordRight } else { .Right }
+        .Up => .Up { by: 1 }
+        .Down => .Down { by: 1 }
+        .PageUp => .Up { by: rows }
+        .PageDown => .Down { by: rows }
+        .Home => if press.ctrl { .Start } else { .LineStart }
+        .End => if press.ctrl { .End } else { .LineEnd }
+        .Char { c } => {
+            if press.ctrl { ed.shortcut(c, mut os) } else { ed.text.letter(c) }
+            return
+        }
+        .Tab => {
+            let p = ed.text.picked()
+            if press.shift || p.0.row != p.1.row { ed.text.shift(press.shift) } else { ed.text.put("    ") }
+            return
+        }
+        .Enter => { ed.text.enter(); return }
+        .Backspace => { ed.text.erase(if press.ctrl { .WordLeft } else { .Left }); return }
+        .Delete => { ed.text.erase(if press.ctrl { .WordRight } else { .Right }); return }
+        .F { n: 3 } => { ed.find_again(press.shift, true, mut os); return }
+        _ => return
+    }
+    ed.text.walk(way, press.shift)
+}
+
+priv fn Editor.find_again(mut ed: Editor, back: bool, onward: bool, mut os: Os) {
+    if ed.sought == "" { return }
+    if !ed.text.seek(ed.sought, back, onward) { os.requests.push(.Say { text: "no ${ed.sought} in here" }) }
+}
+
+priv fn Editor.asks(mut ed: Editor, ask: Ask, start: str) { ed.ask = ask; ed.answer = start.clone() }
+
+priv fn Editor.answer_key(mut ed: Editor, press: KeyPress, mut os: Os) needs { Cpu } {
     match press.key {
         .Char { c } => {
-            if press.ctrl { ed.shortcut(c, mut os); return }
-            if !ed.typing { ed.remember(); ed.typing = true }
-            ed.insert(c)
-        }
-        .Tab => { ed.remember(); for _ in 0..4u64 { ed.insert(32) } }
-        .Enter => {
-            ed.remember()
-            let rest = ed.lines[ed.row].view_of()[ed.col..].to_vec()
-            ed.lines[ed.row].truncate(ed.col)
-            let indent: Vec<u32> = []
-            for c in ed.lines[ed.row] { if c == 32 { indent.push(c) } else { break } }
-            ed.col = indent.len()
-            indent.append_copy(rest)
-            ed.row += 1
-            ed.insert_line(ed.row, move indent)
-        }
-        .Backspace => {
-            if ed.col > 0 { ed.remember(); ed.col -= 1; ed.erase() } else if ed.row > 0 {
-                ed.remember()
-                let line = ed.take_line(ed.row)
-                ed.row -= 1
-                ed.col = ed.lines[ed.row].len()
-                ed.lines[ed.row].append_copy(line)
+            if press.ctrl {
+                if c == 'v' { ed.answer.push(os.clip) }
+                if c == 'u' { ed.answer = "" }
+                if c == 'f' { ed.find_again(false, true, mut os) }
+                return
             }
+            ed.answer.push_scalar(c)
         }
-        .Delete => {
-            if ed.col < width { ed.remember(); ed.erase() } else if ed.row + 1 < ed.lines.len() {
-                ed.remember()
-                let line = ed.take_line(ed.row + 1)
-                ed.lines[ed.row].append_copy(line)
+        .Backspace => ed.answer = drop_last(ed.answer)
+        .Escape => { ed.ask = .Nothing; return }
+        .Enter | .F { n: 3 } => {
+            let answer = ed.answer.trim().clone()
+            match ed.ask {
+                .Find => { ed.find_again(press.shift, true, mut os); return }
+                .Name => {
+                    if answer == "" { return }
+                    ed.ask = .Nothing
+                    ed.foreign = false
+                    ed.path = vein.resolve(vein.parent(ed.path), answer)
+                    ed.save(mut os)
+                }
+                .Line => {
+                    ed.ask = .Nothing
+                    let n = answer.parse_u64() ?? 0
+                    if n > 0 { ed.text.go(pen.Spot { row: n - 1, col: 0 }, false) }
+                }
+                .Nothing => {}
             }
+            return
         }
-        .Left => { if ed.col > 0 { ed.col -= 1 } else if ed.row > 0 { ed.row -= 1; ed.col = ed.lines[ed.row].len() } }
-        .Right => { if ed.col < width { ed.col += 1 } else if ed.row + 1 < ed.lines.len() { ed.row += 1; ed.col = 0 } }
-        .Up => { if ed.row > 0 { ed.row -= 1 } }
-        .Down => { if ed.row + 1 < ed.lines.len() { ed.row += 1 } }
-        .PageUp => ed.row -= std.num.min(rows, ed.row)
-        .PageDown => ed.row = std.num.min(ed.row + rows, ed.lines.len() - 1)
-        .Home => ed.col = 0
-        .End => ed.col = width
-        _ => {}
+        _ => return
     }
-    ed.col = std.num.min(ed.col, ed.lines[ed.row].len())
+    if ed.ask is .Find {
+        ed.sought = ed.answer.clone()
+        let _ = ed.text.seek(ed.sought, false, false)
+    }
 }
 
-priv fn Editor.insert(mut ed: Editor, c: u32) {
-    try { ed.lines[ed.row].insert(ed.col, c)? } catch { std.NotFound { .. } => {} }
-    ed.col += 1
-}
-
-priv fn Editor.erase(mut ed: Editor) {
-    try { let _ = ed.lines[ed.row].remove(ed.col)? } catch { std.NotFound { .. } => {} }
-}
-
-priv fn Editor.insert_line(mut ed: Editor, at: u64, move line: Vec<u32>) {
-    try { ed.lines.insert(at, move line)? } catch { std.NotFound { .. } => {} }
-}
-
-priv fn Editor.take_line(mut ed: Editor, at: u64) -> Vec<u32> {
-    try { ed.lines.remove(at)? } catch { std.NotFound { .. } => [] }
+priv fn Editor.save(mut ed: Editor, mut os: Os) needs { Cpu } {
+    if ed.foreign { os.requests.push(.Say { text: "that is not text, so it stays as it was" }); return }
+    try {
+        os.files.fs.write(ed.path, ed.text.string(), unix_time())?
+        os.files.sync()
+        ed.text.dirty = false
+        os.requests.push(.Say { text: "saved ${ed.path}" })
+    } catch { vein.Refused { why } => os.requests.push(.Say { text: why }) }
 }
 
 priv fn Editor.shortcut(mut ed: Editor, c: u32, mut os: Os) needs { Cpu } {
-    if c == 's' {
-        try {
-            os.files.fs.write(ed.path, ed.text(), unix_time())?
-            os.files.sync()
-            ed.dirty = false
-            os.requests.push(.Say { text: "saved ${ed.path}" })
-        } catch { vein.Refused { why } => os.requests.push(.Say { text: why }) }
-    }
-    if c == 'z' && ed.undo.len() > 0 {
-        try {
-            let old = ed.undo.pop()?
-            ed.row = old.row
-            ed.col = old.col
-            ed.lines = move old.lines
-        } catch { std.NotFound { .. } => {} }
-    }
-    if c == 'k' {
-        ed.remember()
-        let line = ed.take_line(ed.row)
-        if ed.lines.len() == 0 { ed.lines.push([]) }
-        ed.row = std.num.min(ed.row, ed.lines.len() - 1)
-        ed.col = 0
-        os.clip = ""
-        for v in line { os.clip.push_scalar(v) }
-    }
-    if c == 'v' {
-        ed.remember()
-        for v in os.clip.chars() { if v >= 32 { ed.insert(v) } }
+    let p = ed.text.picked()
+    let some = p.0 != p.1
+    match c {
+        's' => { if ed.path == UNTITLED { ed.asks(.Name, ed.path.clone()) } else { ed.save(mut os) } }
+        'S' => ed.asks(.Name, ed.path.clone())
+        'f' => { ed.asks(.Find, if some && p.0.row == p.1.row { ed.text.picked_string() } else { "" }); ed.sought = ed.answer.clone() }
+        'g' => ed.asks(.Line, "")
+        'z' => ed.text.undo()
+        'y' | 'Z' => ed.text.redo()
+        'a' => ed.text.pick_all()
+        'c' => { if some { os.clip = ed.text.picked_string() } else { os.clip = "${ed.text.line(ed.text.at.row)}\n" } }
+        'x' => { if some { os.clip = ed.text.picked_string(); ed.text.erase(.Left) } else { os.clip = ed.text.take_line() } }
+        'v' => ed.text.put(os.clip)
+        _ => {}
     }
 }
-
-priv fn is_word(c: u32) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' }
 
 const KEYWORDS: [str; 40] = ["fn", "pub", "priv", "let", "mut", "move", "if", "else", "for", "in", "while", "loop", "match", "return", "break", "continue", "struct", "enum", "const", "namespace", "needs", "fails", "fail", "try", "catch", "provide", "test", "assert", "true", "false", "local", "function", "end", "then", "do", "nil", "and", "or", "not", "is"]
 
@@ -203,13 +208,13 @@ priv fn paint(line: Vec<u32>, path: str) -> Vec<(u64, u64, u32)> {
             while i < n && line[i] != '"' { i += if line[i] == '\\' { 2 } else { 1 } }
             i = std.num.min(i + 1, n)
             out.push((from, i, WET))
-        } else if is_word(c) {
+        } else if pen.is_word(c) {
             let word = ""
-            while i < n && is_word(line[i]) { word.push_scalar(line[i]); i += 1 }
+            while i < n && pen.is_word(line[i]) { word.push_scalar(line[i]); i += 1 }
             let known = for k in KEYWORDS { if k == word { break true } } else { false }
             out.push((from, i, if known { BLOOD } else if c <= '9' { WET } else if c <= 'Z' { BONE } else { TEXT }))
         } else {
-            while i < n && !is_word(line[i]) && line[i] != '"' && (i == from || line[i] != '/' && line[i] != '-') { i += 1 }
+            while i < n && !pen.is_word(line[i]) && line[i] != '"' && (i == from || line[i] != '/' && line[i] != '-') { i += 1 }
             out.push((from, i, MUTED))
         }
     }
@@ -219,27 +224,52 @@ priv fn paint(line: Vec<u32>, path: str) -> Vec<(u64, u64, u32)> {
 priv fn Editor.draw(ed: Editor, rows: u64, cols: u64, mut c: draw.Canvas, mut os: Os) {
     c.fill(c.bounds(), PANEL)
     let cell = cell_width(os)
+    let at = ed.text.at
+    let p = ed.text.picked()
+    let some = p.0 != p.1
     for r in 0..rows {
-        let at = ed.top + r
-        if at >= ed.lines.len() { break }
+        let row = ed.top + r
+        if row >= ed.text.lines.len() { break }
         let y = 6 + r.to_i64() * ROW
-        let here = at == ed.row
-        if here { c.fill(draw.rect(0, y - 1, c.w, ROW), RAISED) }
-        let label = "${at + 1}"
+        let here = row == at.row
+        let size = ed.text.lines[row].len()
+        if here && !some { c.fill(draw.rect(0, y - 1, c.w, ROW), RAISED) }
+        if some && row >= p.0.row && row <= p.1.row {
+            // A chosen line end shows as one more cell.
+            let from = std.num.max(if row == p.0.row { p.0.col } else { 0 }, ed.left) - ed.left
+            let to = std.num.clamp(if row == p.1.row { p.1.col } else { size + 1 }, ed.left, ed.left + cols) - ed.left
+            if to > from { c.fill(draw.rect(GUTTER + from.to_i64() * cell / 32, y - 1, (to - from).to_i64() * cell / 32, ROW), DRIED) }
+        }
+        let label = "${row + 1}"
         let _ = os.type_.text(mut c, MONO, 12, GUTTER - 14 - os.type_.width(MONO, 12, label), y + 1, label, if here { BLOOD } else { EDGE })
-        for run in paint(ed.lines[at], ed.path) {
+        for run in paint(ed.text.lines[row], ed.path) {
             let from = std.num.max(run.0, ed.left)
             let to = std.num.min(run.1, ed.left + cols)
             if from >= to { continue }
             let text = ""
-            for i in from..to { text.push_scalar(ed.lines[at][i]) }
+            for i in from..to { let v = ed.text.lines[row][i]; text.push_scalar(if v < 32 { 32 } else { v }) }
             let _ = os.type_.text(mut c, MONO, 14, GUTTER + (from - ed.left).to_i64() * cell / 32, y, text, run.2)
         }
-        if here { c.fill(draw.rect(GUTTER + (ed.col - ed.left).to_i64() * cell / 32, y, 2, ROW - 2), BLOOD) }
+        if here && at.col >= ed.left && at.col <= ed.left + cols { c.fill(draw.rect(GUTTER + (at.col - ed.left).to_i64() * cell / 32, y, 2, ROW - 2), BLOOD) }
     }
-    let foot = draw.rect(0, c.h - 26, c.w, 26)
-    c.fill(foot, INK)
-    let _ = os.type_.text(mut c, MONO, 12, 12, foot.y + 5, "${ed.path}${if ed.dirty { "  *" } else { "" }}", if ed.dirty { WET } else { TEXT })
-    let help = "ctrl+s save  z undo  k cut  v paste   ${ed.row + 1}:${ed.col + 1}"
-    let _ = os.type_.text(mut c, MONO, 12, c.w - 12 - os.type_.width(MONO, 12, help), foot.y + 5, help, MUTED)
+    ed.draw_foot(mut c, mut os)
+}
+
+priv fn Editor.draw_foot(ed: Editor, mut c: draw.Canvas, mut os: Os) {
+    let y = c.h - FOOTER
+    c.fill(draw.rect(0, y, c.w, FOOTER), INK)
+    let (label, help) = match ed.ask {
+        .Nothing => ("", "ctrl  s save  f find  z undo  c x v   ${ed.text.at.row + 1}:${ed.text.at.col + 1}")
+        .Find => ("find ", "enter next   shift+enter back   esc")
+        .Name => ("save as ", "enter   esc")
+        .Line => ("go to line ", "enter   esc")
+    }
+    let _ = os.type_.text(mut c, MONO, 12, c.w - 12 - os.type_.width(MONO, 12, help), y + 5, help, MUTED)
+    if label == "" {
+        let _ = os.type_.text(mut c, MONO, 12, 12, y + 5, "${ed.path}${if ed.text.dirty { "  *" } else { "" }}", if ed.text.dirty { WET } else { TEXT })
+        return
+    }
+    let mid = os.type_.text(mut c, BOLD, 12, 12, y + 5, label, BLOOD)
+    let end = os.type_.text(mut c, MONO, 12, mid, y + 5, ed.answer, BONE)
+    c.fill(draw.rect(end + 1, y + 5, 2, 15), BLOOD)
 }
