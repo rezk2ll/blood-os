@@ -1,3 +1,87 @@
-# BloodOS
+# Blood OS
 
-An operating system written in [Blood](https://blood-lang.org), from the boot sector up.
+[![ci](https://github.com/rezk2ll/blood-os/actions/workflows/ci.yml/badge.svg)](https://github.com/rezk2ll/blood-os/actions/workflows/ci.yml)
+
+A desktop operating system written in [Blood](https://blood-lang.org). The boot sector, the assembler that produces it, the drivers, the font renderer and the web browser are all `.blood` files.
+
+I tried this once before in assembly and it took far too long. Blood is a small language with no garbage collector, and it turned out to be happy without an operating system under it, so here is one on top of it.
+
+![Blood OS booting, playing drums and opening its browser](docs/bloodos.webp)
+
+## Run it
+
+You need an x86-64 Linux machine with [Blood 0.0.22](https://github.com/anomalyco/blood), clang and lld 18, and QEMU.
+
+```sh
+git clone https://github.com/rezk2ll/blood-os
+cd blood-os
+blood run forge -- run
+```
+
+That builds `build/bloodos.img`, a raw disk image, and boots it in a QEMU window. `blood run forge` alone only builds. If Blood does not find your clang, point `BLOOD_CC` at it.
+
+Files you save inside Blood OS live in the image and survive a rebuild. Delete the image to start clean.
+
+## What is in it
+
+- A desktop with windows you can drag, resize, hide and tab through. Close one and it bleeds out over the wallpaper.
+- A terminal with pipes, redirects, globs, tab completion and a calculator. Type `help`.
+- A filesystem that keeps your files when the power is cut in the middle of a write.
+- An editor, a file browser and a drum machine.
+- A network stack (ARP, DHCP, DNS, TCP, HTTP) and a web browser on top of it.
+- A crash screen that says what went wrong. Type `crash` to see it.
+
+It also hides a few things. Its [parent website](https://blood-lang.org) does too.
+
+![The first web page, in the Blood OS browser](docs/browser.png)
+
+## Keys
+
+- `Super` opens the tools. Start typing to filter them.
+- `Alt+Tab` turns through windows, `Alt+F4` closes one, `F11` fills the screen.
+- `F9` and `F10` turn the volume down and up.
+- `Ctrl+L` in the browser goes to the address bar.
+
+## How it fits together
+
+`forge` runs on your machine and does everything a makefile, an assembler and an image tool would do. The kernel is an ordinary Blood static library with a small set of CPU instructions behind it.
+
+```mermaid
+flowchart LR
+    subgraph host [your machine]
+        forge[forge: assembler and image builder]
+        lib[kernel as a static library]
+        stubs[boot sector and CPU stubs]
+        img[(bloodos.img)]
+        forge --> stubs
+        forge --> lib
+        stubs --> img
+        lib --> img
+    end
+    subgraph machine [Blood OS]
+        boot[boot sector] --> long[long mode] --> kernel
+        kernel --> desk[desktop and apps]
+        kernel --> drivers[screen, keyboard, mouse, disk, sound, network]
+    end
+    img --> boot
+```
+
+The parts that do not touch hardware are separate packages, so their tests run on your machine:
+
+- `draw`: canvases, shapes and TrueType text
+- `vein`: the filesystem
+- `shell`: the command language
+- `sound`: the synthesizer
+- `net`: the network protocols
+- `page`: the HTML reader
+
+Everything runs in one address space on one core, with no user mode. Blood checks bounds and ownership when it compiles and when it runs, and that is all the isolation there is.
+
+## What it does not do
+
+- `https`. The browser only reads plain `http`. If you type words instead of an address, it sends them to [FrogFind](http://frogfind.com), unencrypted.
+- Real hardware. It has only ever run in QEMU, with a legacy BIOS, an IDE disk, a PS/2 keyboard, an AC97 sound card and an Intel e1000 network card.
+
+## License
+
+[MIT](LICENSE). The fonts in `assets/fonts`, Anton and OpenMono, are under the SIL Open Font License.
