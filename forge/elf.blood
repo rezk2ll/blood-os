@@ -1,0 +1,134 @@
+namespace forge
+
+/// Writes the stubs as a relocatable ELF object for the linker.
+pub fn write_object(move a: Asm) -> Vec<u8> fails { UndefinedLabel } {
+    let publics = stub_symbols(a)
+    let strings = std.bytes.Bytes.new()
+    strings.push_byte(0)
+    let symbols = std.bytes.Bytes.new()
+    for _ in 0..24u64 { symbols.push_byte(0) }
+    let count: u64 = 1
+    for name in publics {
+        let .Some(value) = a.labels.lookup(name) else { fail UndefinedLabel { name: name.clone() } }
+        push_symbol(mut symbols, strings.len(), 0x10, 1, value)
+        strings.push_str(name)
+        strings.push_byte(0)
+        count += 1
+    }
+    let relocations = std.bytes.Bytes.new()
+    for e in a.externs {
+        push_symbol(mut symbols, strings.len(), 0x10, 0, 0)
+        strings.push_str(e.symbol)
+        strings.push_byte(0)
+        relocations.push_u64_le(e.at)
+        relocations.push_u64_le((count << 32) | 4) // R_X86_64_PLT32
+        relocations.push_u64_le(0xffff_ffff_ffff_fffc)
+        count += 1
+    }
+    let code = a.finish()?
+    let names = "\0.text\0.rela.text\0.symtab\0.strtab\0.shstrtab\0"
+
+    let text_at: u64 = 64
+    let rela_at = round_up(text_at + code.len(), 16)
+    let symbols_at = rela_at + relocations.len()
+    let strings_at = symbols_at + symbols.len()
+    let names_at = strings_at + strings.len()
+    let sections_at = round_up(names_at + names.len(), 16)
+
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0")
+    out.push_u16_le(1)
+    out.push_u16_le(62)
+    out.push_u32_le(1)
+    out.push_u64_le(0)
+    out.push_u64_le(0)
+    out.push_u64_le(sections_at)
+    out.push_u32_le(0)
+    for v in [64u16, 0, 0, 64, 6, 5] { out.push_u16_le(v) }
+    out.push_bytes(code.view_of())
+    pad(mut out, rela_at)
+    out.push_bytes(relocations.view_of())
+    out.push_bytes(symbols.view_of())
+    out.push_bytes(strings.view_of())
+    out.push_str(names)
+    pad(mut out, sections_at)
+    push_section(mut out, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    push_section(mut out, 1, 1, 6, text_at, code.len(), 0, 0, 16, 0)
+    push_section(mut out, 7, 4, 0, rela_at, relocations.len(), 3, 1, 8, 24)
+    push_section(mut out, 18, 2, 0, symbols_at, symbols.len(), 4, 1, 8, 24)
+    push_section(mut out, 26, 3, 0, strings_at, strings.len(), 0, 0, 1, 0)
+    push_section(mut out, 34, 3, 0, names_at, names.len(), 0, 0, 1, 0)
+    out.view_of().to_vec()
+}
+
+priv fn push_symbol(mut out: std.bytes.Bytes, name: u64, info: u8, section: u16, value: u64) {
+    out.push_u32_le(name.to_u32())
+    out.push_byte(info)
+    out.push_byte(0)
+    out.push_u16_le(section)
+    out.push_u64_le(value)
+    out.push_u64_le(0)
+}
+
+priv fn push_section(mut out: std.bytes.Bytes, name: u32, kind: u32, flags: u64, offset: u64, size: u64, link: u32, info: u32, align: u64, entry_size: u64) {
+    out.push_u32_le(name)
+    out.push_u32_le(kind)
+    out.push_u64_le(flags)
+    out.push_u64_le(0)
+    out.push_u64_le(offset)
+    out.push_u64_le(size)
+    out.push_u32_le(link)
+    out.push_u32_le(info)
+    out.push_u64_le(align)
+    out.push_u64_le(entry_size)
+}
+
+pub fn round_up(v: u64, to: u64) -> u64 { (v + to - 1) / to * to }
+
+pub fn pad(mut out: std.bytes.Bytes, size: u64) { while out.len() < size { out.push_byte(0) } }
+
+pub fn read_le(b: [u8], pos: u64, size: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..size { v |= b[pos + i].to_u64() << (i * 8) }
+    v
+}
+
+pub struct Kernel {
+    /// Memory from KERNEL_AT on, as it must look before the BSS is cleared.
+    image: Vec<u8>
+    entry: u64
+    end: u64
+    tls_start: u64
+    tls_file_size: u64
+    tls_size: u64
+}
+
+/// Flattens a linked executable's segments into one block that loads at KERNEL_AT.
+pub fn load_kernel(elf: [u8]) -> Kernel {
+    let k = Kernel { image: [], entry: read_le(elf, 24, 8), end: 0, tls_start: 0, tls_file_size: 0, tls_size: 0 }
+    let table = read_le(elf, 32, 8)
+    let size = read_le(elf, 54, 2)
+    let image = std.bytes.Bytes.new()
+    for i in 0..read_le(elf, 56, 2) {
+        let h = table + i * size
+        let kind = read_le(elf, h, 4)
+        let offset = read_le(elf, h + 8, 8)
+        let addr = read_le(elf, h + 16, 8)
+        let in_file = read_le(elf, h + 32, 8)
+        let in_memory = read_le(elf, h + 40, 8)
+        if kind == 1 && in_memory > 0 && addr >= KERNEL_AT {
+            if in_file > 0 {
+                pad(mut image, addr - KERNEL_AT)
+                image.push_bytes(elf[offset..offset + in_file])
+            }
+            if addr + in_memory > k.end { k.end = addr + in_memory }
+        }
+        if kind == 7 {
+            k.tls_start = addr
+            k.tls_file_size = in_file
+            k.tls_size = round_up(in_memory, read_le(elf, h + 48, 8))
+        }
+    }
+    k.image = image.view_of().to_vec()
+    k
+}

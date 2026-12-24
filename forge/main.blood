@@ -1,0 +1,82 @@
+namespace forge
+
+pub struct ToolFailed { tool: str, output: str }
+pub struct BadUsage { command: str }
+pub struct TooBig { part: str, size: u64 }
+
+const USAGE: str = "usage: blood run forge -- <build|run|headless>"
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let command = if args.len() > 0 { args[0].clone() } else { "build" }
+        try {
+            match command {
+                "build" => build()?
+                "run" => { build()?; boot(true)? }
+                "headless" => { build()?; boot(false)? }
+                _ => fail BadUsage { command }
+            }
+            0
+        } catch {
+            ToolFailed { tool, output } => { std.sys.Stdio.eprintln("$tool failed:\n$output"); 1 }
+            BadUsage { command } => { std.sys.Stdio.eprintln("unknown command $command\n$USAGE"); 2 }
+            TooBig { part, size } => { std.sys.Stdio.eprintln("$part is too big: $size bytes"); 1 }
+            UndefinedLabel { name } => { std.sys.Stdio.eprintln("undefined label $name"); 1 }
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("cannot read or write the build files"); 1 }
+        }
+    }
+}
+
+priv fn tool(name: str, args: Vec<str>) needs { std.sys.Process } fails { ToolFailed, std.sys.IoError } {
+    let cmd = std.sys.command(name)
+    for a in args { std.sys.arg(mut cmd, a.clone()) }
+    let out = std.sys.Process.run_status(cmd)?
+    if out.status is .Code(0) { return }
+    fail ToolFailed { tool: name.clone(), output: "${out.stdout}${out.stderr}" }
+}
+
+priv fn build() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ToolFailed, TooBig, UndefinedLabel, std.sys.IoError } {
+    std.sys.Fs.make_dir_all("build")?
+    tool("blood", ["build", "kernel", "--emit", "staticlib", "-o", "build/libkernel.a"])?
+    let object = write_object(stubs())?
+    std.sys.Fs.write("build/stubs.o", object)?
+    tool("ld.lld", ["-static", "--gc-sections", "-z", "norelro", "-z", "max-page-size=4096", "--image-base=0x100000", "-e", "cpu_start", "-u", "kmain", "-u", "kpanic", "-o", "build/kernel.elf", "build/stubs.o", "build/libkernel.a"])?
+    let elf = std.sys.Fs.read("build/kernel.elf")?
+    let image = disk_image(load_kernel(elf.view_of()), [])?
+    std.sys.Fs.write("build/bloodos.img", image)?
+}
+
+priv fn sectors(bytes: u64) -> u64 { round_up(bytes, 512) / 512 }
+
+priv fn disk_image(k: Kernel, bundle: [u8]) -> Vec<u8> fails { TooBig, UndefinedLabel } {
+    let kernel_sectors = sectors(k.image.len())
+    let bundle_lba = KERNEL_LBA + kernel_sectors
+    let bundle_sectors = sectors(bundle.len())
+    if k.end > BUNDLE_AT { fail TooBig { part: "the kernel", size: k.end - KERNEL_AT } }
+    if bundle_lba + bundle_sectors > DISK_LBA { fail TooBig { part: "the asset bundle", size: bundle.len() } }
+    let plan = BootPlan {
+        kernel_sectors, bundle_lba, bundle_sectors, entry: k.entry,
+        bss_start: KERNEL_AT + k.image.len(), bss_end: k.end,
+        tls_start: k.tls_start, tls_file_size: k.tls_file_size, tls_size: k.tls_size,
+    }
+    let out = std.bytes.Bytes.with_capacity(IMAGE_SECTORS * 512)
+    out.push_bytes(boot_sector()?.view_of())
+    out.push_bytes(second_stage(plan)?.view_of())
+    pad(mut out, KERNEL_LBA * 512)
+    out.push_bytes(k.image.view_of())
+    pad(mut out, bundle_lba * 512)
+    out.push_bytes(bundle)
+    pad(mut out, IMAGE_SECTORS * 512)
+    out.view_of().to_vec()
+}
+
+priv fn boot(window: bool) needs { std.sys.Process } fails { ToolFailed, std.sys.IoError } {
+    let args: Vec<str> = [
+        "-machine", "pc", "-m", "512M", "-cpu", "max", "-no-reboot", "-vga", "std",
+        "-drive", "file=build/bloodos.img,format=raw,if=ide,index=0",
+        "-serial", "file:build/serial.log",
+    ]
+    if window { args.push("-enable-kvm") } else { args.push("-display"); args.push("none") }
+    tool("qemu-system-x86_64", args)?
+}
