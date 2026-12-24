@@ -103,10 +103,13 @@ priv fn disk_image(k: Kernel, bundle: [u8]) -> Vec<u8> fails { TooBig, Undefined
 
 priv fn boot(window: bool) needs { std.sys.Process } fails { ToolFailed, std.sys.IoError } {
     let args: Vec<str> = [
-        "-machine", "pc", "-m", "512M", "-cpu", "max", "-no-reboot", "-vga", "std",
+        // QEMU takes the first accelerator that works.
+        "-accel", "kvm", "-accel", "tcg",
+        "-machine", "pc", "-m", "512M", "-cpu", "max", "-vga", "std",
         "-drive", "file=build/bloodos.img,format=raw,if=ide,index=0",
+        "-nic", "user,model=e1000", "-device", "AC97",
         "-serial", "file:build/serial.log",
     ]
-    if window { args.push("-enable-kvm") } else { args.push("-display"); args.push("none") }
+    if !window { for a in ["-no-reboot", "-display", "none"] { args.push(a.clone()) } }
     tool("qemu-system-x86_64", args)?
 }
