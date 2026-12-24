@@ -1,0 +1,251 @@
+namespace pool
+
+/// Every pool is this many units wide, however large it is drawn.
+pub const WIDE: f32 = 896.0
+const REACH: f32 = 11.6
+const CELLS: u64 = 80
+
+@derive(Copy)
+priv struct Bead { x: f32, y: f32, vx: f32, vy: f32, ax: f32, ay: f32, push: f32, near: f32, body: u32, next: u32 }
+
+/// A body of liquid: where it is heading and how far it strays from home.
+@derive(Copy)
+pub struct Body { x: f32, y: f32, r: f32, roam_x: f32, roam_y: f32, pace: f32, phase: f32 }
+
+@derive(Copy)
+priv struct Pair { a: u32, b: u32, q: f32, dx: f32, dy: f32 }
+
+@derive(Copy)
+priv struct Home { x: f32, y: f32, along_x: f32, along_y: f32, slack: f32 }
+
+/// The pointer, in units, and what it does to the liquid.
+@derive(Copy)
+pub struct Hand { x: f32, y: f32, dx: f32, dy: f32, pull: f32 }
+
+pub fn Hand.away() -> Hand { Hand { x: -9000.0, y: -9000.0, dx: 0.0, dy: 0.0, pull: 0.0 } }
+
+pub struct Flow {
+    high: f32
+    bodies: Vec<Body>
+    beads: Vec<Bead>
+    pairs: Vec<Pair>
+    heads: Vec<u32>
+    time: f32
+    /// Where each bead belongs while the liquid holds a shape, or nothing while it roams.
+    shape: Vec<Spot>
+}
+
+@derive(Copy)
+pub struct Spot { x: f32, y: f32 }
+
+/// A pool `high` units high with liquid shared out among `bodies` by their size.
+pub fn Flow.new(high: f32, move bodies: Vec<Body>, count: u64) -> Flow {
+    let beads: Vec<Bead> = Vec.with_capacity(count)
+    let whole = 0.0f32
+    for b in bodies { whole += b.r * b.r }
+    for i in 0..bodies.len() {
+        let b = bodies[i]
+        let n = (count.to_f32() * b.r * b.r / whole).to_u64()
+        for k in 0..n {
+            let r = b.r * std.f32.sqrt((k.to_f32() + 0.5) / n.to_f32())
+            let turn = k.to_f32() * 2.39996
+            beads.push(Bead { x: b.x + r * std.f32.cos(turn), y: b.y + r * std.f32.sin(turn), vx: 0.0, vy: 0.0, ax: 0.0, ay: 0.0, push: 0.0, near: 0.0, body: i.to_u32(), next: 0 })
+        }
+    }
+    let rows = (high / REACH).to_u64() + 3
+    Flow { high, bodies: move bodies, beads: move beads, pairs: [], heads: Vec.filled(rows * CELLS, 0u32), time: 0.0, shape: [] }
+}
+
+// Each pair is found once: from a bead to those listed before it.
+@overflow(wrap)
+priv fn Flow.meet(mut f: Flow) {
+    f.pairs.clear()
+    for i in 0..f.heads.len() { f.heads[i] = 0 }
+    for i in 0..f.beads.len() {
+        let p = f.beads[i]
+        let at = (p.x / REACH).to_u64() + (p.y / REACH).to_u64() * CELLS
+        for row in 0..3u64 {
+            for col in 0..3u64 {
+                let slot = f.heads[at + row * CELLS + col]
+                while slot != 0 {
+                    let o = f.beads[slot.to_u64() - 1]
+                    let dx = p.x - o.x
+                    let dy = p.y - o.y
+                    let d2 = dx * dx + dy * dy
+                    if d2 < REACH * REACH && d2 > 0.0001 {
+                        let d = std.f32.sqrt(d2)
+                        f.pairs.push(Pair { a: i.to_u32(), b: slot - 1, q: 1.0 - d / REACH, dx: dx / d, dy: dy / d })
+                    }
+                    slot = o.next
+                }
+            }
+        }
+        f.beads[i].next = f.heads[at + CELLS + 1]
+        f.heads[at + CELLS + 1] = i.to_u32() + 1
+    }
+}
+
+/// Moves the liquid on. A `dt` of 0.55 is one frame out of sixty in a second.
+pub fn Flow.step(mut f: Flow, hand: Hand, dt: f32) {
+    f.time += dt / 33.0
+    f.meet()
+    for p in mut f.beads { p.push = 0.0; p.near = 0.0; p.ax = 0.0; p.ay = 0.0 }
+    for i in 0..f.pairs.len() {
+        let p = f.pairs[i]
+        let q2 = p.q * p.q
+        let a = p.a.to_u64()
+        let b = p.b.to_u64()
+        f.beads[a].push += q2
+        f.beads[b].push += q2
+        f.beads[a].near += q2 * p.q
+        f.beads[b].near += q2 * p.q
+    }
+    // Too few neighbours pull and too many push, which is what holds a surface together.
+    for p in mut f.beads { p.push = (p.push - 2.7) * 0.35; p.near *= 0.46 }
+    for i in 0..f.pairs.len() {
+        let p = f.pairs[i]
+        let a = f.beads[p.a.to_u64()]
+        let b = f.beads[p.b.to_u64()]
+        let force = p.q * (a.push + b.push + p.q * (a.near + b.near))
+        let drag = 0.16 * p.q * p.q
+        let fx = p.dx * force + (b.vx - a.vx) * drag
+        let fy = p.dy * force + (b.vy - a.vy) * drag
+        f.beads[p.a.to_u64()].ax += fx
+        f.beads[p.a.to_u64()].ay += fy
+        f.beads[p.b.to_u64()].ax -= fx
+        f.beads[p.b.to_u64()].ay -= fy
+    }
+    f.steer(hand, dt)
+}
+
+priv fn Flow.steer(mut f: Flow, hand: Hand, dt: f32) {
+    let homes: Vec<Home> = []
+    for b in f.bodies {
+        let t = f.time * b.pace + b.phase
+        let lean = t * 0.7 + b.phase
+        homes.push(Home {
+            x: b.x + b.roam_x * std.f32.sin(t), y: b.y + b.roam_y * std.f32.sin(t * 1.37 + b.phase),
+            along_x: std.f32.cos(lean), along_y: std.f32.sin(lean),
+            // Loose along one direction and tight across it: a round body becomes a long one and back.
+            slack: 0.00095 * (0.5 + 0.5 * std.f32.sin(t * 1.9)),
+        })
+    }
+    let t = f.time
+    for i in 0..f.beads.len() {
+        let p = f.beads[i]
+        let home = homes[p.body.to_u64()]
+        let dx = hand.x - p.x
+        let dy = hand.y - p.y
+        let far = dx * dx + dy * dy
+        let pull = hand.pull * 0.009 / (1.0 + far / 30000.0)
+        let hx = home.x - p.x
+        let hy = home.y - p.y
+        let along = (hx * home.along_x + hy * home.along_y) * home.slack
+        let ax = p.ax + hx * 0.001 - home.along_x * along + dx * pull + 0.04 * std.f32.sin(0.018 * p.y + t * 1.1 + 0.007 * p.x)
+        let ay = p.ay + hy * 0.001 - home.along_y * along + dy * pull + 0.034 * std.f32.sin(0.016 * p.x - t * 1.4 + 0.009 * p.y)
+        let drag = 0.024f32
+        if f.shape.len() != 0 {
+            // Far beads hurry and near ones brake, so that the shape closes without ringing.
+            let s = f.shape[i]
+            let sx = s.x - p.x
+            let sy = s.y - p.y
+            let k = 0.08 / std.f32.sqrt(1.0 + (sx * sx + sy * sy) * 0.0009)
+            ax = p.ax * 0.5 + sx * k
+            ay = p.ay * 0.5 + sy * k
+            drag = 0.2
+        }
+        ax += (std.f32.clamp(p.x, 60.0, WIDE - 60.0) - p.x) * 0.022
+        ay += (std.f32.clamp(p.y, 50.0, f.high - 50.0) - p.y) * 0.022
+        let wake = std.f32.max(1.0 - far / 16000.0, 0.0)
+        let vx = p.vx + (ax - p.vx * drag) * dt + hand.dx * wake * wake * 0.08
+        let vy = p.vy + (ay - p.vy * drag) * dt + hand.dy * wake * wake * 0.08
+        let slow = 1.0 / std.f32.sqrt(1.0 + (vx * vx + vy * vy) * 0.006 * dt)
+        f.beads[i].vx = vx * slow
+        f.beads[i].vy = vy * slow
+        f.beads[i].x = std.f32.clamp(p.x + vx * slow * dt, 30.0, WIDE - 30.0)
+        f.beads[i].y = std.f32.clamp(p.y + vy * slow * dt, 30.0, f.high - 30.0)
+    }
+}
+
+/// Sends every bead to a spot of its own among `spots`; none lets the liquid go.
+pub fn Flow.take_shape(mut f: Flow, spots: Vec<Spot>) {
+    f.shape.clear()
+    if spots.len() == 0 { return }
+    let from: Vec<Spot> = []
+    for b in f.beads { from.push(Spot { x: b.x, y: b.y }) }
+    let to: Vec<Spot> = []
+    // Fewer spots than beads are shared, evenly spread.
+    for i in 0..from.len() { to.push(spots[i * spots.len() / from.len()]) }
+    let a = in_strips(from)
+    let b = in_strips(to)
+    f.shape = Vec.filled(from.len(), Spot { x: 0.0, y: 0.0 })
+    for i in 0..a.len() { f.shape[a[i]] = to[b[i]] }
+}
+
+const STRIP: u64 = 64
+
+// Left to right in narrow strips, each from top to bottom: beads that start as neighbours stay so.
+priv fn in_strips(spots: Vec<Spot>) -> Vec<u64> {
+    let keys: Vec<u64> = []
+    for i in 0..spots.len() { keys.push(((spots[i].x * 64.0).to_u64() << 32) | i) }
+    keys.sort()
+    let out: Vec<u64> = []
+    let at: u64 = 0
+    while at < keys.len() {
+        let strip: Vec<u64> = []
+        for k in at..std.num.min(at + STRIP, keys.len()) {
+            let i = keys[k] & 0xffffffff
+            strip.push(((spots[i].y * 64.0).to_u64() << 32) | i)
+        }
+        strip.sort()
+        for k in strip { out.push(k & 0xffffffff) }
+        at += STRIP
+    }
+    out
+}
+
+/// About `count` spots spread evenly over whatever is painted on `c`, one pixel to a unit.
+pub fn spots(c: draw.Canvas, count: u64) -> Vec<Spot> {
+    let area: u64 = 0
+    for p in c.px { if p != 0 { area += 1 } }
+    let out: Vec<Spot> = []
+    if area == 0 { return out }
+    let pitch = std.f32.sqrt(area.to_f32() / count.to_f32() * 1.1547)
+    let row: u64 = 0
+    let y = pitch * 0.5
+    while y < c.h.to_f32() {
+        let x = pitch * if row % 2 == 0 { 0.25 } else { 0.75 }
+        while x < c.w.to_f32() {
+            if c.get(x.to_i64(), y.to_i64()) != 0 { out.push(Spot { x, y }) }
+            x += pitch
+        }
+        y += pitch * 0.866
+        row += 1
+    }
+    out
+}
+
+/// Throws the liquid around a point outward.
+pub fn Flow.splash(mut f: Flow, x: f32, y: f32, force: f32) {
+    for p in mut f.beads {
+        let dx = p.x - x
+        let dy = p.y - y
+        let far = dx * dx + dy * dy
+        let near = std.f32.max(1.0 - far / 22500.0, 0.0)
+        let push = force * near * near / std.f32.sqrt(far + 120.0)
+        p.vx += dx * push
+        p.vy += dy * push
+    }
+}
+
+/// Puts every bead on a spot at once, at rest.
+pub fn Flow.place(mut f: Flow, spots: Vec<Spot>) {
+    if spots.len() == 0 { return }
+    for i in 0..f.beads.len() {
+        let s = spots[i * spots.len() / f.beads.len()]
+        f.beads[i].x = s.x + (i % 7).to_f32() * 0.01
+        f.beads[i].y = s.y
+        f.beads[i].vx = 0.0
+        f.beads[i].vy = 0.0
+    }
+}

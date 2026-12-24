@@ -1,0 +1,157 @@
+namespace pool
+
+/// A pool of liquid and everything needed to draw it at one size.
+pub struct Pool {
+    w: i64
+    h: i64
+    /// Pixels in a unit.
+    scale: f32
+    flow: Flow
+    grain: Grain
+    rows: u64
+    /// Liquid that does not move, such as letters, for each cell from 0 to 1.
+    mould: Vec<f32>
+    /// How far each cell of the mould has filled up, and the furthest of them.
+    soaked: Vec<f32>
+    set: f32
+    filling: bool
+    /// How full each cell is, from 0 to 1.
+    mass: Vec<f32>
+    dome: Vec<f32>
+    spare: Vec<f32>
+    /// The way the surface faces, for each cell.
+    nx: Vec<f32>
+    ny: Vec<f32>
+    sky: draw.Canvas
+    light: draw.Light
+    inks: Inks
+}
+
+pub const COLS: u64 = 224
+const CELL: f32 = 4.0
+
+pub fn Pool.new(w: i64, h: i64, move bodies: Vec<Body>, count: u64, ground: u32) -> Pool {
+    let scale = w.to_f32() / WIDE
+    let high = h.to_f32() / scale
+    let flow = Flow.new(high, move bodies, count)
+    let grain = Grain.new(flow)
+    let rows = (high / CELL).to_u64() + 2
+    let size = rows * COLS
+    let p = Pool {
+        w, h, scale, flow: move flow, grain: move grain, rows, mould: [], soaked: Vec.filled(size, 0.0f32), set: 0.0, filling: false,
+        mass: Vec.filled(size, 0.0f32), dome: Vec.filled(size, 0.0f32), spare: Vec.filled(size, 0.0f32), nx: Vec.filled(size, 0.0f32), ny: Vec.filled(size, 0.0f32),
+        sky: sky(w, h, ground), light: draw.Light.new(), inks: inks(),
+    }
+    p.surface()
+    p
+}
+
+// Specks of dust far behind.
+priv fn sky(w: i64, h: i64, ground: u32) -> draw.Canvas {
+    let c = draw.Canvas.new(w, h, ground)
+    for y in 0..h / 2 {
+        for x in 0..w / 2 {
+            let n = draw.hash((y * 4099 + x).to_u32())
+            if n % 230 != 0 { continue }
+            let glow = 26 + (n >> 9) % 150
+            let r = draw.rect(x * 2, y * 2, if n >> 28 == 0 { 2 } else { 1 }, if n >> 28 == 0 { 2 } else { 1 })
+            c.fill(r, draw.mix(ground, 0xf7f2e8, glow))
+        }
+    }
+    c
+}
+
+/// Makes a mould of whatever is painted on `face`, one pixel to a unit.
+pub fn Pool.cast(mut p: Pool, face: draw.Canvas) {
+    p.mould = Vec.filled(p.mass.len(), 0.0f32)
+    p.soaked = Vec.filled(p.mass.len(), 0.0f32)
+    let cell = CELL.to_i64()
+    for j in 0..std.num.min(p.rows.to_i64(), face.h / cell) {
+        for i in 0..COLS.to_i64() {
+            let sum: u32 = 0
+            for y in 0..cell { for x in 0..cell { sum += face.get(i * cell + x - 2, j * cell + y - 2) & 255 } }
+            p.mould[(j * COLS.to_i64() + i).to_u64()] = sum.to_f32() / 4080.0
+        }
+    }
+}
+
+/// Moves everything by one frame.
+pub fn Pool.step(mut p: Pool, hand: Hand, dt: f32) {
+    p.flow.step(hand, dt)
+    p.grain.carry(p.flow, dt)
+    p.surface()
+}
+
+/// Turns the beads into a rounded surface.
+pub fn Pool.surface(mut p: Pool) {
+    p.gather()
+    let size = p.mass.len()
+    for i in 0..size { p.dome[i] = 0.0; p.spare[i] = 0.0 }
+    for stride in [8u64, 8, 8, 8, 8, 6, 5, 4, 3, 3, 2, 2, 1, 1] {
+        inflate(p.mass, p.dome, mut p.spare, stride)
+        inflate(p.mass, p.spare, mut p.dome, stride)
+    }
+    for i in COLS..size - COLS {
+        if p.dome[i] <= 0.0 { p.nx[i] = 0.0; p.ny[i] = 0.0; continue }
+        let x = p.dome[i - 1] - p.dome[i + 1]
+        let y = p.dome[i - COLS] - p.dome[i + COLS]
+        let z2 = 16.0 * p.dome[i]
+        let k = 1.0 / std.f32.sqrt(x * x + y * y + z2 + 0.0001)
+        p.nx[i] = x * k
+        p.ny[i] = y * k
+    }
+}
+
+priv fn Pool.gather(mut p: Pool) {
+    for i in 0..p.mass.len() { p.mass[i] = 0.5 }
+    let r = REACH * 0.31
+    let inv = 1.0 / (r * r)
+    for b in p.flow.beads {
+        let x = b.x / CELL
+        let y = b.y / CELL
+        for j in (y - r).to_u64()..(y + r).to_u64() + 1 {
+            let dy = j.to_f32() - y
+            let row = 1.0 - dy * dy * inv
+            for i in (x - r).to_u64()..(x + r).to_u64() + 1 {
+                let dx = i.to_f32() - x
+                let q = row - dx * dx * inv
+                if q > 0.0 { p.mass[j * COLS + i] += q * q * q }
+            }
+        }
+    }
+    p.soak()
+    for i in 0..p.mass.len() { p.mass[i] = std.f32.clamp((p.mass[i] - 1.0) * 0.25, 0.0, 1.0) }
+}
+
+// The mould takes in liquid where beads reach it and passes it on from cell to cell.
+priv fn Pool.soak(mut p: Pool) {
+    if p.mould.len() == 0 || (!p.filling && p.set == 0.0) { return }
+    let most = 0.0f32
+    for i in COLS..p.mass.len() - COLS {
+        if p.mould[i] <= 0.0 { continue }
+        let v = p.soaked[i]
+        if p.filling {
+            if p.mass[i] > 1.5 || v > 0.0 || p.soaked[i - 1] > 0.6 || p.soaked[i + 1] > 0.6 || p.soaked[i - COLS] > 0.6 || p.soaked[i + COLS] > 0.6 { v = std.f32.min(v + 0.07, 1.0) }
+        } else { v = std.f32.max(v - 0.09, 0.0) }
+        p.soaked[i] = v
+        most = std.f32.max(most, v)
+        p.mass[i] += p.mould[i] * 5.0 * v
+    }
+    p.set = most
+}
+
+// The height of a ball curves by the same amount everywhere, so a height that is its neighbours'
+// average plus a constant settles into round caps. Long strides first, or it would take hundreds of passes.
+priv fn inflate(mass: Vec<f32>, from: Vec<f32>, mut to: Vec<f32>, stride: u64) {
+    let quarter = std.simd.f32x8.splat(0.25)
+    let lift = std.simd.f32x8.splat((stride * stride).to_f32())
+    let down = COLS * stride
+    let out = to.slice_mut(0, mass.len())
+    let i = down
+    while i < mass.len() - down {
+        let around = std.simd.f32x8.load_slice(from.view_of(), i - down) + std.simd.f32x8.load_slice(from.view_of(), i + down)
+            + std.simd.f32x8.load_slice(from.view_of(), i - stride) + std.simd.f32x8.load_slice(from.view_of(), i + stride)
+        std.simd.f32x8.store_slice((around * quarter + lift) * std.simd.f32x8.load_slice(mass.view_of(), i), mut out, i)
+        i += 8
+    }
+}

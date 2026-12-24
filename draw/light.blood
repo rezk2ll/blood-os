@@ -1,0 +1,69 @@
+namespace draw
+
+/// How wet blood answers the light, for every way a surface can face.
+///
+/// Each entry holds a color and, in the top byte, how much ink the spot carries: 128 is full.
+pub struct Light { table: Vec<u32> }
+
+const FACES: i64 = 256
+const PAPER_RGB: [f32; 3] = [247.0, 242.0, 232.0]
+const RED_RGB: [f32; 3] = [247.0, 9.0, 29.0]
+
+pub fn smooth(lo: f32, hi: f32, x: f32) -> f32 {
+    let t = std.f32.clamp((x - lo) / (hi - lo), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+// A soft lamp seen in the reflection, wider one way than the other.
+priv fn lamp(r: [f32; 3], at: [f32; 3], size: [f32; 3]) -> f32 {
+    let sum = 0.0f32
+    for i in 0..3u64 {
+        let d = (r[i] - at[i]) / size[i]
+        sum += d * d
+    }
+    std.f32.exp(0.0 - sum)
+}
+
+pub fn Light.new() -> Light {
+    let table: Vec<u32> = Vec.with_capacity((FACES * FACES).to_u64())
+    for j in 0..FACES {
+        for i in 0..FACES { table.push(lit((i - 128).to_f32() / 127.0, (j - 128).to_f32() / 127.0)) }
+    }
+    Light { table }
+}
+
+// The lamps follow the fluid on blood-lang.org: a long one above, a fainter wide one behind it,
+// and two strips that catch the left flank and the lower right.
+priv fn lit(x0: f32, y0: f32) -> u32 {
+    let flat = std.f32.sqrt(x0 * x0 + y0 * y0)
+    let shrink = if flat > 1.0 { 1.0 / flat } else { 1.0f32 }
+    let x = x0 * shrink
+    let y = y0 * shrink
+    let z = std.f32.sqrt(std.f32.max(1.0 - x * x - y * y, 0.0))
+    let bounce = [2.0 * x * z, 2.0 * y * z, 2.0 * z * z - 1.0]
+    let sun = std.f32.max(0.3 * z - 0.56 * x - 0.77 * y, 0.0)
+    let rim = (1.0 - z) * (1.0 - z)
+    let under = std.f32.max(0.36 * x + 0.91 * y, 0.0)
+    let body = 0.43 + 0.48 * sun * sun + 0.45 * under * under * under + 0.31 * rim
+    let shine = 1.28 * lamp(bounce, [-0.41, -0.78, 0.47], [0.38, 0.109, 0.6])
+        + 0.42 * lamp(bounce, [-0.46, -0.76, 0.54], [0.68, 0.29, 0.82])
+        + 0.91 * lamp(bounce, [-0.88, -0.18, -0.17], [0.095, 0.31, 0.7])
+        + 0.64 * lamp(bounce, [0.62, 0.63, -0.44], [0.31, 0.11, 0.65])
+        + rim * sun * 1.4
+    let white = smooth(0.07, 1.0, shine)
+    let red = 0.65 + 0.35 * body
+    let out: u32 = 0
+    for k in 0..3u64 {
+        let v = RED_RGB[k] * red * (1.0 - white) + PAPER_RGB[k] * white
+        out = (out << 8) | std.f32.clamp(v, 0.0, 255.0).to_u32()
+    }
+    out | (std.f32.clamp((0.1 + 0.87 * body + 0.42 * shine) * 128.0, 0.0, 255.0).to_u32() << 24)
+}
+
+/// The light on a surface facing (x, y), where each goes from -1 to 1 and 0, 0 faces you.
+@inline
+pub fn Light.at(l: Light, x: f32, y: f32) -> u32 {
+    let i = std.num.clamp((x * 127.0).to_i64() + 128, 0, FACES - 1)
+    let j = std.num.clamp((y * 127.0).to_i64() + 128, 0, FACES - 1)
+    l.table[(j * FACES + i).to_u64()]
+}

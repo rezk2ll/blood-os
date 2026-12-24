@@ -35,7 +35,7 @@ jobs:
         run: blood check
       - name: Test
         run: |
-          for package in draw eye forge hand net page pen script shell sound vein; do
+          for package in draw eye forge hand net page pen pool script shell sound vein; do
             echo "::group::$package"
             blood test "$package"
             echo "::endgroup::"
@@ -44,7 +44,7 @@ jobs:
         run: blood run forge -- build
       - name: Boot to the desktop
         run: |
-          timeout 60 qemu-system-x86_64 -m 512M -cpu max -vga std -display none -no-reboot \
+          timeout 60 qemu-system-x86_64 -m 512M -smp 2 -cpu max -vga std -display none -no-reboot \
             -drive file=build/bloodos.img,format=raw,if=ide -nic user,model=e1000 \
             -serial file:serial.log &
           for _ in $(seq 50); do

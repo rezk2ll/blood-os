@@ -1,0 +1,8 @@
+/// Liquid: particles that hold together, the surface they make, and the light on it.
+Package {
+    name: "pool"
+    deps: [Dep { name: "draw" }]
+    test_deps: [Dep { name: "eye" }]
+    caps: []
+    test_caps: [.Fs]
+}
