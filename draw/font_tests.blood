@@ -1,0 +1,31 @@
+namespace draw
+
+priv fn load(name: str) -> Font needs { std.sys.Fs } fails { BadFont, std.sys.IoError } {
+    let data = std.sys.Fs.read("assets/fonts/$name")?
+    Font.parse(move data)?
+}
+
+test "every shipped font renders its letters inside their line" {
+    for name in ["openmono.ttf", "openmono-bold.ttf", "anton.ttf"] {
+        let f = provide { std.sys.Host } { load(name)? }
+        let glyph = f.index('B')
+        assert glyph != 0
+        let g = f.render(glyph, 32.0)
+        assert g.w > 8 && g.h > 16
+        assert g.top < 0 && 0 - g.top <= 40
+        let solid: u64 = 0
+        for m in g.mask { if m == 255 { solid += 1 } }
+        assert solid > 40
+    }
+}
+
+test "text advances by its width and leaves pixels behind" {
+    let t = Type.new()
+    let mono = t.add(provide { std.sys.Host } { load("openmono.ttf")? })
+    let c = Canvas.new(200, 40, 0)
+    let end = t.text(mut c, mono, 16, 10, 5, "blood os", 0xffffff)
+    assert end - 10 == t.width(mono, 16, "blood os")
+    let lit: u64 = 0
+    for p in c.px { if p != 0 { lit += 1 } }
+    assert lit > 100
+}

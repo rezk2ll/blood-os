@@ -1,0 +1,395 @@
+namespace draw
+
+/// A TrueType font, read in place from its file.
+pub struct Font {
+    data: Vec<u8>
+    loca: u64
+    glyf: u64
+    hmtx: u64
+    cmap: u64
+    cmap_kind: u64
+    long_loca: bool
+    metrics: u64
+    units: f32
+    ascent: f32
+    descent: f32
+}
+
+pub struct Glyph {
+    w: i64
+    h: i64
+    left: i64
+    top: i64
+    advance: f32
+    mask: Vec<u8>
+}
+
+pub struct BadFont { table: str }
+
+@derive(Copy)
+priv struct Point { x: f32, y: f32, on: bool }
+
+@derive(Copy)
+priv struct Place { xx: f32, xy: f32, yx: f32, yy: f32, dx: f32, dy: f32 }
+
+@inline
+priv fn be16(d: [u8], at: u64) -> u64 { (d[at].to_u64() << 8) | d[at + 1].to_u64() }
+priv fn be32(d: [u8], at: u64) -> u64 { (be16(d, at) << 16) | be16(d, at + 2) }
+priv fn signed16(d: [u8], at: u64) -> f32 {
+    let v = be16(d, at).to_i64()
+    (if v >= 32768 { v - 65536 } else { v }).to_f32()
+}
+
+priv fn tag(d: [u8], at: u64, name: str) -> bool {
+    for i in 0..4u64 { if d[at + i] != name.byte(i) { return false } }
+    true
+}
+
+pub fn Font.parse(move data: Vec<u8>) -> Font fails { BadFont } {
+    let d = data.view_of()
+    if d.len() < 12 { fail BadFont { table: "header" } }
+    let find = [0u64, 0, 0, 0, 0, 0]
+    let names = ["head", "hhea", "hmtx", "cmap", "loca", "glyf"]
+    for i in 0..be16(d, 4) {
+        let entry = 12 + i * 16
+        for k in 0..6u64 {
+            if tag(d, entry, names[k]) { find[k] = be32(d, entry + 8) }
+        }
+    }
+    for k in 0..6u64 { if find[k] == 0 { fail BadFont { table: names[k].clone() } } }
+    let cmap: u64 = 0
+    let cmap_kind: u64 = 0
+    for i in 0..be16(d, find[3] + 2) {
+        let table = find[3] + be32(d, find[3] + 4 + i * 8 + 4)
+        let kind = be16(d, table)
+        if (kind == 4 || kind == 12) && kind > cmap_kind { cmap = table; cmap_kind = kind }
+    }
+    if cmap == 0 { fail BadFont { table: "cmap" } }
+    let head = find[0]
+    let hhea = find[1]
+    let units = be16(d, head + 18).to_f32()
+    let long_loca = be16(d, head + 50) == 1
+    let metrics = be16(d, hhea + 34)
+    let ascent = signed16(d, hhea + 4) / units
+    let descent = signed16(d, hhea + 6) / units
+    Font { data, loca: find[4], glyf: find[5], hmtx: find[2], cmap, cmap_kind, long_loca, metrics, units, ascent, descent }
+}
+
+/// The glyph index of a character, 0 when the font lacks it.
+pub fn Font.index(f: Font, c: u32) -> u64 {
+    let d = f.data.view_of()
+    let code = c.to_u64()
+    if f.cmap_kind == 12 {
+        for i in 0..be32(d, f.cmap + 12) {
+            let g = f.cmap + 16 + i * 12
+            let first = be32(d, g)
+            if code >= first && code <= be32(d, g + 4) { return be32(d, g + 8) + code - first }
+        }
+        return 0
+    }
+    if code > 0xffff { return 0 }
+    let segments = be16(d, f.cmap + 6)
+    for i in 0..segments / 2 {
+        let end_at = f.cmap + 14 + i * 2
+        if code > be16(d, end_at) { continue }
+        let start_at = end_at + segments + 2
+        let first = be16(d, start_at)
+        if code < first { return 0 }
+        let delta = be16(d, start_at + segments)
+        let range_at = start_at + 2 * segments
+        let range = be16(d, range_at)
+        if range == 0 { return (code + delta) & 0xffff }
+        let glyph = be16(d, range_at + range + (code - first) * 2)
+        return if glyph == 0 { 0 } else { (glyph + delta) & 0xffff }
+    }
+    0
+}
+
+pub fn Font.advance(f: Font, glyph: u64) -> f32 {
+    let i = std.num.min(glyph, f.metrics - 1)
+    be16(f.data.view_of(), f.hmtx + i * 4).to_f32() / f.units
+}
+
+priv fn glyph_range(f: Font, glyph: u64) -> (u64, u64) {
+    let d = f.data.view_of()
+    if f.long_loca { (be32(d, f.loca + glyph * 4), be32(d, f.loca + glyph * 4 + 4)) } else { (be16(d, f.loca + glyph * 2) * 2, be16(d, f.loca + glyph * 2 + 2) * 2) }
+}
+
+// Appends the outline's straight edges as (x0, y0, x1, y1), curves flattened.
+priv fn outline(f: Font, glyph: u64, m: Place, depth: u64, mut edges: Vec<(f32, f32, f32, f32)>) {
+    let (from, to) = glyph_range(f, glyph)
+    if from == to || depth > 4 { return }
+    let d = f.data.view_of()
+    let at = f.glyf + from
+    let contours = be16(d, at)
+    if contours >= 32768 {
+        compound(f, at + 10, m, depth, mut edges)
+        return
+    }
+    let points = be16(d, at + 10 + contours * 2 - 2) + 1
+    let p = at + 10 + contours * 2
+    p += 2 + be16(d, p)
+    let flags: Vec<u8> = []
+    while flags.len() < points {
+        let flag = d[p]
+        p += 1
+        flags.push(flag)
+        if flag & 8 != 0 {
+            for _ in 0..d[p] { flags.push(flag) }
+            p += 1
+        }
+    }
+    let xs = coordinates(d, mut p, flags.view_of(), points, 2, 16)
+    let ys = coordinates(d, mut p, flags.view_of(), points, 4, 32)
+    let first: u64 = 0
+    for c in 0..contours {
+        let last = be16(d, at + 10 + c * 2)
+        let ring: Vec<Point> = []
+        for i in first..last + 1 {
+            ring.push(Point { x: xs[i] * m.xx + ys[i] * m.yx + m.dx, y: xs[i] * m.xy + ys[i] * m.yy + m.dy, on: flags[i] & 1 != 0 })
+        }
+        first = last + 1
+        contour(ring.view_of(), mut edges)
+    }
+}
+
+priv fn coordinates(d: [u8], mut p: u64, flags: [u8], points: u64, short: u8, same: u8) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(points)
+    let v: f32 = 0.0
+    for i in 0..points {
+        let flag = flags[i]
+        if flag & short != 0 {
+            let delta = d[p].to_f32()
+            p += 1
+            v += if flag & same != 0 { delta } else { 0.0 - delta }
+        } else if flag & same == 0 {
+            v += signed16(d, p)
+            p += 2
+        }
+        out.push(v)
+    }
+    out
+}
+
+priv fn compound(f: Font, start: u64, m: Place, depth: u64, mut edges: Vec<(f32, f32, f32, f32)>) {
+    let d = f.data.view_of()
+    let p = start
+    loop {
+        let flags = be16(d, p)
+        let glyph = be16(d, p + 2)
+        p += 4
+        let dx: f32 = 0.0
+        let dy: f32 = 0.0
+        if flags & 1 != 0 {
+            dx = signed16(d, p)
+            dy = signed16(d, p + 2)
+            p += 4
+        } else {
+            dx = signed8(d[p])
+            dy = signed8(d[p + 1])
+            p += 2
+        }
+        let xx: f32 = 1.0
+        let xy: f32 = 0.0
+        let yx: f32 = 0.0
+        let yy: f32 = 1.0
+        if flags & 8 != 0 {
+            xx = signed16(d, p) / 16384.0
+            yy = xx
+            p += 2
+        } else if flags & 0x40 != 0 {
+            xx = signed16(d, p) / 16384.0
+            yy = signed16(d, p + 2) / 16384.0
+            p += 4
+        } else if flags & 0x80 != 0 {
+            xx = signed16(d, p) / 16384.0
+            xy = signed16(d, p + 2) / 16384.0
+            yx = signed16(d, p + 4) / 16384.0
+            yy = signed16(d, p + 6) / 16384.0
+            p += 8
+        }
+        let place = Place {
+            xx: xx * m.xx + xy * m.yx, xy: xx * m.xy + xy * m.yy,
+            yx: yx * m.xx + yy * m.yx, yy: yx * m.xy + yy * m.yy,
+            dx: dx * m.xx + dy * m.yx + m.dx, dy: dx * m.xy + dy * m.yy + m.dy,
+        }
+        outline(f, glyph, place, depth + 1, mut edges)
+        if flags & 0x20 == 0 { break }
+    }
+}
+
+priv fn signed8(v: u8) -> f32 { if v >= 128 { v.to_f32() - 256.0 } else { v.to_f32() } }
+
+priv fn contour(ring: [Point], mut edges: Vec<(f32, f32, f32, f32)>) {
+    let n = ring.len()
+    if n < 2 { return }
+    let begin = ring[0]
+    if !begin.on {
+        let last = ring[n - 1]
+        begin = if last.on { last } else { halfway(begin, last) }
+    }
+    let pen = begin
+    let control: Option<Point> = .None
+    for i in 0..n + 1 {
+        let next = if i == n { begin } else { ring[i] }
+        if i == n { next.on = true }
+        match control {
+            .None => {
+                if next.on { edges.push((pen.x, pen.y, next.x, next.y)); pen = next } else { control = .Some(next) }
+            }
+            .Some(c) => {
+                let stop = if next.on { next } else { halfway(c, next) }
+                curve(pen, c, stop, mut edges)
+                pen = stop
+                control = if next.on { .None } else { .Some(next) }
+            }
+        }
+    }
+}
+
+priv fn halfway(a: Point, b: Point) -> Point { Point { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5, on: true } }
+
+priv fn curve(a: Point, c: Point, b: Point, mut edges: Vec<(f32, f32, f32, f32)>) {
+    let bend = std.f32.abs(a.x - 2.0 * c.x + b.x) + std.f32.abs(a.y - 2.0 * c.y + b.y)
+    let steps = std.num.clamp(std.f32.sqrt(bend).to_u64() + 1, 1, 24)
+    let px = a.x
+    let py = a.y
+    for i in 1..steps + 1 {
+        let t = i.to_f32() / steps.to_f32()
+        let s = 1.0 - t
+        let x = s * s * a.x + 2.0 * s * t * c.x + t * t * b.x
+        let y = s * s * a.y + 2.0 * s * t * c.y + t * t * b.y
+        edges.push((px, py, x, y))
+        px = x
+        py = y
+    }
+}
+
+/// Renders a glyph with exact area coverage: each edge adds its signed area to the cells it
+/// crosses, and a running sum along the row turns that into opacity.
+pub fn Font.render(f: Font, glyph: u64, size: f32) -> Glyph {
+    let scale = size / f.units
+    let edges: Vec<(f32, f32, f32, f32)> = []
+    outline(f, glyph, Place { xx: scale, xy: 0.0, yx: 0.0, yy: 0.0 - scale, dx: 0.0, dy: 0.0 }, 0, mut edges)
+    let advance = f.advance(glyph) * size
+    if edges.len() == 0 { return Glyph { w: 0, h: 0, left: 0, top: 0, advance, mask: [] } }
+    let min_x: f32 = 1.0e9
+    let min_y: f32 = 1.0e9
+    let max_x: f32 = -1.0e9
+    let max_y: f32 = -1.0e9
+    for e in edges {
+        min_x = std.num.min(min_x, e.0)
+        max_x = std.num.max(max_x, e.0)
+        min_y = std.num.min(min_y, e.1)
+        max_y = std.num.max(max_y, e.1)
+    }
+    let left = std.f32.floor(min_x)
+    let top = std.f32.floor(min_y)
+    let w = (std.f32.ceil(max_x) - left).to_i64() + 2
+    let h = (std.f32.ceil(max_y) - top).to_i64() + 1
+    let cells: Vec<f32> = Vec.filled((w * h).to_u64(), 0.0f32)
+    for e in edges { accumulate(mut cells, w, h, e.0 - left, e.1 - top, e.2 - left, e.3 - top) }
+    let mask: Vec<u8> = Vec.with_capacity(cells.len())
+    for y in 0..h.to_u64() {
+        let sum: f32 = 0.0
+        for x in 0..w.to_u64() {
+            sum += cells[y * w.to_u64() + x]
+            mask.push((std.num.min(std.f32.abs(sum), 1.0) * 255.0 + 0.5).to_u8())
+        }
+    }
+    Glyph { w, h, left: left.to_i64(), top: top.to_i64(), advance, mask }
+}
+
+priv fn accumulate(mut cells: Vec<f32>, w: i64, h: i64, ax: f32, ay: f32, bx: f32, by: f32) {
+    if ay == by { return }
+    let dir: f32 = if ay < by { 1.0 } else { -1.0 }
+    let x0 = if ay < by { ax } else { bx }
+    let y0 = std.num.min(ay, by)
+    let x1 = if ay < by { bx } else { ax }
+    let y1 = std.num.max(ay, by)
+    let slope = (x1 - x0) / (y1 - y0)
+    let x = x0
+    let row = std.f32.floor(y0).to_i64()
+    while row < h && row.to_f32() < y1 {
+        let from = std.num.max(y0, row.to_f32())
+        let to = std.num.min(y1, row.to_f32() + 1.0)
+        let dy = to - from
+        let next = x + slope * dy
+        let area = dir * dy
+        let l = std.num.max(std.num.min(x, next), 0.0)
+        let r = std.num.max(x, next)
+        let base = (row * w).to_u64()
+        let first = std.f32.floor(l)
+        let i = first.to_u64()
+        if r <= first + 1.0 {
+            let middle = (l + r) * 0.5 - first
+            cells[base + i] += area * (1.0 - middle)
+            cells[base + i + 1] += area * middle
+        } else {
+            let per = 1.0 / (r - l)
+            let covered: f32 = 0.0
+            let col = i
+            let done: f32 = 0.0
+            while col.to_f32() < r {
+                let a = std.num.max(l, col.to_f32())
+                let b = std.num.min(r, col.to_f32() + 1.0)
+                // Area right of the edge inside this column, plus the full width already passed.
+                covered = done + (b - a) * per * (col.to_f32() + 1.0 - (a + b) * 0.5)
+                let before = done
+                done += (b - a) * per
+                cells[base + col] += area * (covered - before)
+                cells[base + col + 1] += area * (done - covered)
+                col += 1
+            }
+        }
+        x = next
+        row += 1
+    }
+}
+
+/// Loaded fonts and every glyph rendered so far.
+pub struct Type {
+    fonts: Vec<Font>
+    slots: Map<u64, u64>
+    glyphs: Vec<Glyph>
+}
+
+pub fn Type.new() -> Type { Type { fonts: [], slots: Map.new(), glyphs: [] } }
+
+/// Adds a font and returns its number.
+pub fn Type.add(mut t: Type, move f: Font) -> u64 {
+    t.fonts.push(move f)
+    t.fonts.len() - 1
+}
+
+priv fn Type.ready(mut t: Type, font: u64, size: u64, c: u32) -> u64 {
+    let key = (font << 48) | (size << 32) | c.to_u64()
+    if t.slots.lookup(key) is .Some(slot) { return slot }
+    let index = t.fonts[font].index(c)
+    if index == 0 { index = t.fonts[font].index('?') }
+    let g = t.fonts[font].render(index, size.to_f32())
+    t.glyphs.push(move g)
+    t.slots.insert(key, t.glyphs.len() - 1)
+    t.glyphs.len() - 1
+}
+
+pub fn Type.ascent(t: Type, font: u64, size: u64) -> i64 { (t.fonts[font].ascent * size.to_f32() + 0.5).to_i64() }
+
+/// Draws text with its top at `y` and returns the x where the next text would start.
+pub fn Type.text(mut t: Type, mut c: Canvas, font: u64, size: u64, x: i64, y: i64, s: str, color: u32) -> i64 {
+    let pen = x.to_f32()
+    let base = y + t.ascent(font, size)
+    for ch in s.chars() {
+        let slot = t.ready(font, size, ch)
+        let g = t.glyphs[slot]
+        c.stamp(std.f32.floor(pen + 0.5).to_i64() + g.left, base + g.top, g.w, g.h, g.mask.view_of(), color)
+        pen += g.advance
+    }
+    std.f32.ceil(pen).to_i64()
+}
+
+pub fn Type.width(t: Type, font: u64, size: u64, s: str) -> i64 {
+    let total: f32 = 0.0
+    for ch in s.chars() { total += t.fonts[font].advance(t.fonts[font].index(ch)) }
+    std.f32.ceil(total * size.to_f32()).to_i64()
+}
