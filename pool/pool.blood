@@ -15,6 +15,8 @@ pub struct Pool {
     soaked: Vec<f32>
     set: f32
     filling: bool
+    /// The mould was put in at once, without beads to fill it.
+    pressed: bool
     /// How full each cell is, from 0 to 1.
     mass: Vec<f32>
     dome: Vec<f32>
@@ -38,7 +40,7 @@ pub fn Pool.new(w: i64, h: i64, move bodies: Vec<Body>, count: u64, ground: u32)
     let rows = (high / CELL).to_u64() + 2
     let size = rows * COLS
     let p = Pool {
-        w, h, scale, flow: move flow, grain: move grain, rows, mould: [], soaked: Vec.filled(size, 0.0f32), set: 0.0, filling: false,
+        w, h, scale, flow: move flow, grain: move grain, rows, mould: [], soaked: Vec.filled(size, 0.0f32), set: 0.0, filling: false, pressed: false,
         mass: Vec.filled(size, 0.0f32), dome: Vec.filled(size, 0.0f32), spare: Vec.filled(size, 0.0f32), nx: Vec.filled(size, 0.0f32), ny: Vec.filled(size, 0.0f32),
         sky: sky(w, h, ground), light: draw.Light.new(), inks: inks(),
     }
@@ -61,18 +63,33 @@ priv fn sky(w: i64, h: i64, ground: u32) -> draw.Canvas {
     c
 }
 
-/// Makes a mould of whatever is painted on `face`, one pixel to a unit.
+/// Makes a mould of whatever is painted on `face`, one pixel to a unit, and leaves it empty.
 pub fn Pool.cast(mut p: Pool, face: draw.Canvas) {
-    p.mould = Vec.filled(p.mass.len(), 0.0f32)
+    p.mould = p.mould_of(face)
     p.soaked = Vec.filled(p.mass.len(), 0.0f32)
+}
+
+/// Puts a mould in at once, `full` from 0 to 1. It goes on filling from there.
+pub fn Pool.press(mut p: Pool, mould: Vec<f32>, full: f32) {
+    p.mould = mould.clone()
+    p.soaked = Vec.filled(p.mass.len(), full)
+    p.set = full
+    p.filling = true
+    p.pressed = true
+}
+
+pub fn Pool.mould_of(p: Pool, face: draw.Canvas) -> Vec<f32> {
+    let mould: Vec<f32> = Vec.filled(p.mass.len(), 0.0f32)
     let cell = CELL.to_i64()
     for j in 0..std.num.min(p.rows.to_i64(), face.h / cell) {
         for i in 0..COLS.to_i64() {
             let sum: u32 = 0
-            for y in 0..cell { for x in 0..cell { sum += face.get(i * cell + x - 2, j * cell + y - 2) & 255 } }
-            p.mould[(j * COLS.to_i64() + i).to_u64()] = sum.to_f32() / 4080.0
+            // Wider than a cell, or slanted edges come out as steps.
+            for y in -4i64..4 { for x in -4i64..4 { sum += face.get(i * cell + x, j * cell + y) & 255 } }
+            mould[(j * COLS.to_i64() + i).to_u64()] = sum.to_f32() / 16320.0
         }
     }
+    mould
 }
 
 /// Moves everything by one frame. What falls is fast, so it goes there in two steps.

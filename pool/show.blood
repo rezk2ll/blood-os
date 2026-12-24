@@ -88,23 +88,41 @@ priv fn Pool.stipple(p: Pool, mut px: [u32], top: u64, rows: u64) {
     for n in 0..p.grain.specks.len() {
         let s = p.grain.specks[n]
         if s.y < above || s.y > below { continue }
-        let gx = s.x / CELL
-        let gy = s.y / CELL
-        let i = gx.to_u64()
-        let at = gy.to_u64() * COLS + i
-        if at + COLS + 1 >= p.mass.len() { continue }
-        let tx = gx - i.to_f32()
-        let ty = gy - gy.to_u64().to_f32()
-        let wet = draw.smooth(0.035, 0.32, between(p.mass, at, tx, ty))
-        if wet <= 0.0 { continue }
-        let lit = p.light.at(between(p.nx, at, tx, ty), between(p.ny, at, tx, ty))
-        let noise = (draw.hash(n.to_u32()) & 1023).to_f32() / 1023.0
-        let glint = draw.smooth(0.96, 1.0, noise)
         // Where the ink is pressed together its specks shrink, so it does not darken.
-        let pitch = p.scale * SPAN * std.f32.sqrt(1.0472 / s.crowd)
-        let side = pitch * std.f32.clamp((lit >> 24).to_f32() / 128.0 + 0.46 * (noise - 0.5) + 0.06 * glint, 0.13, 1.15)
-        speck(mut px, w, rows, s.x * p.scale, s.y * p.scale - top.to_f32(), side, draw.mix(lit & 0xffffff, 0xf7f2e8, (glint * 38.0).to_u32()), wet)
+        p.dot(mut px, w, rows, top, s.x, s.y, n.to_u32(), SPAN * std.f32.sqrt(1.0472 / s.crowd))
     }
+    if !p.pressed { return }
+    // No beads carry ink into a pressed mould, so it has specks of its own that stay where they are.
+    for j in (std.f32.max(above, 0.0) / STILL).to_u64()..(below / STILL).to_u64() + 1 {
+        for i in 0..(WIDE / STILL).to_u64() {
+            let at = std.num.min((j.to_f32() * STILL / CELL).to_u64(), p.rows - 1) * COLS + (i.to_f32() * STILL / CELL).to_u64()
+            if p.mould[at] <= 0.0 { continue }
+            let n = draw.hash((j * 4099 + i).to_u32())
+            p.dot(mut px, w, rows, top, (i.to_f32() + (n & 255).to_f32() / 256.0) * STILL, (j.to_f32() + (n >> 8 & 255).to_f32() / 256.0) * STILL, n, STILL * 1.1)
+        }
+    }
+}
+
+const STILL: f32 = 2.6
+
+// One speck at (x, y) in units, as large as the light there makes it.
+@inline
+@overflow(wrap)
+priv fn Pool.dot(p: Pool, mut px: [u32], w: u64, rows: u64, top: u64, x: f32, y: f32, n: u32, pitch: f32) {
+    let gx = x / CELL
+    let gy = y / CELL
+    let i = gx.to_u64()
+    let at = gy.to_u64() * COLS + i
+    if at + COLS + 1 >= p.mass.len() { return }
+    let tx = gx - i.to_f32()
+    let ty = gy - gy.to_u64().to_f32()
+    let wet = draw.smooth(0.035, 0.32, between(p.mass, at, tx, ty))
+    if wet <= 0.0 { return }
+    let lit = p.light.at(between(p.nx, at, tx, ty), between(p.ny, at, tx, ty))
+    let noise = (draw.hash(n) & 1023).to_f32() / 1023.0
+    let glint = draw.smooth(0.96, 1.0, noise)
+    let side = p.scale * pitch * std.f32.clamp((lit >> 24).to_f32() / 128.0 + 0.46 * (noise - 0.5) + 0.06 * glint, 0.13, 1.15)
+    speck(mut px, w, rows, x * p.scale, y * p.scale - top.to_f32(), side, draw.mix(lit & 0xffffff, 0xf7f2e8, (glint * 38.0).to_u32()), wet)
 }
 
 // A square speck around (cx, cy), smaller than a pixel if need be.

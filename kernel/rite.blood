@@ -1,94 +1,94 @@
 namespace kernel
 
 /// What happens when you say the words. It runs on the music's clock and ends by itself.
-pub struct Rite { from: u64 }
+pub struct Rite {
+    from: u64
+    tank: pool.Pool
+    canvas: draw.Canvas
+    moulds: Vec<Vec<f32>>
+    /// The beat last shown, counted from 1.
+    beat: u64
+}
 
 const WORDS: [str; 4] = ["BLOOD", "FOR THE", "BLOOD", "GOD"]
+const DARK: u32 = 0x050505
+const FLASH: u32 = 0xece6de
+// The tank is larger than the screen by this much on each side, which hides its walls.
+const BEYOND: i64 = 26
+const RAIN: u64 = 2400
+const SILENT_BAR: u64 = 15
 
-pub fn Rite.begin(mut os: Os) -> Rite {
+pub fn Rite.begin(mut os: Os, w: i64, h: i64) -> Rite {
     os.sound.mixer.hush()
+    let tank = pool.Pool.new(w + BEYOND * 2, h + BEYOND * 2, [], 0, DARK)
+    let moulds: Vec<Vec<f32>> = []
+    for word in WORDS {
+        let face = draw.Canvas.new(pool.WIDE.to_i64(), tank.flow.high.to_i64(), 0)
+        let size = std.num.min(face.w * 86 / os.type_.width(HEAVY, 100, word), face.h * 6 / 10)
+        let x = (face.w - os.type_.width(HEAVY, size.to_u64(), word)) / 2
+        let _ = os.type_.text(mut face, HEAVY, size.to_u64(), x, face.h / 2 - size * 4 / 5, word, 0xffffff)
+        moulds.push(tank.mould_of(face))
+    }
     let from = os.sound.mixer.clock + 4800
     for n in sound.requiem(from) { os.sound.mixer.play(n) }
-    Rite { from }
+    Rite { from, tank: move tank, canvas: draw.Canvas.new(w + BEYOND * 2, h + BEYOND * 2, DARK), moulds: move moulds, beat: 0 }
 }
 
 pub fn Rite.over(r: Rite, os: Os) -> bool { os.sound.heard() > r.from + (sound.REQUIEM_BARS + 1) * sound.BAR }
 
-// How much ink the moon holds at a point measured from its center, lit from the right.
-priv fn moon(x: i64, y: i64, size: f32) -> u32 {
-    let dx = x.to_f32() / size
-    let dy = y.to_f32() / size
-    let d = dx * dx + dy * dy
-    if d >= 1.0 { 0 } else { (90.0 + 150.0 * (1.0 - d) + dx * 60.0).to_u32() }
+// A word is pressed into the liquid on its beat, and the floor kicks what has rained down.
+priv fn Rite.strike(mut r: Rite, bar: u64, beat: u64) {
+    let slow = bar < 4
+    if slow && beat % 4 != 0 { return }
+    r.tank.press(r.moulds[if slow { bar } else { beat % 4 }], if slow { 0.2 } else { 0.55 })
+    r.tank.sky.fill(r.tank.sky.bounds(), if bar >= 8 && beat % 2 == 1 { FLASH } else { DARK })
+    // In the last part every bar has another way down.
+    let turn = if bar >= 16 { (bar - 15) % 4 } else { 0 }
+    let x: f32 = if turn == 2 { 0.3 } else { if turn == 3 { -0.3 } else { 0.0 } }
+    let y: f32 = if turn == 1 { -0.3 } else { if turn == 0 { 0.2 } else { 0.0 } }
+    r.tank.flow.down = .Some(pool.Spot { x, y })
+    if turn == 0 { for k in 0..5u64 { r.tank.flow.splash(90.0 + k.to_f32() * 180.0, r.tank.flow.high + 20.0, 16.0) } }
 }
 
-priv fn rain(mut c: draw.Canvas, count: u32, time: f32, color: u32) {
-    for i in 0..count {
-        let n = draw.hash(i + 11)
-        let speed = 500.0 + (n % 700).to_f32()
-        let span = c.h.to_f32() + 80.0
-        let y = time * speed + (n >> 10).to_f32()
-        let wrapped = y - (y / span).to_i64().to_f32() * span - 40.0
-        c.drop((n % c.w.to_u32()).to_f32(), wrapped, 2.0 + ((n >> 8) % 40).to_f32() * 0.1, color, 256)
+priv fn Rite.rain(mut r: Rite, count: u64) {
+    for _ in 0..count {
+        let n = r.tank.flow.beads.len()
+        if n >= RAIN { return }
+        // Two beads side by side make a drop; a single one is too small to see.
+        let x = 20.0 + (draw.hash((n / 2).to_u32()) % 850).to_f32()
+        r.tank.flow.pour(pool.Spot { x: x + (n % 2).to_f32() * 5.0, y: 18.0 + (n % 5).to_f32() }, pool.Spot { x: 0.0, y: 3.0 })
     }
 }
 
-priv fn centered(mut c: draw.Canvas, mut os: Os, size: i64, y: i64, text: str, color: u32) {
-    let w = os.type_.width(HEAVY, size.to_u64(), text)
-    let _ = os.type_.text(mut c, HEAVY, size.to_u64(), (c.w - w) / 2, y, text, color)
-}
-
-pub fn Rite.show(r: Rite, mut c: draw.Canvas, mut os: Os) {
+pub fn Rite.show(mut r: Rite, mut c: draw.Canvas, mut os: Os) needs { std.tasks.Tasks } {
     let heard = os.sound.heard()
     let t = if heard > r.from { heard - r.from } else { 0 }
     let bar = t / sound.BAR
     let beat = t / sound.BEAT
-    let into = (t % sound.BEAT).to_f32() / sound.BEAT.to_f32()
-    let hit = (1.0 - into) * (1.0 - into)
-    let time = t.to_f32() / 48000.0
-    let cx = c.w.to_f32() * 0.5
-    let cy = c.h.to_f32() * 0.5
-    let tall = c.h * 45 / 100
-    if bar == 15 {
+    if bar == SILENT_BAR {
         c.fill(c.bounds(), 0)
         let fall = (t % sound.BAR).to_f32() / sound.BAR.to_f32()
-        c.drop(cx, fall * fall * c.h.to_f32(), 7.0, BLOOD, 256)
+        c.bead(c.w.to_f32() * 0.5, fall * fall * c.h.to_f32(), 16.0)
         return
     }
     if bar + 1 >= sound.REQUIEM_BARS {
         c.fill(c.bounds(), 0)
         let since = (t - (sound.REQUIEM_BARS - 1) * sound.BAR).to_f32() / 48000.0
-        let glow = std.num.min(since * 0.5, 1.0)
-        centered(mut c, mut os, 40, c.h / 2 - 30, "IT WAS ALREADY IN YOU", draw.mix(0, BLOOD, (glow * 256.0).to_u32()))
+        let line = "IT WAS ALREADY IN YOU"
+        let x = (c.w - os.type_.width(HEAVY, 40, line)) / 2
+        let _ = os.type_.text(mut c, HEAVY, 40, x, c.h / 2 - 30, line, draw.mix(0, BLOOD, (std.num.min(since * 0.5, 1.0) * 256.0).to_u32()))
         return
     }
-    let flash = bar >= 8 && beat % 2 == 1
-    let back = if flash { BLOOD } else { 0x050505 }
-    let front = if flash { 0x050505 } else { BLOOD }
-    c.fill(c.bounds(), back)
-    // The moon climbs through the first bars and then beats.
-    let rise = std.num.min(time / 9.0, 1.0)
-    let size = c.h.to_f32() * (0.30 + if bar >= 4 { hit * 0.06 } else { 0.0 })
-    let my = c.h.to_f32() + size - (c.h.to_f32() * 0.5 + size) * rise
-    let reach = (size * 1.05).to_i64()
-    c.halftone(draw.rect(cx.to_i64() - reach, my.to_i64() - reach, reach * 2, reach * 2), 10, if flash { 0xa31428 } else { DRIED }, 256, { x, y => moon(x - reach, y - reach, size) })
-    if bar >= 8 {
-        for k in 0..5u64 {
-            let ring = (into + k.to_f32()) * c.h.to_f32() * 0.22
-            c.ring(cx, cy, ring, ring + 3.0 + hit * 5.0, front, 150)
-        }
+    if heard > r.from && r.beat != beat + 1 {
+        r.beat = beat + 1
+        r.strike(bar, beat)
     }
-    if bar >= 16 {
-        let line = "BLOOD FOR THE BLOOD GOD   BLOOD FOR THE BLOOD GOD   BLOOD FOR THE BLOOD GOD   "
-        let wide = os.type_.width(HEAVY, 60, line) / 3
-        for row in 0..(c.h / 74 + 1) {
-            let slide = (time * (120.0 + (row % 3).to_f32() * 90.0)).to_i64() % wide
-            let x = if row % 2 == 0 { 0 - slide } else { slide - wide }
-            let _ = os.type_.text(mut c, HEAVY, 60, x, row * 74 - 10, line, if flash { 0xb81a30 } else { 0x3a0b14 })
-        }
-    }
-    if bar >= 4 { rain(mut c, if bar >= 16 { 140 } else { 60 }, time, front) }
-    let word = if bar < 4 { bar } else { beat % 4 }
-    let grow = (hit * if bar < 4 { 4.0 } else { 18.0 }).to_i64()
-    if bar >= 1 || into > 0.2 || beat > 0 { centered(mut c, mut os, tall + grow, (c.h - tall * 3 / 2) / 2 - grow, WORDS[word], if bar < 4 { BONE } else { if flash { INK } else { WET } }) }
+    if bar >= 4 { r.rain(if bar >= 8 { 6 } else { 4 }) }
+    r.tank.step(pool.Hand.away(), 0.55)
+    let w = r.canvas.w.to_u64()
+    let band = w * ((r.canvas.h + BANDS - 1) / BANDS).to_u64()
+    let p = r.tank
+    let all = r.canvas.px.slice_mut(0, r.canvas.px.len())
+    std.tasks.par_for_chunks_mut(mut all, band, |i, mut px| { p.show_band(mut px, i * band / w) })
+    c.blit(0 - BEYOND, 0 - BEYOND, r.canvas, 256)
 }

@@ -152,7 +152,7 @@ pub fn Desk.key(mut d: Desk, press: KeyPress) needs { Cpu } {
     if d.drawer.open && d.held.0 && d.held.1 {
         d.drawer.toggle(d.os.now)
         d.held = (false, false)
-        d.rite = .Some(Rite.begin(mut d.os))
+        d.rite = .Some(Rite.begin(mut d.os, d.screen.w, d.screen.h))
         return
     }
     if press.down && press.key is .F { n: 9 | 10 } {
@@ -324,7 +324,7 @@ priv fn Desk.serve(mut d: Desk) needs { Cpu } {
             .Remind { text } => { d.notice = text; d.notice_at = d.os.now; d.pressing = true }
             .PowerOff => { if d.may_stop() { d.keep_session(); d.running = false } }
             .Reboot => { if d.may_stop() { d.keep_session(); Cpu.reset() } }
-            .Rite => d.rite = .Some(Rite.begin(mut d.os))
+            .Rite => d.rite = .Some(Rite.begin(mut d.os, d.screen.w, d.screen.h))
             .Moon => d.moon.rise(true, d.os.now)
         }
     }
@@ -365,9 +365,10 @@ pub fn Desk.frame(mut d: Desk, ink: std.sync.Mutex<Ink>) -> bool needs { Cpu, st
         d.greeted = true
         if !d.restore_session() { d.open(.Terminal, "") }
     }
-    if d.rite is .Some(rite) {
-        if rite.over(d.os) { d.rite = .None } else {
+    if std.mem.replace(mut d.rite, .None) is .Some(rite) {
+        if !rite.over(d.os) {
             rite.show(mut d.canvas, mut d.os)
+            d.rite = .Some(move rite)
             d.screen.present(d.canvas)
             return true
         }
