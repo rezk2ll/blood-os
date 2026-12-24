@@ -1,0 +1,88 @@
+namespace forge
+
+// The expected bytes come from LLVM's assembler.
+priv fn hex(move a: Asm) -> str {
+    let code = try { a.finish()? } catch { UndefinedLabel { name } => return "no label $name" }
+    let digits = "0123456789abcdef"
+    let out: Vec<u8> = []
+    for b in code {
+        out.push(digits.byte((b >> 4).to_u64()))
+        out.push(digits.byte((b & 15).to_u64()))
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+test "64-bit moves" {
+    let a = Asm.new(64, 0)
+    a.mov(64, .R9, .Ax)
+    a.mov(32, .Ax, .R12)
+    a.mov(8, .Si, .Bx)
+    assert hex(move a) == "4989c14489e04088de"
+    let b = Asm.new(64, 0)
+    b.set(64, .Ax, 0x12345678)
+    b.set(64, .R8, 0x123456789abcdef0)
+    assert hex(move b) == "b87856341249b8f0debc9a78563412"
+    let c = Asm.new(64, 0)
+    c.zext(8, .Ax, .Si)
+    c.load_zext(16, .R10, at(.R13, 2))
+    assert hex(move c) == "400fb6c6450fb79502000000"
+}
+
+test "64-bit memory operands" {
+    let a = Asm.new(64, 0)
+    a.load(64, .Ax, at(.R12, 16))
+    a.store(8, at(.Sp, -8), .Di)
+    assert hex(move a) == "498b8424100000004088bc24f8ffffff"
+    let b = Asm.new(64, 0)
+    b.store_imm(32, at(.Bp, 4), 0x1000)
+    b.alu_mem(.Add, 32, at(.Bx, 8), 0x12345)
+    assert hex(move b) == "c785040000000010000081830800000045230100"
+}
+
+test "64-bit arithmetic and control" {
+    let a = Asm.new(64, 0)
+    a.alu(.Xor, 64, .R15, .R14)
+    a.alu_imm(.Cmp, 64, .Di, 0x12345)
+    a.test(8, .Bx, .R8)
+    a.shr(64, .R11, 28)
+    a.bsr(.Ax, .R9)
+    assert hex(move a) == "4d31f74881ff452301004484c349c1eb1c490fbdc1"
+    let b = Asm.new(64, 0)
+    b.push(.R12)
+    b.pop(.Bx)
+    b.call_reg(.R10)
+    b.jump_reg(.Ax)
+    assert hex(move b) == "41545b41ffd2ffe0"
+}
+
+test "the same instruction in three modes" {
+    let a = Asm.new(16, 0)
+    a.set(32, .Ax, 0x12345678)
+    a.set(16, .Ax, 0x1234)
+    a.load(16, .Ax, at(.Si, 0x1234))
+    a.load(32, .Cx, abs(0x5678))
+    a.alu_imm(.Cmp, 32, .Cx, 0x14000000)
+    assert hex(move a) == "66b878563412b834128b843412668b0e78566681f900000014"
+    let b = Asm.new(32, 0)
+    b.set(16, .Cx, 0x1234)
+    assert hex(move b) == "66b93412"
+}
+
+test "labels" {
+    let a = Asm.new(16, 0x7c00)
+    a.label("top")
+    a.jump("end")
+    a.set_label(.Si, "end")
+    a.jump("top")
+    a.label("end")
+    assert hex(move a) == "e90600be097ce9f7ff"
+    let b = Asm.new(64, 0)
+    b.jump_if(.Ne, "nowhere")
+    assert hex(move b) == "no label nowhere"
+}
+
+test "the boot sector fits and is signed" {
+    let s = boot_sector()?
+    assert s.len() == 512
+    assert s[510] == 0x55 && s[511] == 0xaa
+}

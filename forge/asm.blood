@@ -204,7 +204,7 @@ pub fn Asm.store_imm(mut a: Asm, w: u64, m: Mem, value: u64) {
 
 /// `movzx dst, src` from an 8 or 16-bit value into 32 bits.
 pub fn Asm.zext(mut a: Asm, from: u64, dst: Reg, src: Reg) {
-    let w: u64 = if from == 8 && src.code() >= 4 && src.code() < 8 && a.bits == 64 { 64 } else { 32 }
+    let w: u64 = if from == 8 && a.bits == 64 { 8 } else { 32 }
     prefix(mut a, w, dst.code(), src.code())
     a.byte(0x0f)
     a.byte(if from == 8 { 0xb6 } else { 0xb7 })
