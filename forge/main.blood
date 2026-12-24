@@ -5,6 +5,7 @@ pub struct BadUsage { command: str }
 pub struct TooBig { part: str, size: u64 }
 
 const USAGE: str = "usage: blood run forge -- <build|run|headless>"
+const ASSETS: [str; 3] = ["fonts/openmono.ttf", "fonts/openmono-bold.ttf", "fonts/anton.ttf"]
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
@@ -38,13 +39,33 @@ priv fn tool(name: str, args: Vec<str>) needs { std.sys.Process } fails { ToolFa
 
 priv fn build() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ToolFailed, TooBig, UndefinedLabel, std.sys.IoError } {
     std.sys.Fs.make_dir_all("build")?
-    tool("blood", ["build", "kernel", "--emit", "staticlib", "-o", "build/libkernel.a"])?
+    tool("blood", ["build", "kernel", "--emit", "staticlib", "--emit-header", "build/kernel.h", "--rt-prefix", "rt", "-o", "build/libkernel.a"])?
     let object = write_object(stubs())?
     std.sys.Fs.write("build/stubs.o", object)?
     tool("ld.lld", ["-static", "--gc-sections", "-z", "norelro", "-z", "max-page-size=4096", "--image-base=0x100000", "-e", "cpu_start", "-u", "kmain", "-u", "kpanic", "-o", "build/kernel.elf", "build/stubs.o", "build/libkernel.a"])?
     let elf = std.sys.Fs.read("build/kernel.elf")?
-    let image = disk_image(load_kernel(elf.view_of()), [])?
+    let assets = bundle(ASSETS)?
+    let image = disk_image(load_kernel(elf.view_of()), assets.view_of())?
     std.sys.Fs.write("build/bloodos.img", image)?
+}
+
+// A count, then per file a 48-byte name, its offset in the bundle and its size, then the files.
+priv fn bundle(paths: [str]) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let table = std.bytes.Bytes.new()
+    let files = std.bytes.Bytes.new()
+    table.push_u64_le(paths.len())
+    let start = 8 + paths.len() * 64
+    for path in paths {
+        let data = std.sys.Fs.read("assets/$path")?
+        let entry = table.len()
+        table.push_str(path)
+        pad(mut table, entry + 48)
+        table.push_u64_le(start + files.len())
+        table.push_u64_le(data.len())
+        files.push_bytes(data.view_of())
+    }
+    table.push_bytes(files.view_of())
+    table.view_of().to_vec()
 }
 
 priv fn sectors(bytes: u64) -> u64 { round_up(bytes, 512) / 512 }

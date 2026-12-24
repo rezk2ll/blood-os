@@ -35,6 +35,16 @@ priv fn start(mut a: Asm) {
     descriptor_tables(mut a)
     find_heap(mut a)
     a.call_extern("kmain")
+    // An export returns after a trap, with the reason kept for its caller.
+    a.call_extern("rt_last_trap_msg")
+    a.test(64, .Ax, .Ax)
+    a.jump_if(.E, "cpu_dead")
+    a.push(.Ax)
+    a.mov(64, A0, .Ax)
+    a.call("strlen")
+    a.pop(A1)
+    a.mov(64, A2, .Ax)
+    a.call("write")
     a.jump("cpu_dead")
     entry(mut a, "cpu_dead")
     a.cli()
@@ -130,6 +140,16 @@ priv fn ports(mut a: Asm) {
         a.input(w)
         a.ret()
     }
+    for w in [8u64, 16u64, 32u64] {
+        entry(mut a, "cpu_peek$w")
+        if w == 32 { a.load(32, .Ax, at(A0, 0)) } else { a.load_zext(w, .Ax, at(A0, 0)) }
+        a.ret()
+        entry(mut a, "cpu_poke$w")
+        a.store(w, at(A0, 0), A1)
+        a.ret()
+    }
+    entry(mut a, "cpu_copy")
+    a.jump("memcpy")
     // (port, address, words)
     entry(mut a, "cpu_ins16")
     a.mov(64, .Cx, A2)
