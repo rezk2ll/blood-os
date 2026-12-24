@@ -46,7 +46,16 @@ priv fn build() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Too
     let elf = std.sys.Fs.read("build/kernel.elf")?
     let assets = bundle(ASSETS)?
     let image = disk_image(load_kernel(elf.view_of()), assets.view_of())?
+    keep_files(mut image)
     std.sys.Fs.write("build/bloodos.img", image)?
+}
+
+// A new kernel goes under the files of the image it replaces. Delete the image to start clean.
+priv fn keep_files(mut image: Vec<u8>) needs { std.sys.Fs } {
+    let old = try { std.sys.Fs.read("build/bloodos.img")? } catch { std.sys.IoError { .. } => return }
+    if old.len() != image.len() { return }
+    let from = DISK_LBA * 512
+    let _ = std.slice.copy_from(mut image.slice_mut(from, image.len()), old.view_of()[from..])
 }
 
 // A count, then per file a 48-byte name, its offset in the bundle and its size, then the files.
