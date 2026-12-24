@@ -1,6 +1,6 @@
 namespace kernel
 
-/// Drops that fall off closing windows and stain the ink where they land.
+/// Drops that fall off closing windows and disturb the liquid where they land.
 pub struct Drips { falling: Vec<Falling>, seed: u32 }
 
 @derive(Copy)
@@ -24,7 +24,7 @@ pub fn Drips.bleed(mut d: Drips, r: draw.Rect, count: u64) {
     }
 }
 
-pub fn Drips.fall(mut d: Drips, dt: f32, floor: i64, mut ink: Ink, now: u64) {
+pub fn Drips.fall(mut d: Drips, dt: f32, floor: i64, mut splashes: Vec<Splash>) {
     let kept: Vec<Falling> = []
     for f in d.falling {
         let g = f
@@ -32,11 +32,11 @@ pub fn Drips.fall(mut d: Drips, dt: f32, floor: i64, mut ink: Ink, now: u64) {
             g.speed += 1500.0 * dt
             g.y += g.speed * dt
         }
-        if g.y < floor.to_f32() + 20.0 { kept.push(g) } else if g.size > 5.5 { ink.splash(g.x.to_i64(), floor, now) }
+        if g.y < floor.to_f32() + 20.0 { kept.push(g) } else if g.size > 5.5 { splashes.push(Splash { x: g.x.to_i64(), y: floor, force: 6.0 }) }
     }
     d.falling = move kept
 }
 
 pub fn Drips.show(d: Drips, mut c: draw.Canvas) {
-    for f in d.falling { c.drop(f.x, f.y, f.size, BLOOD, 256) }
+    for f in d.falling { c.bead(f.x, f.y, f.size) }
 }

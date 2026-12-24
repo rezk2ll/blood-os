@@ -2,24 +2,31 @@ namespace kernel
 
 @export("kmain")
 pub fn kmain() -> u64 {
-    provide { Cpu } { run() }
+    provide { Cpu } {
+        log("bloodos: hello from blood")
+        clock_start()
+        // The task pool counts the cores as it starts, so they have to be up by then.
+        log("cores ${wake_crew() + 1}")
+        provide { std.tasks.PoolTasks } { run() }
+    }
     1
 }
 
-priv fn run() needs { Cpu } {
-    log("bloodos: hello from blood")
-    clock_start()
+priv fn run() needs { Cpu, std.tasks.Tasks } {
     let input = Input.start()
     let screen = Screen.find()
     log("screen ${screen.w}x${screen.h}")
+    let ink = std.sync.Mutex.new(Ink.new(screen.w, screen.h))
+    ink.with { mut i => i.gather() }
     let desk = Desk.new(screen)
     log("desktop up after ${now_ms()} ms")
     while desk.running {
         desk.os.sound.feed()
         desk.os.cable.pump()
         input.poll(mut desk)
-        if !desk.frame() { Cpu.wait() }
+        if !desk.frame(ink) { Cpu.wait() }
     }
+    let _ = std.sync.Mutex.into_inner(move ink)
     desk.flatline()
     log("bloodos: goodbye")
     power_off()

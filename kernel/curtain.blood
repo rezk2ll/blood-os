@@ -1,38 +1,12 @@
 namespace kernel
 
-const INTRO_MS: u64 = 1500
+const INTRO_MS: u64 = 2400
 
-// The first drop: it falls, lands, and the name rises out of the splash.
-pub fn Desk.intro(mut d: Desk, age: u64) needs { Cpu } {
-    let c = d.screen.w.to_f32() * 0.5
-    let floor = d.screen.h.to_f32() * 0.62
-    let t = age.to_f32() * 0.001
-    d.canvas.fill(d.canvas.bounds(), 0x050505)
-    if t < 0.45 {
-        let k = t / 0.45
-        d.canvas.drop(c, floor * k * k, 9.0, BLOOD, 256)
-        return
-    }
-    let since = t - 0.45
-    let fade = std.num.clamp(256.0 - since * 250.0, 0.0, 256.0).to_u32()
-    for i in 0..4u64 {
-        let r = since * 620.0 - i.to_f32() * 60.0
-        if r > 0.0 { d.canvas.ring(c, floor, r, r + 3.0, BLOOD, fade) }
-    }
-    for i in 0..22u32 {
-        let n = draw.hash(i + 5)
-        let vx = (n % 700).to_f32() - 350.0
-        let vy = 300.0 + ((n >> 10) % 420).to_f32()
-        let y = floor - vy * since + 900.0 * since * since
-        if y < floor + 6.0 { d.canvas.disc(c + vx * since, y, 2.0 + ((n >> 20) % 4).to_f32(), BLOOD, 256) }
-    }
-    let size = d.screen.h / 4
-    let wide = d.os.type_.width(HEAVY, size.to_u64(), "BLOOD OS")
-    let up = ease_out(std.num.min(since / 0.5, 1.0))
-    d.canvas.clip_to(draw.rect(0, 0, d.screen.w, floor.to_i64()))
-    let _ = d.os.type_.text(mut d.canvas, HEAVY, size.to_u64(), (d.screen.w - wide) / 2, floor.to_i64() - (size.to_f32() * 1.4 * up).to_i64(), "BLOOD OS", BLOOD)
-    d.canvas.unclip()
-    d.canvas.fill(draw.rect((c - up * wide.to_f32() * 0.5).to_i64(), floor.to_i64(), (up * wide.to_f32()).to_i64(), 2), BLOOD)
+/// What the liquid spells now: the name while starting, the time when nobody is there.
+pub fn Desk.word(d: Desk) -> str needs { Cpu } {
+    let age = d.os.now - d.born
+    if age < INTRO_MS { return if age > 200 && age + 250 < INTRO_MS { "BLOOD OS" } else { "" } }
+    if d.idle() { clock_text() } else { d.spelled.clone() }
 }
 
 /// The last thing on screen before the power goes: one more beat, then a flat line.

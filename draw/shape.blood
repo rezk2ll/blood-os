@@ -10,6 +10,27 @@ priv fn edge(d: f32, alpha: u32) -> u32 {
 
 pub fn Canvas.disc(mut c: Canvas, cx: f32, cy: f32, r: f32, color: u32, alpha: u32) { c.ring(cx, cy, 0.0, r, color, alpha) }
 
+/// A drop like the one `drop` draws, round and wet, with light on it.
+pub fn Canvas.bead(mut c: Canvas, cx: f32, cy: f32, r: f32) {
+    let box = c.clip.meet(rect((cx - r).to_i64() - 2, (cy - r * 2.3).to_i64() - 2, (r * 2.0).to_i64() + 5, (r * 3.3).to_i64() + 5))
+    for y in box.y..box.bottom() {
+        let py = y.to_f32() + 0.5 - cy
+        for x in box.x..box.right() {
+            let px = x.to_f32() + 0.5 - cx
+            let deep = drop_depth(std.f32.abs(px), py, r)
+            let a = edge(deep, 256)
+            if a == 0 { continue }
+            // Toward the tip it is a cone that faces up a little.
+            let wide = std.f32.max(deep + std.f32.abs(px), 0.5)
+            let round = py >= 0.0 - r * 0.35
+            let color = lit(if round { px / r } else { px / wide * 0.93 }, if round { py / r } else { -0.35 })
+            let ink = (color >> 24).to_f32() / 128.0
+            // Even the darkest part of a small drop has to read as red.
+            c.plot(x, y, mix(0x2a040a, color & 0xffffff, (std.f32.clamp(0.30 + 0.75 * ink * ink, 0.0, 1.0) * 256.0).to_u32()), a)
+        }
+    }
+}
+
 /// The area between two radii around one centre.
 pub fn Canvas.ring(mut c: Canvas, cx: f32, cy: f32, inner: f32, outer: f32, color: u32, alpha: u32) {
     let box = c.clip.meet(around(cx, cy, outer + 1.0))
