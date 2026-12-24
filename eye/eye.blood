@@ -126,6 +126,14 @@ pub fn Picture.cover(p: Picture, w: i64, h: i64) -> draw.Canvas {
     c
 }
 
+/// Shrinks a still picture that is larger than the box, to spare memory.
+pub fn Picture.limit(mut p: Picture, w: i64, h: i64) {
+    if p.moves() || p.drawing.len() > 0 { return }
+    let (wide, high) = within(p.w(), p.h(), w, h)
+    if wide == p.w() && high == p.h() { return }
+    try { p.image = image.resize(p.image, wide.to_u32(), high.to_u32())? } catch { _ => {} }
+}
+
 pub fn png(c: draw.Canvas) -> Vec<u8> {
     let pixels: Vec<u8> = Vec.filled(c.px.len() * 4, 255u8)
     for i in 0..c.px.len() {

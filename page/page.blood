@@ -12,9 +12,19 @@ pub struct Piece {
     /// Line breaks before it: 0 follows on, 1 starts a line, 2 leaves a gap.
     gap: u32
     indent: u32
+    /// The address of a picture that stands here, or empty; the text then says what it shows.
+    picture: str
+    /// The size the page gives the picture, or 0.
+    size: (i64, i64)
 }
 
-pub struct Page { title: str, pieces: Vec<Piece> }
+/// `main` is the piece its real content starts at, past the menus.
+pub struct Page { title: str, pieces: Vec<Piece>, main: u64 }
+
+/// A page that is nothing but a picture.
+pub fn picture(address: str) -> Page {
+    Page { title: "", main: 0, pieces: [Piece { text: "", link: "", bold: false, mono: false, head: 0, gap: 0, indent: 0, picture: address.clone(), size: (0, 0) }] }
+}
 
 const MOST_PIECES: u64 = 20000
 
@@ -31,19 +41,21 @@ priv struct Reader {
     /// Spaces were read but not written, since they vanish at the start of a line.
     space: bool
     fresh: bool
+    /// Nothing was written yet in this table cell, so a block in it starts no line.
+    cell: bool
 }
 
 pub fn plain(text: str) -> Page {
     let out: Vec<Piece> = []
     for line in std.text.split(text, "\n") {
         if out.len() == MOST_PIECES { break }
-        out.push(Piece { text: line.clone(), link: "", bold: false, mono: true, head: 0, gap: 1, indent: 0 })
+        out.push(Piece { text: line.clone(), link: "", bold: false, mono: true, head: 0, gap: 1, indent: 0, picture: "", size: (0, 0) })
     }
-    Page { title: "", pieces: out }
+    Page { title: "", pieces: out, main: 0 }
 }
 
 pub fn read(html: [u8]) -> Page {
-    let r = Reader { page: Page { title: "", pieces: [] }, text: [], link: "", bold: false, mono: false, pre: false, head: 0, gap: 0, indent: 0, space: false, fresh: true }
+    let r = Reader { page: Page { title: "", pieces: [], main: 0 }, text: [], link: "", bold: false, mono: false, pre: false, head: 0, gap: 0, indent: 0, space: false, fresh: true, cell: false }
     let i: u64 = 0
     while i < html.len() && r.page.pieces.len() < MOST_PIECES {
         let c = html[i]
@@ -89,6 +101,7 @@ pub fn Reader.put(mut r: Reader, c: u8) {
     if r.space && !r.fresh { r.text.push(32) }
     r.space = false
     r.fresh = false
+    r.cell = false
     if c >= 32 { r.text.push(c) } else if c == 9 { r.text.push_str("    ") }
 }
 
@@ -96,8 +109,24 @@ pub fn Reader.flush(mut r: Reader) {
     if r.text.len() == 0 { return }
     let text = std.text.from_utf8_lossy(r.text)
     r.text.clear()
-    r.page.pieces.push(Piece { text, link: r.link.clone(), bold: r.bold, mono: r.mono || r.pre, head: r.head, gap: r.gap, indent: r.indent })
+    r.push(text, "", (0, 0))
+}
+
+priv fn Reader.push(mut r: Reader, text: str, picture: str, size: (i64, i64)) {
+    r.page.pieces.push(Piece { text: text.clone(), link: r.link.clone(), bold: r.bold, mono: r.mono || r.pre, head: r.head, gap: r.gap, indent: r.indent, picture: picture.clone(), size })
     r.gap = 0
+}
+
+// The start of an attribute's number; "50%" and "auto" say nothing about pixels.
+priv fn pixels(text: str) -> i64 {
+    let n: i64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == '%' { return 0 }
+        if c < '0' || c > '9' || n > 100000 { break }
+        n = n * 10 + (c - 48).to_i64()
+    }
+    n
 }
 
 // Ends the line, leaving a gap when `by` is 2.
@@ -124,7 +153,7 @@ pub fn Reader.tag(mut r: Reader, b: [u8], from: u64) -> u64 {
     while stop < end && !is_space(b[stop]) && b[stop] != '/' { stop += 1 }
     let name = words(b, at, stop).lower()
     let after = std.num.min(end + 1, b.len())
-    if !closing && (name is "script" | "style" | "title" | "textarea" | "svg" | "select") {
+    if !closing && (name is "script" | "style" | "title" | "textarea" | "svg" | "select" | "template" | "noscript") {
         let close = seek(b, "</$name", after)
         if name == "title" && r.page.title == "" {
             let inner = read(b[after..close])
@@ -133,11 +162,48 @@ pub fn Reader.tag(mut r: Reader, b: [u8], from: u64) -> u64 {
         let past = seek(b, ">", close)
         return std.num.min(past + 1, b.len())
     }
-    r.style(name, closing, b[stop..std.num.max(stop, std.num.min(end, b.len()))])
+    let rest = b[stop..std.num.max(stop, std.num.min(end, b.len()))]
+    if !closing && (name is "div" | "span" | "nav" | "ul" | "section" | "aside" | "table" | "dialog") && conceals(rest) {
+        if close_of(b, name, after) is .Some(past) { return past }
+    }
+    r.style(name, closing, rest)
     after
 }
 
+// Whether a page keeps this element out of sight until something is pressed.
+priv fn conceals(rest: [u8]) -> bool {
+    if find_attribute(rest, "hidden") is .Some(_) { return true }
+    if std.text.replace(attribute(rest, "style").lower(), " ", "").contains("display:none") { return true }
+    let class = attribute(rest, "class")
+    for word in ["dropdown-content", "sr-only", "visually-hidden", "editsection"] { if class.contains(word) { return true } }
+    false
+}
+
+// Past the end of the element `name` whose inside starts at `from`, or none when it never ends.
+priv fn close_of(b: [u8], name: str, from: u64) -> Option<u64> {
+    let depth: u64 = 1
+    let i = from
+    while i < b.len() {
+        if b[i] != '<' { i += 1; continue }
+        let closing = i + 1 < b.len() && b[i + 1] == '/'
+        let at = i + if closing { 2 } else { 1 }
+        let k: u64 = 0
+        while k < name.len() && at + k < b.len() && small(b[at + k]) == name.byte(k) { k += 1 }
+        i += 1
+        if k < name.len() || at + k >= b.len() || is_letter(b[at + k]) { continue }
+        if !closing { depth += 1; continue }
+        depth -= 1
+        if depth == 0 { return .Some(std.num.min(seek(b, ">", at) + 1, b.len())) }
+    }
+    .None
+}
+
 pub fn Reader.style(mut r: Reader, name: str, closing: bool, rest: [u8]) {
+    if r.page.main == 0 && !closing && (name == "main" || name == "div" && attribute(rest, "role") == "main") {
+        r.turn(2)
+        r.page.main = r.page.pieces.len()
+    }
+    if r.cell && (name is "div" | "p" | "table" | "form" | "center") { return }
     match name {
         "p" | "table" | "blockquote" | "dl" => r.turn(2)
         "br" | "div" | "tr" | "dt" | "section" | "article" | "header" | "footer" | "main" | "nav" | "form" | "aside" | "figure" | "option" => r.turn(1)
@@ -151,15 +217,33 @@ pub fn Reader.style(mut r: Reader, name: str, closing: bool, rest: [u8]) {
         }
         "li" => { r.turn(1); if !closing { r.text.push_str("• ") } }
         "dd" => { r.turn(1); if !closing { r.text.push_str("  ") } }
-        "td" | "th" => { r.space = true; if closing { r.put(' ') } }
+        "td" | "th" => { r.space = true; r.cell = !closing }
         "hr" => { r.turn(2); r.text.push_str("────────────────"); r.turn(2) }
         "pre" => { r.turn(2); r.pre = !closing }
         "b" | "strong" => { r.keep_space(); r.flush(); r.bold = !closing }
         "code" | "tt" | "kbd" => { r.keep_space(); r.flush(); r.mono = !closing }
-        "a" => { r.keep_space(); r.flush(); r.link = if closing { "" } else { attribute(rest, "href") } }
+        "button" => r.space = true
+        "a" => {
+            // Links side by side are held apart by a margin, which text does not have.
+            let last = r.page.pieces.len()
+            if !closing && !r.fresh && r.text.len() == 0 && last > 0 && r.page.pieces[last - 1].link != "" { r.space = true }
+            r.keep_space()
+            r.flush()
+            r.link = if closing { "" } else { attribute(rest, "href") }
+        }
         "img" => {
-            let alt = attribute(rest, "alt")
-            if alt != "" { r.keep_space(); for i in 0..alt.len() { r.put(alt.byte(i)) } }
+            // Pages that load pictures late, with a script, keep the address elsewhere until then.
+            let late = attribute(rest, "data-src")
+            let from = if late != "" { late } else { attribute(rest, "src") }
+            let size = (pixels(attribute(rest, "width")), pixels(attribute(rest, "height")))
+            // Pictures of a few pixels only count visitors.
+            let speck = size.0 > 0 && size.0 < 4 || size.1 > 0 && size.1 < 4
+            if from == "" || from.starts_with("data:") || speck { return }
+            r.keep_space()
+            r.flush()
+            r.push(attribute(rest, "alt"), from, size)
+            r.fresh = false
+            r.cell = false
         }
         _ => {}
     }
@@ -170,7 +254,9 @@ pub fn Reader.keep_space(mut r: Reader) {
     r.space = false
 }
 
-pub fn attribute(b: [u8], name: str) -> str {
+pub fn attribute(b: [u8], name: str) -> str { find_attribute(b, name) ?? "" }
+
+priv fn find_attribute(b: [u8], name: str) -> Option<str> {
     let i: u64 = 0
     while i < b.len() {
         while i < b.len() && (is_space(b[i]) || b[i] == '/') { i += 1 }
@@ -178,17 +264,21 @@ pub fn attribute(b: [u8], name: str) -> str {
         while i < b.len() && !is_space(b[i]) && b[i] != '=' { i += 1 }
         let key = words(b, start, i).lower()
         while i < b.len() && is_space(b[i]) { i += 1 }
-        if i >= b.len() || b[i] != '=' { if i == start { i += 1 }; continue }
+        if i >= b.len() || b[i] != '=' {
+            if key == name { return .Some("") }
+            if i == start { i += 1 }
+            continue
+        }
         i += 1
         while i < b.len() && is_space(b[i]) { i += 1 }
         let quote: u8 = if i < b.len() && (b[i] == '"' || b[i] == '\'') { b[i] } else { 0 }
         if quote != 0 { i += 1 }
         let from = i
         while i < b.len() && (if quote != 0 { b[i] != quote } else { !is_space(b[i]) }) { i += 1 }
-        if key == name { return std.text.replace(words(b, from, i), "&amp;", "&").trim().clone() }
+        if key == name { return .Some(std.text.replace(words(b, from, i), "&amp;", "&").trim().clone()) }
         i += 1
     }
-    ""
+    .None
 }
 
 const NAMED: [(str, u32); 22] = [

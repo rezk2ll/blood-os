@@ -1,46 +1,119 @@
 namespace kernel
 
-/// A run of words placed on the page, in page coordinates.
-priv struct Placed { x: i64, y: i64, w: i64, size: u64, font: u64, color: u32, text: str, link: str }
+/// A run of words, or a picture, placed on the page in page coordinates.
+priv struct Placed {
+    x: i64, y: i64, w: i64, h: i64
+    size: u64, font: u64, color: u32
+    text: str
+    link: str
+    /// Which of the page's pictures it is, or -1.
+    shot: i64
+    /// The piece of the page it comes from.
+    piece: u64
+}
+
+/// A picture of the page. `tried` once it was asked for, `gone` when it will never come.
+priv struct Shot { url: str, picture: Option<eye.Picture>, ready: draw.Canvas, y: i64, tried: bool, gone: bool, opened: u64 }
 
 /// Reads pages from the web, or files from the disk when the address starts with a slash.
 pub struct Browser {
     address: str
     typing: bool
+    /// What is looked for on the page, while it is typed.
+    finding: Option<str>
+    /// The placed run that was found, or -1.
+    found: i64
     url: str
     past: Vec<str>
+    ahead: Vec<str>
     page: page.Page
     placed: Vec<Placed>
+    shots: Vec<Shot>
     /// The width the page was laid out for, or 0 when it has to be done again.
     wide: i64
     tall: i64
     scroll: f32
     target: i64
     waiting: u64
+    /// The request for a picture, or 0, and which one it is for.
+    loading: u64
+    loads: u64
+    /// Bytes of pictures the page holds.
+    held: u64
     note: str
 }
 
 const HOME: str = "<title>home</title><h1>OPEN A VEIN</h1><p>Type an address, or words to look for.</p><ul><li><a href='https://blood-lang.org/'>the language</a> all of this is written in<li><a href='https://en.wikipedia.org/wiki/Special:Random'>something you did not know</a><li><a href='https://news.ycombinator.com/'>hacker news</a><li><a href='http://info.cern.ch/hypertext/WWW/TheProject.html'>the first web page</a><li><a href='/home/readme.md'>your readme</a></ul>"
 const TOP: i64 = 40
+const BOOKMARKS: str = "/home/bookmarks.txt"
+const PICTURES_MOST: u64 = 100000000
 
 pub fn Browser.new(path: str, mut os: Os) -> Browser {
-    let b = Browser { address: "", typing: true, url: "", past: [], page: page.read(HOME), placed: [], wide: 0, tall: 0, scroll: 0.0, target: 0, waiting: 0, note: "" }
+    let b = Browser {
+        address: "", typing: true, finding: .None, found: -1, url: "", past: [], ahead: [], page: page.read(home(os)), placed: [], shots: [],
+        wide: 0, tall: 0, scroll: 0.0, target: 0, waiting: 0, loading: 0, loads: 0, held: 0, note: "",
+    }
     if path != "" { b.go(path, mut os) }
     b
 }
 
+// Bookmarks are lines of an address, a space, and a title.
+priv fn bookmarks(os: Os) -> Vec<str> {
+    let out: Vec<str> = []
+    let data = try { os.files.fs.read(BOOKMARKS)? } catch { _ => return out }
+    let all = std.text.from_utf8_lossy(data)
+    for line in std.text.split(all, "\n") { if line.trim() != "" { out.push(line.trim().clone()) } }
+    out
+}
+
+priv fn home(os: Os) -> str {
+    let out = HOME.clone()
+    let all = bookmarks(os)
+    if all.len() == 0 { return out }
+    out.push("<h2>KEPT</h2><ul>")
+    for line in all {
+        let at = line.find(" ") ?? line.len()
+        let name = line[at..].clone()
+        let title = std.text.replace(std.text.replace(name, "&", "&amp;"), "<", "&lt;")
+        let shown = if title.trim() == "" { line.clone() } else { title }
+        out.push("<li><a href=\"${line[..at]}\">$shown</a>")
+    }
+    out.push("</ul>")
+    out
+}
+
+priv fn Browser.bookmark(mut b: Browser, mut os: Os) needs { Cpu } {
+    if b.url == "" { return }
+    let out = ""
+    let had = false
+    for line in bookmarks(os) {
+        if line == b.url || line.starts_with("${b.url} ") { had = true } else { out.push("$line\n") }
+    }
+    if !had { out.push("${b.url} ${b.page.title}\n") }
+    try {
+        os.files.fs.write(BOOKMARKS, out, unix_time())?
+        b.note = if had { "forgotten" } else { "kept" }
+    } catch { vein.Refused { why } => b.note = why }
+    os.files.sync()
+}
+
 priv fn Browser.go(mut b: Browser, to: str, mut os: Os) {
     let place = to.trim().clone()
-    if place == "" { return }
     os.cable.stack.drop_ask(b.waiting)
     b.waiting = 0
-    b.typing = false
     b.note = ""
+    if place == "" {
+        b.show("", page.read(home(os)), mut os)
+        b.typing = true
+        return
+    }
+    b.typing = false
     b.address = place.clone()
     if place.starts_with("/") {
         try {
             let data = os.files.fs.read(place)?
-            b.show(place, if place.ends_with(".html") { page.read(data) } else { page.plain(std.text.from_utf8_lossy(data)) })
+            if shell.is_picture(place) { b.show_picture(place, data, mut os); return }
+            b.show(place, if place.ends_with(".html") { page.read(data) } else { page.plain(std.text.from_utf8_lossy(data)) }, mut os)
         } catch { vein.Refused { why } => b.note = why }
         return
     }
@@ -50,30 +123,115 @@ priv fn Browser.go(mut b: Browser, to: str, mut os: Os) {
     try { b.waiting = os.cable.stack.fetch(place)? } catch { net.Refused { why } => b.note = why }
 }
 
-priv fn Browser.show(mut b: Browser, url: str, move p: page.Page) {
+priv fn Browser.show(mut b: Browser, url: str, move p: page.Page, mut os: Os) {
     if b.url != "" && b.url != url { b.past.push(b.url.clone()) }
+    os.cable.stack.drop_ask(b.loading)
+    b.loading = 0
+    b.held = 0
     b.url = url.clone()
     b.address = url.clone()
     b.page = move p
+    b.placed.clear()
+    b.shots.clear()
+    b.finding = .None
+    b.found = -1
     b.wide = 0
     b.scroll = 0.0
     b.target = 0
 }
 
+priv fn Browser.show_picture(mut b: Browser, url: str, data: [u8], mut os: Os) {
+    b.show(url, page.picture(url), mut os)
+    b.shots.push(Shot { url: url.clone(), picture: .None, ready: draw.Canvas.new(1, 1, 0), y: 0, tried: true, gone: false, opened: os.now })
+    b.develop(0, data, os.now)
+    if b.shots[0].gone { b.note = "this picture cannot be shown" }
+}
+
 priv fn Browser.back(mut b: Browser, mut os: Os) {
     let .Some(to) = b.past.try_pop() else { return }
+    if b.url != "" { b.ahead.push(b.url.clone()) }
     b.url = ""
     b.go(to, mut os)
 }
 
-priv fn Browser.hear(mut b: Browser, mut os: Os) {
+priv fn Browser.forth(mut b: Browser, mut os: Os) {
+    let .Some(to) = b.ahead.try_pop() else { return }
+    b.go(to, mut os)
+}
+
+priv fn Browser.hear(mut b: Browser, mut os: Os) needs { Cpu } {
     let .Some(a) = os.cable.stack.take(b.waiting) else { return }
     b.waiting = 0
     if a.body.len() == 0 { b.note = a.note.clone(); return }
     if !a.ok { b.note = a.note.clone() }
-    if a.kind.starts_with("text/html") || a.kind == "" { b.show(a.url, page.read(a.body)) }
-    else if a.kind.starts_with("text/") || a.kind.contains("json") { b.show(a.url, page.plain(std.text.from_utf8_lossy(a.body))) }
-    else { b.note = "${a.kind} is not something to read" }
+    if a.kind.starts_with("text/html") || a.kind.starts_with("application/xhtml") || a.kind == "" { b.show(a.url, page.read(a.body), mut os) }
+    else if a.kind.starts_with("image/") { b.show_picture(a.url, a.body, mut os) }
+    else if a.kind.starts_with("text/") || a.kind.contains("json") { b.show(a.url, page.plain(std.text.from_utf8_lossy(a.body)), mut os) }
+    else { b.address = b.url.clone(); b.keep(a.url, a.body, mut os) }
+}
+
+// What it cannot show goes to the disk.
+priv fn Browser.keep(mut b: Browser, url: str, data: [u8], mut os: Os) needs { Cpu } {
+    let end = url.find("?") ?? url.len()
+    let place = url[..end].clone()
+    let name = vein.base_name(place).clone()
+    if name == "" || name == "/" { name = "page" }
+    try {
+        if !os.files.fs.exists("/home/downloads") { os.files.fs.make_folder("/home/downloads", unix_time())? }
+        os.files.fs.write("/home/downloads/$name", data, unix_time())?
+        b.note = "saved in downloads/$name"
+    } catch { vein.Refused { why } => b.note = why }
+    os.files.sync()
+}
+
+// Asks for the next picture near the part of the page that shows, one at a time.
+priv fn Browser.look(mut b: Browser, view: i64, mut os: Os) {
+    if b.loading != 0 {
+        let .Some(a) = os.cable.stack.take(b.loading) else { return }
+        b.loading = 0
+        if a.ok { b.develop(b.loads, a.body, os.now) } else { b.shots[b.loads].gone = true; b.wide = 0 }
+        return
+    }
+    if b.waiting != 0 || b.held > PICTURES_MOST { return }
+    let next = b.shots.len()
+    for i in 0..b.shots.len() {
+        let y = b.shots[i].y
+        if !b.shots[i].tried && y < b.target + view * 2 && y > b.target - view * 2 { next = i; break }
+    }
+    if next == b.shots.len() { return }
+    b.shots[next].tried = true
+    b.loads = next
+    let url = b.shots[next].url.clone()
+    if url.starts_with("/") {
+        let data = try { os.files.fs.read(url)? } catch { _ => [] }
+        b.develop(next, data, os.now)
+        return
+    }
+    try { b.loading = os.cable.stack.fetch(url)? } catch { _ => { b.shots[next].gone = true; b.wide = 0 } }
+}
+
+priv fn Browser.develop(mut b: Browser, i: u64, data: [u8], now: u64) {
+    b.wide = 0
+    try {
+        let p = eye.open(data)?
+        p.limit(1200, 2400)
+        b.held += (p.w() * p.h() * 4).to_u64()
+        b.shots[i].picture = .Some(p)
+        b.shots[i].opened = now
+    } catch { _ => b.shots[i].gone = true }
+}
+
+// Moves the animations that show. True when one changed.
+priv fn Browser.play(mut b: Browser, view: i64, now: u64) -> bool {
+    let changed = false
+    for i in 0..b.shots.len() {
+        let y = b.shots[i].y
+        if y > b.target + view || y < b.target - 1000 { continue }
+        let .Some(p) = std.mem.replace(mut b.shots[i].picture, .None) else { continue }
+        if p.play(now - b.shots[i].opened) { b.shots[i].ready = draw.Canvas.new(1, 1, 0); changed = true }
+        b.shots[i].picture = .Some(p)
+    }
+    changed
 }
 
 pub fn Browser.on(mut b: Browser, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
@@ -82,17 +240,19 @@ pub fn Browser.on(mut b: Browser, e: Event, mut c: draw.Canvas, mut os: Os) need
         .Draw => { b.draw(mut c, mut os); return }
         .Tick => {
             if b.waiting != 0 { b.hear(mut os); os.redraw = true }
+            b.look(view, mut os)
+            if b.play(view, os.now) || b.wide == 0 { os.redraw = true }
             let way = b.target.to_f32() - b.scroll
             if way == 0.0 { return }
             b.scroll = if way.abs() < 1.0 { b.target.to_f32() } else { b.scroll + way * 0.25 }
         }
         .Wheel { by } => b.target -= by * 90
         .Press { x, y } => {
-            if y < TOP { if x < 36 { b.back(mut os) } else { b.typing = true } } else {
+            if y < TOP { if x < 36 { b.back(mut os) } else { b.typing = true; b.finding = .None } } else {
                 b.typing = false
                 let at = y - TOP + b.scroll.to_i64()
                 let link = ""
-                for p in b.placed { if p.link != "" && x >= p.x && x < p.x + p.w && at >= p.y && at < p.y + p.size.to_i64() * 3 / 2 { link = p.link.clone() } }
+                for p in b.placed { if p.link != "" && x >= p.x && x < p.x + p.w && at >= p.y && at < p.y + p.h { link = p.link.clone() } }
                 if link != "" { b.follow(link, mut os) }
             }
         }
@@ -103,18 +263,23 @@ pub fn Browser.on(mut b: Browser, e: Event, mut c: draw.Canvas, mut os: Os) need
     os.redraw = true
 }
 
+// The whole address of something the page names.
+priv fn Browser.address_of(b: Browser, link: str) -> str fails { net.Refused } {
+    if link.contains("://") { return link.clone() }
+    if b.url == "" || b.url.starts_with("/") { return if link.starts_with("/") { link.clone() } else { vein.resolve(vein.parent(b.url), link) } }
+    net.read_url(b.url)?.join(link)
+}
+
 priv fn Browser.follow(mut b: Browser, link: str, mut os: Os) {
     if link.starts_with("#") { return }
-    if b.url == "" || b.url.starts_with("/") || link.contains("://") {
-        b.go(if link.contains("://") || link.starts_with("/") { link.clone() } else { vein.resolve(vein.parent(b.url), link) }, mut os)
-        return
-    }
     if link.contains(":") && !link.contains("/") { b.note = "that link is not a page"; return }
-    let u = try { net.read_url(b.url)? } catch { net.Refused { why } => { b.note = why; return } }
-    let to = u.join(link)
+    let to = try { b.address_of(link)? } catch { net.Refused { why } => { b.note = why; return } }
+    b.ahead.clear()
     // Results of a search lead through a page that only a script gets past.
-    let through = net.read_url(to) ?? u.clone()
-    let past = if through.host == "duckduckgo.com" { through.value("uddg") } else { "" }
+    let past = try {
+        let u = net.read_url(to)?
+        if u.host == "duckduckgo.com" { u.value("uddg") } else { "" }
+    } catch { _ => "" }
     b.go(if past != "" { past } else { to }, mut os)
 }
 
@@ -128,14 +293,24 @@ priv fn drop_last(s: str) -> str {
     s[..end].clone()
 }
 
-priv fn Browser.key(mut b: Browser, press: KeyPress, view: i64, mut os: Os) {
-    if press.ctrl && press.key is .Char { c: 'l' } { b.typing = true; b.address = ""; return }
+priv fn Browser.key(mut b: Browser, press: KeyPress, view: i64, mut os: Os) needs { Cpu } {
+    if press.ctrl && press.key is .Char { c } {
+        match c {
+            'l' => { b.typing = true; b.finding = .None; b.address = ""; return }
+            'f' => { b.typing = false; b.finding = .Some(""); b.found = -1; return }
+            'd' => { b.bookmark(mut os); return }
+            'r' => { let to = b.url.clone(); b.go(to, mut os); return }
+            _ => {}
+        }
+    }
+    let word: Option<str> = if b.finding is .Some(w) { .Some(w.clone()) } else { .None }
+    if word is .Some(w) { b.find_key(w, press, view, os); return }
     if b.typing {
         match press.key {
             .Char { c } => { if press.ctrl { if c == 'v' { b.address.push(os.clip) } } else { b.address.push_scalar(c) } }
             .Backspace => b.address = drop_last(b.address)
             .Escape => { b.typing = false; b.address = b.url.clone() }
-            .Enter => { let to = b.address.clone(); b.go(to, mut os) }
+            .Enter => { let to = b.address.clone(); b.ahead.clear(); b.go(to, mut os) }
             _ => {}
         }
         return
@@ -148,48 +323,158 @@ priv fn Browser.key(mut b: Browser, press: KeyPress, view: i64, mut os: Os) {
         .Home => b.target = 0
         .End => b.target = b.tall
         .Backspace | .Left => b.back(mut os)
+        .Right => b.forth(mut os)
         _ => {}
     }
 }
 
+priv fn Browser.find_key(mut b: Browser, word: str, press: KeyPress, view: i64, os: Os) {
+    let from = std.num.max(b.found, 0).to_u64()
+    let next = word.clone()
+    match press.key {
+        .Escape => { b.finding = .None; b.found = -1; return }
+        .Enter | .Down => if b.found >= 0 { from += 1 }
+        .Char { c } => { if press.ctrl { if c == 'v' { next.push(os.clip) } } else { next.push_scalar(c) } }
+        .Backspace => next = drop_last(next)
+        _ => return
+    }
+    b.finding = .Some(next.clone())
+    b.found = -1
+    if next == "" { return }
+    let low = next.lower()
+    let count = b.placed.len()
+    for k in 0..count {
+        let i = (from + k) % count
+        if !b.placed[i].text.lower().contains(low) { continue }
+        b.found = i.to_i64()
+        b.target = b.placed[i].y - view / 3
+        return
+    }
+}
+
+// Sets everything on a finished line on its floor.
+priv fn Browser.settle(mut b: Browser, from: u64, y: i64, tall: i64) {
+    for i in from..b.placed.len() { b.placed[i].y = y + tall - b.placed[i].h }
+}
+
+// The picture of a piece, noted down the first time it is met.
+priv fn Browser.shot_of(mut b: Browser, address: str) -> u64 {
+    let url = try { b.address_of(address)? } catch { _ => "" }
+    for i in 0..b.shots.len() { if b.shots[i].url == url { return i } }
+    let lost = url == ""
+    b.shots.push(Shot { url, picture: .None, ready: draw.Canvas.new(1, 1, 0), y: 0, tried: lost, gone: lost, opened: 0 })
+    b.shots.len() - 1
+}
+
+// The room a picture takes: its own size once it is here, what the page says before. Nothing while neither is known.
+priv fn Browser.room_for(b: Browser, shot: u64, asked: (i64, i64), most: i64) -> (i64, i64) {
+    let (w, h) = asked
+    if b.shots[shot].picture is .Some(p) {
+        // The page's height gives way, so that no picture is bent.
+        if w > 0 { h = w * p.h() / p.w() } else if h > 0 { w = h * p.w() / p.h() } else { w = p.w(); h = p.h() }
+    } else if b.shots[shot].gone { return (0, 0) }
+    if w < 1 || h < 1 { return (0, 0) }
+    eye.within(w, h, most, 4000)
+}
+
 priv fn Browser.lay_out(mut b: Browser, wide: i64, os: Os) {
+    // What is at the top of the window stays there when pictures above it grow.
+    let anchor: i64 = -1
+    let was: i64 = 0
+    for p in b.placed { if p.y + p.h > b.target { anchor = p.piece.to_i64(); was = p.y; break } }
+    let fresh = b.placed.len() == 0
     b.wide = wide
+    b.found = -1
     b.placed.clear()
     let x: i64 = 24
     let y: i64 = 20
     let tall: i64 = 0
-    for p in b.page.pieces {
-        let left = 24 + p.indent.to_i64() * 22
-        let (font, size, color) = match p.head {
+    let line: u64 = 0
+    for n in 0..b.page.pieces.len() {
+        let (indent, head, bold, mono, gap) = (b.page.pieces[n].indent, b.page.pieces[n].head, b.page.pieces[n].bold, b.page.pieces[n].mono, b.page.pieces[n].gap)
+        let link = b.page.pieces[n].link.clone()
+        let text = b.page.pieces[n].text.clone()
+        let picture = b.page.pieces[n].picture.clone()
+        let left = 24 + indent.to_i64() * 22
+        let (font, size, color) = match head {
             1 => (HEAVY, 40u64, BLOOD)
             2 => (HEAVY, 28u64, BONE)
             3 => (BOLD, 17u64, BONE)
-            _ => (if p.bold { BOLD } else { MONO }, 14u64, if p.link != "" { WET } else if p.bold { BONE } else if p.mono { MUTED } else { TEXT })
+            _ => (if bold { BOLD } else { MONO }, 14u64, if link != "" { WET } else if bold { BONE } else if mono { MUTED } else { TEXT })
         }
         let high = size.to_i64() * 3 / 2
-        if p.gap > 0 { y += tall + if p.gap == 2 { 14 } else { 0 }; x = left; tall = 0 }
+        if gap > 0 {
+            b.settle(line, y, tall)
+            line = b.placed.len()
+            y += tall + if gap == 2 { 14 } else { 0 }
+            x = left
+            tall = 0
+        }
+        if picture != "" {
+            let shot = b.shot_of(picture)
+            let asked = b.page.pieces[n].size
+            let (w, h) = b.room_for(shot, asked, wide - 24 - left)
+            if h > 0 && x + w > wide - 24 && x > left {
+                b.settle(line, y, tall)
+                line = b.placed.len()
+                y += tall
+                x = left
+                tall = 0
+            }
+            b.shots[shot].y = y
+            if h > 0 {
+                b.placed.push(Placed { x, y, w, h: h + 6, size: 0, font, color, text: "", link, shot: shot.to_i64(), piece: n })
+                tall = std.num.max(tall, h + 6)
+                x += w + 8
+                continue
+            }
+            if text == "" { continue }
+        }
         tall = std.num.max(tall, high)
         let blank = os.type_.width(font, size, " ")
         let from = x
         let run = ""
         let first = true
-        for w in std.text.split(p.text, " ") {
+        for w in std.text.split(text, " ") {
             let room = os.type_.width(font, size, w)
             if !first { if x > left { run.push(" "); x += blank } }
             first = false
             if x + room > wide - 24 && x > left {
-                b.placed.push(Placed { x: from, y, w: x - from, size, font, color, text: std.mem.replace(mut run, ""), link: p.link.clone() })
+                b.placed.push(Placed { x: from, y, w: x - from, h: high, size, font, color, text: std.mem.replace(mut run, ""), link: link.clone(), shot: -1, piece: n })
+                b.settle(line, y, tall)
+                line = b.placed.len()
                 y += tall
                 tall = high
                 x = left
                 from = left
             }
             run.push(w)
-            x += room
+            // Measured whole: the words' own widths are each rounded, and that adds up.
+            x = from + os.type_.width(font, size, run)
         }
-        if run != "" { b.placed.push(Placed { x: from, y, w: x - from, size, font, color, text: run, link: p.link.clone() }) }
+        if run != "" { b.placed.push(Placed { x: from, y, w: x - from, h: high, size, font, color, text: run, link, shot: -1, piece: n }) }
     }
+    b.settle(line, y, tall)
     b.tall = y + tall + 30
+    let moved: i64 = 0
+    if anchor >= 0 {
+        for p in b.placed { if p.piece.to_i64() >= anchor { moved = p.y - was; break } }
+        if b.target == 0 { moved = 0 }
+    } else if fresh && b.page.main > 0 {
+        // Menus stay a scroll away, above what the page is about.
+        for p in b.placed { if p.piece >= b.page.main { moved = p.y - 16; break } }
+        if moved < 200 { moved = 0 }
+    }
+    b.target += moved
+    b.scroll += moved.to_f32()
+}
+
+// The picture at the size it is shown in, kept until that size changes.
+priv fn Shot.fit(mut s: Shot, w: i64, h: i64) {
+    if s.ready.w == w && s.ready.h == h { return }
+    let .Some(p) = std.mem.replace(mut s.picture, .None) else { return }
+    s.ready = p.fit(w, h, p.ground())
+    s.picture = .Some(p)
 }
 
 priv fn Browser.draw(mut b: Browser, mut c: draw.Canvas, mut os: Os) {
@@ -197,11 +482,24 @@ priv fn Browser.draw(mut b: Browser, mut c: draw.Canvas, mut os: Os) {
     c.fill(c.bounds(), INK)
     c.clip_to(draw.rect(0, TOP, c.w, c.h - TOP))
     let up = TOP - b.scroll.to_i64()
-    for p in b.placed {
-        let y = p.y + up
-        if y > c.h || y + p.size.to_i64() * 2 < TOP { continue }
-        let end = os.type_.text(mut c, p.font, p.size, p.x, y, p.text, p.color)
-        if p.link != "" { c.fill(draw.rect(p.x, y + p.size.to_i64() * 5 / 4, end - p.x, 1), BLOOD) }
+    for i in 0..b.placed.len() {
+        let (x, y, w, h) = (b.placed[i].x, b.placed[i].y + up, b.placed[i].w, b.placed[i].h)
+        if y > c.h || y + h < TOP { continue }
+        let linked = b.placed[i].link != ""
+        if b.placed[i].shot >= 0 {
+            let s = b.placed[i].shot.to_u64()
+            let place = draw.rect(x, y, w, h - 6)
+            if b.shots[s].picture is .Some(_) {
+                b.shots[s].fit(w, h - 6)
+                c.blit(x, y, b.shots[s].ready, 256)
+            } else { c.fill(place, PANEL); c.frame(place, EDGE) }
+            if linked { c.frame(place, DRIED) }
+            continue
+        }
+        if i.to_i64() == b.found { c.brush(draw.rect(x - 6, y, w + 12, h), DRIED, 9) }
+        let (font, size, color) = (b.placed[i].font, b.placed[i].size, b.placed[i].color)
+        let end = os.type_.text(mut c, font, size, x, y, b.placed[i].text, color)
+        if linked { c.fill(draw.rect(x, y + size.to_i64() * 5 / 4, end - x, 1), BLOOD) }
     }
     let view = c.h - TOP
     if b.tall > view {
@@ -211,10 +509,12 @@ priv fn Browser.draw(mut b: Browser, mut c: draw.Canvas, mut os: Os) {
     c.unclip()
     c.fill(draw.rect(0, 0, c.w, TOP - 1), PANEL)
     let _ = os.type_.text(mut c, MONO, 14, 14, 11, "◂", if b.past.len() > 0 { BLOOD } else { EDGE })
-    let shown = if b.address == "" { "where to?" } else { b.address.clone() }
+    let (shown, faint, caret) = (b.address.clone(), false, b.typing)
+    if shown == "" { shown = "where to?"; faint = true }
+    if b.finding is .Some(word) { shown = "find: $word"; faint = false; caret = true }
     c.clip_to(draw.rect(36, 0, c.w - 46, TOP))
-    let end = os.type_.text(mut c, MONO, 14, 36, 11, shown, if b.address == "" { MUTED } else { BONE })
-    if b.typing { c.fill(draw.rect(if b.address == "" { 36 } else { end + 1 }, 11, 2, 18), BLOOD) }
+    let end = os.type_.text(mut c, MONO, 14, 36, 11, shown, if faint { MUTED } else { BONE })
+    if caret { c.fill(draw.rect(if faint { 36 } else { end + 1 }, 11, 2, 18), BLOOD) }
     if b.note != "" {
         let w = os.type_.width(BOLD, 13, b.note) + 20
         c.brush(draw.rect(c.w - w - 14, 8, w, 24), BLOOD, 11)

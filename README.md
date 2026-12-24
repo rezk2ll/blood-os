@@ -31,7 +31,7 @@ Files you save inside Blood OS live in the image and survive a rebuild. Delete t
 - An editor, a file browser and a drum machine.
 - A picture viewer for PNG, JPEG, GIF, SVG, WebP, BMP and QOI. Animations play, and any picture can be the wallpaper.
 - Two ways to waste time: `bath`, a tank to pour blood into, and `leech`, a snake that drinks.
-- A network stack (ARP, DHCP, DNS, TCP, TLS, HTTP) and a web browser on top of it. Type words instead of an address and it asks [DuckDuckGo](https://duckduckgo.com).
+- A network stack (ARP, DHCP, DNS, TCP, TLS, HTTP) and a web browser on top of it, with pictures, bookmarks and downloads. Type words instead of an address and it asks [DuckDuckGo](https://duckduckgo.com).
 - Settings for the volume, the time zone, the wallpaper and the keyboard (US, UK, French or German, with dead keys). They live in `/home/settings.txt`.
 - A moon that rises when you leave the desk alone, in tonight's phase.
 - A crash screen that says what went wrong. Type `crash` to see it.
@@ -46,7 +46,7 @@ It also hides a few things. Its [parent website](https://blood-lang.org) does to
 - `Alt+Tab` turns through windows, `Alt+F4` closes one, `F11` fills the screen.
 - `F9` and `F10` turn the volume down and up.
 - `Print Screen` keeps a picture of the screen in `/home/shots`.
-- `Ctrl+L` in the browser goes to the address bar.
+- In the browser, `Ctrl+L` goes to the address bar, `Ctrl+F` finds a word, `Ctrl+D` keeps or forgets the page, and the left and right arrows go back and forward.
 - The editor has the usual ones: `Ctrl` with `S`, `Z`, `Y`, `C`, `X`, `V`, `A`, `F` to find and `G` to go to a line.
 
 ## How it fits together
@@ -90,7 +90,7 @@ Everything runs in one address space on one core, with no user mode. Blood check
 ## What it does not do
 
 - Secrets. `https` comes from Blood's own `tls` package, which nobody has audited yet. It checks certificates, but do not trust it with a password. It speaks TLS 1.3 only, so some older sites refuse it.
-- Scripts, styles and pictures in the browser. It reads the text of a page and its links.
+- Scripts and styles in the browser. It shows the text of a page, its links and its pictures.
 - Real hardware. It has only ever run in QEMU, with a legacy BIOS, an IDE disk, a PS/2 keyboard, an AC97 sound card and an Intel e1000 network card.
 
 ## License
