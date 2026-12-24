@@ -18,6 +18,7 @@ pub enum Act {
     Say { text: str }
     Reboot
     PowerOff
+    Rite
 }
 
 pub struct Reply { text: str, act: Act }

@@ -21,6 +21,9 @@ pub struct Desk {
     pointer: Pointer
     grab: Grab
     drawer: Drawer
+    rite: Option<Rite>
+    /// Left and right arrows held while the drawer is open.
+    held: (bool, bool)
     focused: u64
     notice: str
     notice_at: u64
@@ -37,7 +40,7 @@ pub fn Desk.new(move screen: Screen) -> Desk needs { Cpu } {
     Desk {
         running: true, canvas: draw.Canvas.new(w, h, INK), ink: Ink.new(w, h), drips: Drips.new(), screen,
         os: Os { type_: load_type(), files: Files.mount(), sound: Speaker.start(), clip: "", now: now_ms(), fps: 0, redraw: false, requests: [] },
-        windows: [], next_id: 1, focused: 0, grab: .Nothing, drawer: Drawer.new(),
+        windows: [], next_id: 1, focused: 0, grab: .Nothing, drawer: Drawer.new(), rite: .None, held: (false, false),
         pointer: Pointer { x: w / 2, y: h / 2, left: false, right: false, wheel: 0 },
         notice: "", notice_at: 0, title_click: 0, born: now_ms(), next_frame: 0, frames: 0, second: 0,
     }
@@ -99,6 +102,18 @@ priv fn Desk.toggle_full(mut d: Desk, i: u64) {
 }
 
 pub fn Desk.key(mut d: Desk, press: KeyPress) needs { Cpu } {
+    if d.rite is .Some(_) {
+        if press.down && press.key is .Escape { d.rite = .None; d.os.sound.mixer.hush() }
+        return
+    }
+    if press.key is .Left { d.held.0 = press.down }
+    if press.key is .Right { d.held.1 = press.down }
+    if d.drawer.open && d.held.0 && d.held.1 {
+        d.drawer.toggle(d.os.now)
+        d.held = (false, false)
+        d.rite = .Some(Rite.begin(mut d.os))
+        return
+    }
     if press.down && press.key is .F { n: 9 | 10 } {
         let step: f32 = if press.key is .F { n: 9 } { -0.1 } else { 0.1 }
         d.os.sound.mixer.volume = std.num.clamp(d.os.sound.mixer.volume + step, 0.0, 1.0)
@@ -224,6 +239,7 @@ priv fn Desk.serve(mut d: Desk) needs { Cpu } {
             .CloseMe => { if d.top() is .Some(top) { d.close(top) } }
             .Say { text } => { d.notice = text; d.notice_at = d.os.now }
             .PowerOff => d.running = false
+            .Rite => d.rite = .Some(Rite.begin(mut d.os))
         }
     }
 }
@@ -255,6 +271,13 @@ pub fn Desk.frame(mut d: Desk) -> bool needs { Cpu } {
         d.os.fps = d.frames * 1000 / (now - d.second)
         d.frames = 0
         d.second = now
+    }
+    if d.rite is .Some(rite) {
+        if rite.over(d.os) { d.rite = .None } else {
+            rite.show(mut d.canvas, mut d.os)
+            d.screen.present(d.canvas)
+            return true
+        }
     }
     d.serve()
     d.settle()

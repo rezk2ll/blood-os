@@ -123,6 +123,7 @@ priv fn Terminal.enter(mut t: Terminal, mut os: Os) needs { Cpu } {
         .Say { text } => os.requests.push(.Say { text: text.clone() })
         .Reboot => Cpu.reset()
         .PowerOff => os.requests.push(.PowerOff)
+        .Rite => os.requests.push(.Rite)
     }
 }
 

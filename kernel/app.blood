@@ -17,6 +17,7 @@ pub enum Request {
     CloseMe
     Say { text: str }
     PowerOff
+    Rite
 }
 
 /// Everything apps share.

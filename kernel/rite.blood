@@ -1,0 +1,94 @@
+namespace kernel
+
+/// What happens when you say the words. It runs on the music's clock and ends by itself.
+pub struct Rite { from: u64 }
+
+const WORDS: [str; 4] = ["BLOOD", "FOR THE", "BLOOD", "GOD"]
+
+pub fn Rite.begin(mut os: Os) -> Rite {
+    os.sound.mixer.hush()
+    let from = os.sound.mixer.clock + 4800
+    for n in sound.requiem(from) { os.sound.mixer.play(n) }
+    Rite { from }
+}
+
+pub fn Rite.over(r: Rite, os: Os) -> bool { os.sound.heard() > r.from + (sound.REQUIEM_BARS + 1) * sound.BAR }
+
+// How much ink the moon holds at a point measured from its center, lit from the right.
+priv fn moon(x: i64, y: i64, size: f32) -> u32 {
+    let dx = x.to_f32() / size
+    let dy = y.to_f32() / size
+    let d = dx * dx + dy * dy
+    if d >= 1.0 { 0 } else { (90.0 + 150.0 * (1.0 - d) + dx * 60.0).to_u32() }
+}
+
+priv fn rain(mut c: draw.Canvas, count: u32, time: f32, color: u32) {
+    for i in 0..count {
+        let n = draw.hash(i + 11)
+        let speed = 500.0 + (n % 700).to_f32()
+        let span = c.h.to_f32() + 80.0
+        let y = time * speed + (n >> 10).to_f32()
+        let wrapped = y - (y / span).to_i64().to_f32() * span - 40.0
+        c.drop((n % c.w.to_u32()).to_f32(), wrapped, 2.0 + ((n >> 8) % 40).to_f32() * 0.1, color, 256)
+    }
+}
+
+priv fn centered(mut c: draw.Canvas, mut os: Os, size: i64, y: i64, text: str, color: u32) {
+    let w = os.type_.width(HEAVY, size.to_u64(), text)
+    let _ = os.type_.text(mut c, HEAVY, size.to_u64(), (c.w - w) / 2, y, text, color)
+}
+
+pub fn Rite.show(r: Rite, mut c: draw.Canvas, mut os: Os) {
+    let heard = os.sound.heard()
+    let t = if heard > r.from { heard - r.from } else { 0 }
+    let bar = t / sound.BAR
+    let beat = t / sound.BEAT
+    let into = (t % sound.BEAT).to_f32() / sound.BEAT.to_f32()
+    let hit = (1.0 - into) * (1.0 - into)
+    let time = t.to_f32() / 48000.0
+    let cx = c.w.to_f32() * 0.5
+    let cy = c.h.to_f32() * 0.5
+    let tall = c.h * 45 / 100
+    if bar == 15 {
+        c.fill(c.bounds(), 0)
+        let fall = (t % sound.BAR).to_f32() / sound.BAR.to_f32()
+        c.drop(cx, fall * fall * c.h.to_f32(), 7.0, BLOOD, 256)
+        return
+    }
+    if bar + 1 >= sound.REQUIEM_BARS {
+        c.fill(c.bounds(), 0)
+        let since = (t - (sound.REQUIEM_BARS - 1) * sound.BAR).to_f32() / 48000.0
+        let glow = std.num.min(since * 0.5, 1.0)
+        centered(mut c, mut os, 40, c.h / 2 - 30, "IT WAS ALREADY IN YOU", draw.mix(0, BLOOD, (glow * 256.0).to_u32()))
+        return
+    }
+    let flash = bar >= 8 && beat % 2 == 1
+    let back = if flash { BLOOD } else { 0x050505 }
+    let front = if flash { 0x050505 } else { BLOOD }
+    c.fill(c.bounds(), back)
+    // The moon climbs through the first bars and then beats.
+    let rise = std.num.min(time / 9.0, 1.0)
+    let size = c.h.to_f32() * (0.30 + if bar >= 4 { hit * 0.06 } else { 0.0 })
+    let my = c.h.to_f32() + size - (c.h.to_f32() * 0.5 + size) * rise
+    let reach = (size * 1.05).to_i64()
+    c.halftone(draw.rect(cx.to_i64() - reach, my.to_i64() - reach, reach * 2, reach * 2), 10, if flash { 0xa31428 } else { DRIED }, 256, { x, y => moon(x - reach, y - reach, size) })
+    if bar >= 8 {
+        for k in 0..5u64 {
+            let ring = (into + k.to_f32()) * c.h.to_f32() * 0.22
+            c.ring(cx, cy, ring, ring + 3.0 + hit * 5.0, front, 150)
+        }
+    }
+    if bar >= 16 {
+        let line = "BLOOD FOR THE BLOOD GOD   BLOOD FOR THE BLOOD GOD   BLOOD FOR THE BLOOD GOD   "
+        let wide = os.type_.width(HEAVY, 60, line) / 3
+        for row in 0..(c.h / 74 + 1) {
+            let slide = (time * (120.0 + (row % 3).to_f32() * 90.0)).to_i64() % wide
+            let x = if row % 2 == 0 { 0 - slide } else { slide - wide }
+            let _ = os.type_.text(mut c, HEAVY, 60, x, row * 74 - 10, line, if flash { 0xb81a30 } else { 0x3a0b14 })
+        }
+    }
+    if bar >= 4 { rain(mut c, if bar >= 16 { 140 } else { 60 }, time, front) }
+    let word = if bar < 4 { bar } else { beat % 4 }
+    let grow = (hit * if bar < 4 { 4.0 } else { 18.0 }).to_i64()
+    if bar >= 1 || into > 0.2 || beat > 0 { centered(mut c, mut os, tall + grow, (c.h - tall * 3 / 2) / 2 - grow, WORDS[word], if bar < 4 { BONE } else { if flash { INK } else { WET } }) }
+}

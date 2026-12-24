@@ -100,7 +100,7 @@ pub fn Canvas.brush(mut c: Canvas, r: Rect, color: u32, seed: u32) {
 }
 
 /// Newsprint shading: a grid of dots whose size follows `level`, from 0 to 256.
-pub fn Canvas.halftone(mut c: Canvas, r: Rect, cell: i64, color: u32, alpha: u32, level: fn(i64, i64) -> u32) {
+pub fn Canvas.halftone(mut c: Canvas, r: Rect, cell: i64, color: u32, alpha: u32, level: |i64, i64| -> u32) {
     let v = c.clip.meet(r)
     let y = r.y
     while y < v.bottom() {
