@@ -38,6 +38,26 @@ test "liquid takes a shape and lets it go" {
     assert p.set == 0.0
 }
 
+test "liquid in a tank falls, lies flat and can be poured" {
+    let p = one_drop()
+    p.flow.down = .Some(Spot { x: 0.0, y: 0.2 })
+    for i in 0..300u64 {
+        if i % 3 == 0 { p.flow.pour(Spot { x: 300.0, y: 100.0 }, Spot { x: 0.0, y: 5.0 }) }
+        p.step(Hand.away(), 0.55)
+    }
+    for _ in 0..300 { p.step(Hand.away(), 0.55) }
+    let sum = 0.0f32
+    for b in p.flow.beads {
+        assert b.x >= 17.0 && b.x <= 879.0 && b.y <= 543.0
+        sum += b.y
+    }
+    assert p.flow.beads.len() >= 500
+    assert sum / p.flow.beads.len().to_f32() > 500.0
+    p.flow.drain()
+    p.step(Hand.away(), 0.55)
+    assert p.grain.specks.len() == 0
+}
+
 test "bands drawn apart make the same picture" {
     let p = one_drop()
     let whole = draw.Canvas.new(896, 560, 0)

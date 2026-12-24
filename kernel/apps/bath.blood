@@ -1,122 +1,51 @@
 namespace kernel
 
-/// A tank of cells that fall and spread. Hold the button to pour.
+/// A tank of liquid. Hold the button to pour, tilt it with the arrows.
 pub struct Bath {
-    cells: Vec<u8>
+    pool: Option<pool.Pool>
     wide: i64
     high: i64
-    hand: u8
     pouring: bool
     x: i64
     y: i64
-    seed: u32
+    /// How far the tank leans, from -8 to 8, and how far it should.
+    lean: f32
+    toward: f32
 }
 
-const GRAIN: i64 = 4
-const AIR: u8 = 0
-const FLOW: u8 = 1
-const WALL: u8 = 2
 const FOOT: i64 = 28
+const FIRST_BEADS: u64 = 1500
+const MOST_BEADS: u64 = 2600
+const WEIGHT: f32 = 0.2
 
-pub fn Bath.new() -> Bath { Bath { cells: [], wide: 0, high: 0, hand: FLOW, pouring: false, x: 0, y: 0, seed: 7 } }
+pub fn Bath.new() -> Bath { Bath { pool: .None, wide: 0, high: 0, pouring: false, x: 0, y: 0, lean: 0.0, toward: 0.0 } }
 
-// Fits the tank to the window, keeping what is in it from the top left corner.
+// A new tank for a window of another size, with a column of liquid about to fall over.
 priv fn Bath.fit(mut b: Bath, w: i64, h: i64) {
-    let wide = std.num.max(w / GRAIN, 1)
-    let high = std.num.max((h - FOOT) / GRAIN, 1)
-    if wide == b.wide && high == b.high { return }
-    let fresh: Vec<u8> = Vec.filled((wide * high).to_u64(), AIR)
-    for y in 0..std.num.min(high, b.high) {
-        for x in 0..std.num.min(wide, b.wide) { fresh[(y * wide + x).to_u64()] = b.cells[(y * b.wide + x).to_u64()] }
-    }
-    let first = b.wide == 0
-    b.cells = move fresh
-    b.wide = wide
-    b.high = high
-    if first {
-        for k in 0..3i64 {
-            let from = wide * (1 + k) / 6 + (k % 2) * wide / 4
-            for x in from..from + wide / 4 { b.dab(x, high * (2 + k) / 6 + (x - from) / 6, 1, WALL) }
-        }
-    }
-}
-
-priv fn Bath.dab(mut b: Bath, cx: i64, cy: i64, r: i64, what: u8) {
-    for y in std.num.max(cy - r, 0)..std.num.min(cy + r + 1, b.high) {
-        for x in std.num.max(cx - r, 0)..std.num.min(cx + r + 1, b.wide) {
-            let at = (y * b.wide + x).to_u64()
-            if what != FLOW || b.cells[at] == AIR { b.cells[at] = what }
-        }
-    }
-}
-
-priv fn Bath.step(mut b: Bath) {
-    let y = b.high - 2
-    while y >= 0 {
-        b.seed = draw.hash(b.seed + 1)
-        // Sweeping one way only would make everything drift that way.
-        let left = b.seed & 1 == 0
-        for i in 0..b.wide {
-            let x = if left { i } else { b.wide - 1 - i }
-            let at = (y * b.wide + x).to_u64()
-            if b.cells[at] != FLOW { continue }
-            let below = at + b.wide.to_u64()
-            if b.cells[below] == AIR { b.cells[below] = FLOW; b.cells[at] = AIR; continue }
-            let way: i64 = if draw.hash(b.seed + i.to_u32()) & 1 == 0 { 1 } else { -1 }
-            if !b.slide(x, y, way) { let _ = b.slide(x, y, 0 - way) }
-        }
-        y -= 1
-    }
-}
-
-// Runs sideways until there is a hole to fall in, a few cells at most.
-priv fn Bath.slide(mut b: Bath, x: i64, y: i64, way: i64) -> bool {
-    let at = (y * b.wide + x).to_u64()
-    let to = x
-    for _ in 0..6u64 {
-        let next = to + way
-        if next < 0 || next >= b.wide || b.cells[(y * b.wide + next).to_u64()] != AIR { break }
-        to = next
-        let below = ((y + 1) * b.wide + to).to_u64()
-        if b.cells[below] == AIR { b.cells[below] = FLOW; b.cells[at] = AIR; return true }
-    }
-    if to == x { return false }
-    b.cells[(y * b.wide + to).to_u64()] = FLOW
-    b.cells[at] = AIR
-    true
+    if w == b.wide && h == b.high { return }
+    b.wide = w
+    b.high = h
+    let tank = pool.Pool.new(w, std.num.max(h - FOOT, 60), [pool.Body { x: 200.0, y: 200.0, r: 90.0, roam_x: 0.0, roam_y: 0.0, pace: 0.0, phase: 0.0 }], FIRST_BEADS, INK)
+    let face = draw.Canvas.new(pool.WIDE.to_i64(), tank.flow.high.to_i64(), 0)
+    let tall = std.num.min(face.h - 60, 440)
+    face.fill(draw.rect(24, face.h - 20 - tall, FIRST_BEADS.to_i64() * 40 / tall, tall), 0xffffff)
+    tank.flow.place(pool.spots(face, FIRST_BEADS))
+    tank.flow.down = .Some(pool.Spot { x: 0.0, y: WEIGHT })
+    b.pool = .Some(move tank)
 }
 
 pub fn Bath.on(mut b: Bath, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
     match e {
         .Draw => { b.fit(c.w, c.h); b.draw(mut c, mut os); return }
-        .Tick => {
-            if b.wide == 0 { return }
-            if b.pouring { b.dab(b.x / GRAIN, b.y / GRAIN, if b.hand == WALL { 1 } else { 3 }, b.hand) }
-            b.step()
-            b.step()
-        }
-        .Press { x, y } => {
-            if y >= b.high * GRAIN {
-                if x < 90 { b.hand = FLOW } else if x < 170 { b.hand = WALL } else if x < 240 { b.hand = AIR } else if x < 330 { b.empty() }
-            } else { b.pouring = true; b.x = x; b.y = y }
-        }
-        .Drag { x, y } => {
-            if b.pouring && b.hand != FLOW {
-                // The pointer jumps between two events; fill in the stroke.
-                let far = std.num.max((x - b.x).abs(), (y - b.y).abs()) / GRAIN + 1
-                for i in 0..far { b.dab((b.x + (x - b.x) * i / far) / GRAIN, (b.y + (y - b.y) * i / far) / GRAIN, if b.hand == WALL { 1 } else { 3 }, b.hand) }
-            }
-            b.x = x
-            b.y = y
-        }
-        .Release { .. } => b.pouring = false
+        .Tick => b.step(os.now)
+        .Press { x, y } | .Drag { x, y } => { b.pouring = true; b.x = x; b.y = y; return }
+        .Release { .. } => { b.pouring = false; return }
         .Type { press } => {
-            if !press.down { return }
             match press.key {
-                .Char { c: '1' } => b.hand = FLOW
-                .Char { c: '2' } => b.hand = WALL
-                .Char { c: '3' } => b.hand = AIR
-                .Char { c: '4' } => b.empty()
+                .Left => b.toward = if press.down { 8.0 } else { 0.0 }
+                .Right => b.toward = if press.down { -8.0 } else { 0.0 }
+                .Delete | .Backspace => b.shake(true, os.now)
+                .Char { c: ' ' } => { if press.down { b.shake(false, os.now) } }
                 _ => return
             }
         }
@@ -125,39 +54,35 @@ pub fn Bath.on(mut b: Bath, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cp
     os.redraw = true
 }
 
-priv fn Bath.empty(mut b: Bath) { for i in 0..b.cells.len() { if b.cells[i] == FLOW { b.cells[i] = AIR } } }
+priv fn Bath.shake(mut b: Bath, empty: bool, now: u64) {
+    let .Some(tank) = std.mem.replace(mut b.pool, .None) else { return }
+    let aim = 150.0 + (draw.hash(now.to_u32()) % 600).to_f32()
+    if empty { tank.flow.drain() } else { tank.flow.splash(aim, tank.flow.high, 26.0) }
+    b.pool = .Some(move tank)
+}
 
-priv fn Bath.tint(b: Bath, x: i64, y: i64) -> u32 {
-    let at = (y * b.wide + x).to_u64()
-    let what = b.cells[at]
-    if what == AIR { return INK }
-    if what == WALL { return BONE }
-    if y == 0 || b.cells[at - b.wide.to_u64()] == AIR { return WET }
-    let depth: u32 = 0
-    let up = y
-    while up > 0 && depth < 40 && b.cells[(up * b.wide + x).to_u64()] == FLOW { up -= 1; depth += 1 }
-    draw.mix(BLOOD, DRIED, depth / 4 * 4 * 5)
+priv fn Bath.step(mut b: Bath, now: u64) {
+    let .Some(tank) = std.mem.replace(mut b.pool, .None) else { return }
+    b.lean += (b.toward - b.lean) * 0.08
+    let turn = b.lean * 0.12
+    tank.flow.down = .Some(pool.Spot { x: 0.0 - WEIGHT * std.f32.sin(turn), y: WEIGHT * std.f32.cos(turn) })
+    if b.pouring && tank.flow.beads.len() < MOST_BEADS {
+        for k in 0..4u32 {
+            let n = draw.hash(now.to_u32() * 4 + k)
+            let off = (n % 160).to_f32() * 0.1 - 8.0
+            let up = (n >> 8 & 127).to_f32() * 0.1
+            tank.flow.pour(pool.Spot { x: b.x.to_f32() / tank.scale + off, y: b.y.to_f32() / tank.scale + up }, pool.Spot { x: 0.0, y: 5.0 })
+        }
+    }
+    tank.step(pool.Hand.away(), 0.55)
+    b.pool = .Some(move tank)
 }
 
 priv fn Bath.draw(b: Bath, mut c: draw.Canvas, mut os: Os) {
-    c.fill(c.bounds(), INK)
-    for y in 0..b.high {
-        let from: i64 = 0
-        let color = b.tint(0, y)
-        for x in 1..b.wide + 1 {
-            let next = if x < b.wide { b.tint(x, y) } else { 1 }
-            if next == color { continue }
-            if color != INK { c.fill(draw.rect(from * GRAIN, y * GRAIN, (x - from) * GRAIN, GRAIN), color) }
-            from = x
-            color = next
-        }
+    if b.pool is .Some(tank) {
+        let part = c.px.slice_mut(0, (tank.w * tank.h).to_u64())
+        tank.show_band(mut part, 0)
     }
-    let y = c.h - FOOT
-    c.fill(draw.rect(0, y, c.w, FOOT), PANEL)
-    for tab in [("1 blood", 14i64, FLOW), ("2 bone", 94, WALL), ("3 cut", 174, AIR)] {
-        let on = b.hand == tab.2
-        if on { c.brush(draw.rect(tab.1 - 5, y + 4, os.type_.width(BOLD, 13, tab.0) + 10, 20), BLOOD, tab.2.to_u32() + 3) }
-        let _ = os.type_.text(mut c, if on { BOLD } else { MONO }, 13, tab.1, y + 6, tab.0, if on { INK } else { MUTED })
-    }
-    let _ = os.type_.text(mut c, MONO, 13, 244, y + 6, "4 drain", MUTED)
+    c.fill(draw.rect(0, c.h - FOOT, c.w, FOOT), PANEL)
+    let _ = os.type_.text(mut c, MONO, 12, 14, c.h - FOOT + 6, "hold to pour   left and right tilt   space shakes   del empties", MUTED)
 }

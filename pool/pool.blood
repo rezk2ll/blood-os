@@ -75,8 +75,9 @@ pub fn Pool.cast(mut p: Pool, face: draw.Canvas) {
     }
 }
 
-/// Moves everything by one frame.
+/// Moves everything by one frame. What falls is fast, so it goes there in two steps.
 pub fn Pool.step(mut p: Pool, hand: Hand, dt: f32) {
+    if p.flow.down is .Some(_) { p.flow.step(hand, dt) }
     p.flow.step(hand, dt)
     p.grain.carry(p.flow, dt)
     p.surface()

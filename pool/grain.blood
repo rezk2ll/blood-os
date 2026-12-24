@@ -11,18 +11,23 @@ const LANES: u64 = 302
 pub struct Grain { specks: Vec<Speck>, heads: Vec<u32> }
 
 pub fn Grain.new(f: Flow) -> Grain {
-    let specks: Vec<Speck> = []
-    for i in 0..f.beads.len() * PER_BEAD {
-        let turn = i.to_f32() * 2.39996
-        specks.push(Speck { u: 1.9 * std.f32.cos(turn), v: 1.9 * std.f32.sin(turn), x: 0.0, y: 0.0, crowd: 1.0, px: 0.0, py: 0.0, next: 0 })
-    }
-    let g = Grain { specks: move specks, heads: Vec.filled(((f.high / SPAN).to_u64() + 4) * LANES, 0u32) }
+    let g = Grain { specks: [], heads: Vec.filled(((f.high / SPAN).to_u64() + 4) * LANES, 0u32) }
     for _ in 0..6u64 { g.carry(f, 0.7) }
     g
 }
 
+// Beads come and go while liquid is poured.
+priv fn Grain.count(mut g: Grain, wanted: u64) {
+    while g.specks.len() > wanted { let _ = g.specks.try_pop() }
+    while g.specks.len() < wanted {
+        let turn = (g.specks.len() % 1000).to_f32() * 2.39996
+        g.specks.push(Speck { u: 1.9 * std.f32.cos(turn), v: 1.9 * std.f32.sin(turn), x: 0.0, y: 0.0, crowd: 1.0, px: 0.0, py: 0.0, next: 0 })
+    }
+}
+
 @overflow(wrap)
 pub fn Grain.carry(mut g: Grain, f: Flow, dt: f32) {
+    g.count(f.beads.len() * PER_BEAD)
     for i in 0..g.heads.len() { g.heads[i] = 0 }
     let inv = 1.0 / (SPAN * SPAN)
     for i in 0..g.specks.len() {
