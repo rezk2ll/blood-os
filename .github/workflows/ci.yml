@@ -1,0 +1,59 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: 0.0.22
+  BLOOD_CC: /usr/lib/llvm-18/bin/clang
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install LLVM and QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 qemu-system-x86
+      - name: Install Blood
+        run: |
+          curl -fsSL -o install.sh https://raw.githubusercontent.com/anomalyco/blood/82a9e2c4f454705bc651d7964946b6fa935b6536/tools/install/install.sh
+          sh install.sh --version "$BLOOD_VERSION"
+          rm install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+      - name: Check
+        run: blood check
+      - name: Test
+        run: |
+          for package in draw net page shell sound vein; do
+            echo "::group::$package"
+            blood test "$package"
+            echo "::endgroup::"
+          done
+      - name: Build the image
+        run: blood run forge -- build
+      - name: Boot to the desktop
+        run: |
+          timeout 60 qemu-system-x86_64 -m 512M -cpu max -vga std -display none -no-reboot \
+            -drive file=build/bloodos.img,format=raw,if=ide -nic user,model=e1000 \
+            -serial file:serial.log &
+          for _ in $(seq 50); do
+            grep -q "desktop up" serial.log 2>/dev/null && break
+            sleep 1
+          done
+          cat serial.log
+          grep -q "desktop up" serial.log
+          sleep 5
+          ! grep -q "panic" serial.log
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bloodos.img
+          path: build/bloodos.img
