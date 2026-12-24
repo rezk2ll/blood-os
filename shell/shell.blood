@@ -23,6 +23,7 @@ pub enum Act {
     PowerOff
     Crash
     Rite
+    Moon
 }
 
 pub struct Reply { text: str, act: Act }

@@ -18,6 +18,7 @@ pub enum Request {
     Say { text: str }
     PowerOff
     Rite
+    Moon
 }
 
 /// Everything apps share.

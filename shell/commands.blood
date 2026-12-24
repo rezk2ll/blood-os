@@ -183,6 +183,7 @@ pub fn Shell.command(mut s: Shell, words: Vec<str>, input: str, piped: bool, mut
     if name == "clear" { return Reply { text: "", act: .Clear } }
     if name == "exit" { return Reply { text: "", act: .Close } }
     if name == "reboot" { return Reply { text: "", act: .Reboot } }
+    if name == "moon" { return Reply { text: "", act: .Moon } }
     if name == "crash" { return Reply { text: "", act: .Crash } }
     if name == "shutdown" { return Reply { text: "", act: .PowerOff } }
     if name == "say" { return Reply { text: "", act: .Say { text: if piped { input.trim() } else { join(words, 1, " ") } } } }

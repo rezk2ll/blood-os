@@ -22,6 +22,9 @@ pub struct Desk {
     grab: Grab
     drawer: Drawer
     rite: Option<Rite>
+    moon: Moon
+    /// When a key or the mouse last did something.
+    touched: u64
     /// Left and right arrows held while the drawer is open.
     held: (bool, bool)
     focused: u64
@@ -43,8 +46,9 @@ pub fn Desk.new(move screen: Screen) -> Desk needs { Cpu } {
         running: true, canvas: draw.Canvas.new(w, h, INK), ink: Ink.new(w, h), drips: Drips.new(), screen,
         os: Os { type_: load_type(), files: Files.mount(), sound: Speaker.start(), cable: Cable.plug(), clip: "", now: now_ms(), fps: 0, redraw: false, requests: [] },
         windows: [], next_id: 1, focused: 0, grab: .Nothing, drawer: Drawer.new(), rite: .None, held: (false, false),
+        moon: Moon.new(), touched: now_ms(),
         pointer: Pointer { x: w / 2, y: h / 2, left: false, right: false, wheel: 0 },
-        notice: "", notice_at: 0, title_click: 0, born: now_ms(), greeted: false,next_frame: 0, frames: 0, second: 0,
+        notice: "", notice_at: 0, title_click: 0, born: now_ms(), greeted: false, next_frame: 0, frames: 0, second: 0,
     }
 }
 
@@ -104,9 +108,15 @@ priv fn Desk.toggle_full(mut d: Desk, i: u64) {
 }
 
 pub fn Desk.key(mut d: Desk, press: KeyPress) needs { Cpu } {
+    d.touched = d.os.now
     if !d.greeted { if press.down { d.born = 0 }; return }
     if d.rite is .Some(_) {
         if press.down && press.key is .Escape { d.rite = .None; d.os.sound.mixer.hush() }
+        return
+    }
+    if d.moon.up {
+        // The key that called it is still on its way up.
+        if press.down { d.moon.up = false }
         return
     }
     if press.key is .Left { d.held.0 = press.down }
@@ -153,6 +163,14 @@ pub fn Desk.pointer_moved(mut d: Desk, dx: i64, dy: i64, left: bool, right: bool
     let x = std.num.clamp(was.x + dx, 0, d.screen.w - 1)
     let y = std.num.clamp(was.y + dy, 0, d.screen.h - 1)
     d.pointer = Pointer { x, y, left, right, wheel }
+    d.touched = d.os.now
+    if d.moon.up {
+        let click = left && !was.left
+        if click && d.moon.called && d.moon.strike(x, y, d.os.now, d.canvas) {
+            d.os.sound.mixer.now(.Kick, 48.0, 1.0)
+        } else if click || !d.moon.called { d.moon.up = false }
+        return
+    }
     if left && !was.left { d.pressed(x, y) }
     if left && was.left && (dx != 0 || dy != 0) { d.dragged(x, y) }
     if !left && was.left { d.released(x, y) }
@@ -243,6 +261,7 @@ priv fn Desk.serve(mut d: Desk) needs { Cpu } {
             .Say { text } => { d.notice = text; d.notice_at = d.os.now }
             .PowerOff => d.running = false
             .Rite => d.rite = .Some(Rite.begin(mut d.os))
+            .Moon => d.moon.rise(true, d.os.now)
         }
     }
 }
@@ -291,6 +310,13 @@ pub fn Desk.frame(mut d: Desk) -> bool needs { Cpu } {
     d.serve()
     d.settle()
     d.drips.fall(dt, d.screen.h, mut d.ink, now)
+    if !d.moon.up && now - d.touched > IDLE_MS { d.moon.rise(false, now) }
+    if d.moon.up {
+        d.moon.show(mut d.canvas, mut d.os)
+        if d.moon.called { show_pointer(mut d.canvas, d.pointer) }
+        d.screen.present(d.canvas)
+        return true
+    }
 
     let focus = if d.top() is .Some(i) { d.windows[i].id } else { 0 }
     let changed = focus != d.focused

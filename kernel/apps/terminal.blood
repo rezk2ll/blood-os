@@ -165,6 +165,7 @@ priv fn Terminal.act(mut t: Terminal, act: shell.Act, mut os: Os) needs { Cpu } 
         .PowerOff => os.requests.push(.PowerOff)
         .Crash => { let _ = t.lines[t.lines.len()].len() }
         .Rite => os.requests.push(.Rite)
+        .Moon => os.requests.push(.Moon)
     }
 }
 

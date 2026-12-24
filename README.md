@@ -30,6 +30,7 @@ Files you save inside Blood OS live in the image and survive a rebuild. Delete t
 - An editor, a file browser and a drum machine.
 - Two ways to waste time: `bath`, a tank to pour blood into, and `leech`, a snake that drinks.
 - A network stack (ARP, DHCP, DNS, TCP, HTTP) and a web browser on top of it.
+- A moon that rises when you leave the desk alone, in tonight's phase.
 - A crash screen that says what went wrong. Type `crash` to see it.
 
 It also hides a few things. Its [parent website](https://blood-lang.org) does too.
