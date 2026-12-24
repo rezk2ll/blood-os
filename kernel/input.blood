@@ -24,13 +24,14 @@ pub struct Input {
     shift: bool
     ctrl: bool
     alt: bool
-    caps: bool
+    /// The right alt key.
+    third: bool
+    hand: hand.Hand
+    /// The country `hand` is set to.
+    keys: str
     packet: Vec<u8>
     packet_size: u64
 }
-
-const PLAIN: str = "\0\01234567890-=\0\0qwertyuiop[]\0\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 "
-const SHIFTED: str = "\0\0!@#$%^&*()_+\0\0QWERTYUIOP{}\0\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 "
 
 priv fn settle(full: bool) needs { Cpu } {
     for _ in 0..100000u64 {
@@ -69,7 +70,7 @@ pub fn Input.start() -> Input needs { Cpu } {
     Cpu.sti()
     Input {
         key_tail: Cpu.peek32(KEY_HEAD), mouse_tail: Cpu.peek32(MOUSE_HEAD),
-        extended: false, shift: false, ctrl: false, alt: false, caps: false,
+        extended: false, shift: false, ctrl: false, alt: false, third: false, hand: hand.Hand.new(), keys: "",
         packet: [], packet_size: if wheel { 4 } else { 3 },
     }
 }
@@ -79,8 +80,9 @@ pub fn Input.poll(mut in_: Input, mut desk: Desk) needs { Cpu } {
     while in_.key_tail != head {
         let code = Cpu.peek8(KEY_RING + (in_.key_tail & 0xfff).to_u64())
         in_.key_tail = in_.key_tail.wrapping_add(1)
-        if in_.decode(code) is .Some(press) { desk.key(press) }
+        for press in in_.decode(code) { desk.key(press) }
     }
+    if in_.keys != desk.os.settings.keys { in_.keys = desk.os.settings.keys.clone(); in_.hand.wear(in_.keys) }
     let mouse_head = Cpu.peek32(MOUSE_HEAD)
     while in_.mouse_tail != mouse_head {
         let v = Cpu.peek8(MOUSE_RING + (in_.mouse_tail & 0xfff).to_u64())
@@ -103,36 +105,50 @@ pub fn Input.poll(mut in_: Input, mut desk: Desk) needs { Cpu } {
     }
 }
 
-priv fn Input.decode(mut in_: Input, code: u8) -> Option<KeyPress> {
-    if code == 0xe0 { in_.extended = true; return .None }
+// One key is usually one press, but a dead key gives none, and two when its accent fits nothing.
+priv fn Input.decode(mut in_: Input, code: u8) -> Vec<KeyPress> {
+    if code == 0xe0 { in_.extended = true; return [] }
     let extended = in_.extended
     in_.extended = false
     let down = code & 0x80 == 0
     let k = code & 0x7f
     if k == 0x2a || k == 0x36 {
         if !extended { in_.shift = down }
-        return .None
+        return []
     }
-    if k == 0x1d { in_.ctrl = down; return .None }
-    if k == 0x38 { in_.alt = down; return .None }
-    if k == 0x3a { if down { in_.caps = !in_.caps }; return .None }
-    let key: Key = match k {
-        0x1c => .Enter, 0x0e => .Backspace, 0x0f => .Tab, 0x01 => .Escape,
-        0x48 => .Up, 0x50 => .Down, 0x4b => .Left, 0x4d => .Right,
-        0x47 => .Home, 0x4f => .End, 0x49 => .PageUp, 0x51 => .PageDown, 0x53 => .Delete,
-        0x5b | 0x5c => .Super,
-        0x57 => .F { n: 11 }, 0x58 => .F { n: 12 },
-        _ => in_.character(k),
+    if k == 0x1d { in_.ctrl = down; return [] }
+    if k == 0x38 { if extended { in_.third = down } else { in_.alt = down }; return [] }
+    if k == 0x3a { if down { in_.hand.caps = !in_.hand.caps }; return [] }
+    // The pause key sends control and num lock together.
+    if k == 0x45 { if down && !in_.ctrl { in_.hand.digits = !in_.hand.digits }; return [] }
+    let digit = if extended { 0 } else { in_.hand.digit(k) }
+    let key: Key = if digit != 0 { .Char { c: digit } } else {
+        match k {
+            0x1c => .Enter, 0x0e => .Backspace, 0x0f => .Tab, 0x01 => .Escape,
+            0x48 => .Up, 0x50 => .Down, 0x4b => .Left, 0x4d => .Right,
+            0x47 => .Home, 0x4f => .End, 0x49 => .PageUp, 0x51 => .PageDown, 0x53 => .Delete,
+            0x5b | 0x5c => .Super,
+            0x57 => .F { n: 11 }, 0x58 => .F { n: 12 },
+            n if n >= 0x3b && n <= 0x44 => .F { n: n.to_u64() - 0x3a },
+            _ => if extended { beyond(k) } else { return in_.written(k, down) },
+        }
     }
-    .Some(KeyPress { key, down, shift: in_.shift, ctrl: in_.ctrl, alt: in_.alt })
+    [KeyPress { key, down, shift: in_.shift, ctrl: in_.ctrl, alt: in_.alt }]
 }
 
-priv fn Input.character(in_: Input, k: u8) -> Key {
-    let at = k.to_u64()
-    if k >= 0x3b && k <= 0x44 { return .F { n: at - 0x3a } }
-    if at >= PLAIN.len() { return .Other }
-    let c = PLAIN.byte(at)
-    let letter = c >= 'a' && c <= 'z'
-    if in_.shift != (in_.caps && letter) { c = SHIFTED.byte(at) }
-    if c == 0 { .Other } else { .Char { c: c.to_u32() } }
+// Keys newer than the PC of 1981: the keypad's slash, and the volume keys.
+priv fn beyond(k: u8) -> Key {
+    match k { 0x35 => .Char { c: '/' }, 0x2e => .F { n: 9 }, 0x30 => .F { n: 10 }, _ => .Other }
+}
+
+priv fn Input.written(mut in_: Input, k: u8, down: bool) -> Vec<KeyPress> {
+    // US keyboards have a second alt where others write a third sign.
+    let alt = in_.alt || in_.third && !in_.hand.has_third()
+    let third = in_.third && !alt
+    let all: Vec<u32> = []
+    // Shortcuts and releases want the key itself, whatever accent is waiting.
+    if in_.ctrl || alt || !down { all.push(in_.hand.letter(k, in_.shift, third)) } else { all = in_.hand.press(k, in_.shift, third) }
+    let out: Vec<KeyPress> = []
+    for c in all { if c != 0 { out.push(KeyPress { key: .Char { c }, down, shift: in_.shift, ctrl: in_.ctrl, alt }) } }
+    out
 }

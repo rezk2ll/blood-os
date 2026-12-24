@@ -69,7 +69,7 @@ priv fn facts() -> shell.Facts needs { Cpu } {
     shell.Facts {
         now: unix_time(), date: "${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}:${two(t.minute)}:${two(t.second)}",
         uptime: span_text(now_ms()), processor: cpu_name(), screen: "${screen.w}x${screen.h}",
-        memory: "${m.live / 1048576} MiB held of ${m.total / 1048576} MiB", tools, network: "",
+        memory: "${m.live / 1048576} MiB held of ${m.total / 1048576} MiB", tools, network: "", keyboards: hand.names(),
     }
 }
 
@@ -115,10 +115,10 @@ priv fn Terminal.type_key(mut t: Terminal, press: KeyPress, mut os: Os) needs { 
             if c == 'e' { t.at = t.input.len() }
             if c == 'v' { t.insert(os.clip) }
         }
-        .Backspace => { if t.at > 0 { t.input = "${t.input[..t.at - 1]}${t.input[t.at..]}"; t.at -= 1 } }
-        .Delete => { if t.at < t.input.len() { t.input = "${t.input[..t.at]}${t.input[t.at + 1..]}" } }
-        .Left => { if t.at > 0 { t.at -= 1 } }
-        .Right => { if t.at < t.input.len() { t.at += 1 } }
+        .Backspace => { let to = shell.left_of(t.input, t.at); t.input = "${t.input[..to]}${t.input[t.at..]}"; t.at = to }
+        .Delete => t.input = "${t.input[..t.at]}${t.input[shell.right_of(t.input, t.at)..]}"
+        .Left => t.at = shell.left_of(t.input, t.at)
+        .Right => t.at = shell.right_of(t.input, t.at)
         .Home => t.at = 0
         .End => t.at = t.input.len()
         .Up => { if t.recall > 0 { t.recall_line(t.recall - 1) } }
@@ -160,6 +160,7 @@ priv fn Terminal.act(mut t: Terminal, act: shell.Act, mut os: Os) needs { Cpu } 
         .Ping { host } => {
             try { t.asked(os.cable.stack.ping(host)?) } catch { net.Refused { why } => t.print("${shell.RED}$why${shell.PLAIN}") }
         }
+        .Retune => os.tune()
         .Reboot => os.requests.push(.Reboot)
         .PowerOff => os.requests.push(.PowerOff)
         .Crash => { let _ = t.lines[t.lines.len()].len() }
@@ -209,7 +210,7 @@ priv fn Terminal.draw(mut t: Terminal, mut c: draw.Canvas, mut os: Os) {
     let y = 8 + (std.num.min(shown, total) + t.back) * ROW - rows_of("$live ", cols) * ROW
     draw_line(live, 12, y, cols, cell, mut c, mut os)
     if t.blink % 2 == 0 {
-        let col = visible(prompt) + t.at
+        let col = visible(prompt) + visible(t.input[..t.at])
         c.shade(draw.rect(12 + (col % cols).to_i64() * cell / 32, y + (col / cols).to_i64() * ROW, cell / 32 + 1, ROW - 2), BLOOD, 190)
     }
     let i = t.lines.len()

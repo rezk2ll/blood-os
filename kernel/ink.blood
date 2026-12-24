@@ -4,6 +4,8 @@ namespace kernel
 pub struct Ink {
     canvas: draw.Canvas
     ripples: Vec<Ripple>
+    /// The wallpaper already painted when it does not move, or empty.
+    dried: str
 }
 
 @derive(Copy)
@@ -16,7 +18,15 @@ pub fn forget_first<T>(mut v: Vec<T>) {
     try { let _ = v.remove(0)? } catch { std.NotFound { .. } => {} }
 }
 
-pub fn Ink.new(w: i64, h: i64) -> Ink { Ink { canvas: draw.Canvas.new(w, h, INK), ripples: [] } }
+pub fn Ink.new(w: i64, h: i64) -> Ink { Ink { canvas: draw.Canvas.new(w, h, INK), ripples: [], dried: "" } }
+
+/// Paints this frame of the wallpaper: flowing, still, or black.
+pub fn Ink.paint(mut ink: Ink, wallpaper: str, now: u64) {
+    if wallpaper == "black" { ink.ripples.clear() }
+    if ink.dried == wallpaper && ink.ripples.len() == 0 { return }
+    if wallpaper == "black" { ink.canvas.fill(ink.canvas.bounds(), INK) } else { ink.flow(now, wallpaper == "still") }
+    ink.dried = if wallpaper == "flowing" || ink.ripples.len() > 0 { "" } else { wallpaper.clone() }
+}
 
 pub fn Ink.splash(mut ink: Ink, x: i64, y: i64, now: u64) {
     if ink.ripples.len() > 5 { forget_first(mut ink.ripples) }
@@ -40,10 +50,10 @@ const BAYER: [f32; 64] = [
 ]
 
 @overflow(wrap)
-pub fn Ink.flow(mut ink: Ink, now: u64) {
+pub fn Ink.flow(mut ink: Ink, now: u64, still: bool) {
     let w = ink.canvas.w / CELL
     let h = ink.canvas.h / CELL
-    let time = (now % 4000000).to_f32() * 0.001
+    let time = if still { 20.0 } else { (now % 4000000).to_f32() * 0.001 }
     while ink.ripples.len() > 0 && now - ink.ripples[0].born > 5000 { forget_first(mut ink.ripples) }
     let lanes = std.simd.f32x8.from_array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
     let line: Vec<u32> = Vec.filled((ink.canvas.w + 32).to_u64(), INK)

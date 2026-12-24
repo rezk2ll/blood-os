@@ -42,14 +42,16 @@ pub struct Desk {
 pub fn Desk.new(move screen: Screen) -> Desk needs { Cpu } {
     let w = screen.w
     let h = screen.h
-    Desk {
+    let d = Desk {
         running: true, canvas: draw.Canvas.new(w, h, INK), ink: Ink.new(w, h), drips: Drips.new(), screen,
-        os: Os { type_: load_type(), files: Files.mount(), sound: Speaker.start(), cable: Cable.plug(), clip: "", now: now_ms(), fps: 0, redraw: false, requests: [] },
+        os: Os { type_: load_type(), files: Files.mount(), sound: Speaker.start(), cable: Cable.plug(), settings: shell.Settings.new(), clip: "", now: now_ms(), fps: 0, redraw: false, requests: [] },
         windows: [], next_id: 1, focused: 0, grab: .Nothing, drawer: Drawer.new(), rite: .None, held: (false, false),
         moon: Moon.new(), touched: now_ms(),
         pointer: Pointer { x: w / 2, y: h / 2, left: false, right: false, wheel: 0 },
         notice: "", notice_at: 0, title_click: 0, born: now_ms(), greeted: false, next_frame: 0, frames: 0, second: 0,
     }
+    d.os.tune()
+    d
 }
 
 priv fn Desk.top(d: Desk) -> Option<u64> {
@@ -143,10 +145,10 @@ pub fn Desk.key(mut d: Desk, press: KeyPress) needs { Cpu } {
         return
     }
     if press.down && press.key is .F { n: 9 | 10 } {
-        let step: f32 = if press.key is .F { n: 9 } { -0.1 } else { 0.1 }
-        d.os.sound.mixer.volume = std.num.clamp(d.os.sound.mixer.volume + step, 0.0, 1.0)
+        d.os.settings.turn("volume", press.key is .F { n: 10 }, [])
+        d.os.keep_settings()
         d.os.sound.mixer.now(.Drip, 520.0, 0.8)
-        d.os.requests.push(.Say { text: "volume ${(d.os.sound.mixer.volume * 100.0 + 0.5).to_i64()}%" })
+        d.os.requests.push(.Say { text: "volume ${d.os.settings.volume}%" })
         return
     }
     if press.key is .Super {
@@ -337,7 +339,7 @@ pub fn Desk.frame(mut d: Desk) -> bool needs { Cpu } {
     let focus = if d.top() is .Some(i) { d.windows[i].id } else { 0 }
     let changed = focus != d.focused
     d.focused = focus
-    d.ink.flow(now)
+    d.ink.paint(d.os.settings.wallpaper, now)
     d.canvas.blit(0, 0, d.ink.canvas, 256)
     let mark = d.screen.h / 5
     let wide = d.os.type_.width(HEAVY, mark.to_u64(), "BLOOD")

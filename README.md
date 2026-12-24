@@ -31,6 +31,7 @@ Files you save inside Blood OS live in the image and survive a rebuild. Delete t
 - An editor, a file browser and a drum machine.
 - Two ways to waste time: `bath`, a tank to pour blood into, and `leech`, a snake that drinks.
 - A network stack (ARP, DHCP, DNS, TCP, TLS, HTTP) and a web browser on top of it. Type words instead of an address and it asks [DuckDuckGo](https://duckduckgo.com).
+- Settings for the volume, the time zone, the wallpaper and the keyboard (US, UK, French or German, with dead keys). They live in `/home/settings.txt`.
 - A moon that rises when you leave the desk alone, in tonight's phase.
 - A crash screen that says what went wrong. Type `crash` to see it.
 
@@ -79,6 +80,7 @@ The parts that do not touch hardware are separate packages, so their tests run o
 - `net`: the network protocols
 - `page`: the HTML reader
 - `pen`: selections, undo and search for the editor
+- `hand`: keyboard layouts
 
 Everything runs in one address space on one core, with no user mode. Blood checks bounds and ownership when it compiles and when it runs, and that is all the isolation there is.
 

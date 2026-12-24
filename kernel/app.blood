@@ -28,6 +28,7 @@ pub struct Os {
     files: Files
     sound: Speaker
     cable: Cable
+    settings: shell.Settings
     clip: str
     now: u64
     fps: u64
@@ -35,10 +36,28 @@ pub struct Os {
     requests: Vec<Request>
 }
 
-@derive(Copy, Eq)
-pub enum Tool { Terminal, Files, Editor, Browser, Drums, Bath, Leech, Vitals, About }
+/// Reads the settings file and does what it says.
+pub fn Os.tune(mut os: Os) needs { Cpu } {
+    os.settings = shell.load_settings(os.files.fs, hand.names())
+    os.apply()
+}
 
-const TOOLS: [Tool; 9] = [.Terminal, .Files, .Editor, .Browser, .Drums, .Bath, .Leech, .Vitals, .About]
+priv fn Os.apply(mut os: Os) needs { Cpu } {
+    os.sound.mixer.volume = os.settings.volume.to_f32() / 100.0
+    Cpu.poke32(ZONE, (os.settings.zone + ZONE_BIAS.to_i64()).to_u32())
+}
+
+/// Does what the settings say, and remembers them.
+pub fn Os.keep_settings(mut os: Os) needs { Cpu } {
+    os.apply()
+    try { os.settings.save(mut os.files.fs, unix_time())? } catch { vein.Refused { why } => os.requests.push(.Say { text: why }) }
+    os.files.sync()
+}
+
+@derive(Copy, Eq)
+pub enum Tool { Terminal, Files, Editor, Browser, Drums, Bath, Leech, Vitals, Settings, About }
+
+const TOOLS: [Tool; 10] = [.Terminal, .Files, .Editor, .Browser, .Drums, .Bath, .Leech, .Vitals, .Settings, .About]
 
 pub fn Tool.name(t: Tool) -> str {
     match t {
@@ -50,6 +69,7 @@ pub fn Tool.name(t: Tool) -> str {
         .Bath => "bath"
         .Leech => "leech"
         .Vitals => "vitals"
+        .Settings => "settings"
         .About => "about"
     }
 }
@@ -64,6 +84,7 @@ pub fn Tool.blurb(t: Tool) -> str {
         .Bath => "pour, and watch it settle"
         .Leech => "thirsty, and it only grows"
         .Vitals => "memory, frames and pulse"
+        .Settings => "keyboard, clock, volume"
         .About => "what runs in these veins"
     }
 }
@@ -78,6 +99,7 @@ pub fn Tool.size(t: Tool) -> (i64, i64) {
         .Bath => (720, 500)
         .Leech => (660, 460)
         .Vitals => (460, 330)
+        .Settings => (560, 370)
         .About => (520, 380)
     }
 }
@@ -91,6 +113,7 @@ pub enum App {
     Bath(Bath)
     Leech(Leech)
     Vitals(Vitals)
+    Settings(Tuning)
     About(About)
 }
 
@@ -104,6 +127,7 @@ pub fn Tool.launch(t: Tool, path: str, mut os: Os) -> App needs { Cpu } {
         .Bath => .Bath(Bath.new())
         .Leech => .Leech(Leech.new(os))
         .Vitals => .Vitals(Vitals.new())
+        .Settings => .Settings(Tuning.new())
         .About => .About(About.new())
     }
 }
@@ -121,6 +145,7 @@ pub fn App.on(mut app: App, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cp
         .Bath(a) => { a.on(e, mut c, mut os); app = .Bath(move a) }
         .Leech(a) => { a.on(e, mut c, mut os); app = .Leech(move a) }
         .Vitals(a) => { a.on(e, mut c, mut os); app = .Vitals(move a) }
+        .Settings(a) => { a.on(e, mut c, mut os); app = .Settings(move a) }
         .About(a) => { a.on(e, mut c, mut os); app = .About(move a) }
     }
 }

@@ -1,0 +1,112 @@
+namespace hand
+
+/// One country's keys. Each level names, in the order of `PLACES`, what a key writes; a space means nothing.
+priv struct Layout { name: str, plain: str, shifted: str, third: str, dead: str }
+
+/// Scan codes from the top left: the digits row, three rows of letters, and the key a US keyboard lacks.
+const PLACES: [u8; 48] = [
+    0x29, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
+    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b,
+    0x1e, 0x1f, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2b,
+    0x56, 0x2c, 0x2d, 0x2e, 0x2f, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35,
+]
+
+const LAYOUTS: [Layout; 4] = [
+    Layout {
+        name: "us", dead: "", third: ""
+        plain: "`1234567890-=qwertyuiop[]asdfghjkl;'\\\\zxcvbnm,./"
+        shifted: "~!@#$$%^&*()_+QWERTYUIOP{}ASDFGHJKL:\"||ZXCVBNM<>?"
+    },
+    Layout {
+        name: "uk", dead: "", third: "    €"
+        plain: "`1234567890-=qwertyuiop[]asdfghjkl;'#\\zxcvbnm,./"
+        shifted: "¬!\"£$$%^&*()_+QWERTYUIOP{}ASDFGHJKL:@~|ZXCVBNM<>?"
+    },
+    Layout {
+        name: "fr", dead: "^¨"
+        plain: "²&é\"'(-è_çà)=azertyuiop^$$qsdfghjklmù*<wxcvbn,;:!"
+        shifted: " 1234567890°+AZERTYUIOP¨£QSDFGHJKLM%µ>WXCVBN?./§"
+        third: "  ~#{[|`\\^@]}  €        ¤"
+    },
+    Layout {
+        name: "de", dead: "^´`"
+        plain: "^1234567890ß´qwertzuiopü+asdfghjklöä#<yxcvbnm,.-"
+        shifted: "°!\"§$$%&/()=?`QWERTZUIOPÜ*ASDFGHJKLÖÄ'>YXCVBNM;:_"
+        third: "  ²³   {[]}\\ @ €        ~            |      µ"
+    },
+]
+
+/// A dead key, then the letters it changes, each followed by what it becomes.
+const MARKS: [(str, str); 4] = [
+    ("^", "aâeêiîoôuûAÂEÊIÎOÔUÛ"), ("¨", "aäeëiïoöuüyÿAÄEËIÏOÖUÜ"),
+    ("´", "aáeéiíoóuúyýAÁEÉIÍOÓUÚYÝ"), ("`", "aàeèiìoòuùAÀEÈIÌOÒUÙ"),
+]
+
+const KEYPAD: str = "789-456+1230."
+
+pub struct Hand { layout: u64, caps: bool, digits: bool, waiting: u32 }
+
+pub fn Hand.new() -> Hand { Hand { layout: 0, caps: false, digits: true, waiting: 0 } }
+
+pub fn names() -> Vec<str> {
+    let out: Vec<str> = []
+    for l in LAYOUTS { out.push(l.name.clone()) }
+    out
+}
+
+/// Switches to a country; one it does not know changes nothing.
+pub fn Hand.wear(mut h: Hand, name: str) {
+    h.waiting = 0
+    for i in 0..LAYOUTS.len() { if LAYOUTS[i].name == name { h.layout = i } }
+}
+
+/// Whether the right alt key writes signs of its own.
+pub fn Hand.has_third(h: Hand) -> bool { LAYOUTS[h.layout].third != "" }
+
+priv fn nth(s: str, n: u64) -> u32 {
+    let i: u64 = 0
+    for ch in s.chars() { let c: u32 = ch; if i == n { return if c == 32 { 0 } else { c } }; i += 1 }
+    0
+}
+
+priv fn is_in(s: str, c: u32) -> bool {
+    for ch in s.chars() { let k: u32 = ch; if k == c { return true } }
+    false
+}
+
+/// What the key at `code` stands for alone, or 0. Letters come out small unless `shift` is held.
+pub fn Hand.letter(h: Hand, code: u8, shift: bool, third: bool) -> u32 {
+    if code == 0x39 { return 32 }
+    if code == 0x37 { return '*' }
+    let at = for i in 0..PLACES.len() { if PLACES[i] == code { break i } } else { return 0 }
+    if third { return nth(LAYOUTS[h.layout].third, at) }
+    let small = nth(LAYOUTS[h.layout].plain, at)
+    let big = nth(LAYOUTS[h.layout].shifted, at)
+    // Caps lock only turns letters, so digits and accents stay where they are.
+    let turns = small >= 'a' && small <= 'z' || small >= 0xe0 && small < 0xff && big + 32 == small
+    if shift != (h.caps && turns) { big } else { small }
+}
+
+/// The keypad's digit for a scan code while num lock is on, or 0.
+pub fn Hand.digit(h: Hand, code: u8) -> u32 {
+    if !h.digits || code < 0x47 || code > 0x53 { return 0 }
+    KEYPAD.byte((code - 0x47).to_u64()).to_u32()
+}
+
+/// What pressing the key writes: nothing for a dead key, two letters when a mark finds nothing to sit on.
+pub fn Hand.press(mut h: Hand, code: u8, shift: bool, third: bool) -> Vec<u32> {
+    let c = h.letter(code, shift, third)
+    if c == 0 { return [] }
+    let mark = std.mem.replace(mut h.waiting, 0)
+    if mark == 0 {
+        if !third && is_in(LAYOUTS[h.layout].dead, c) { h.waiting = c; return [] }
+        return [c]
+    }
+    if c == 32 || c == mark { return [mark] }
+    for m in MARKS {
+        if nth(m.0, 0) != mark { continue }
+        let i: u64 = 0
+        while nth(m.1, i) != 0 { if nth(m.1, i) == c { return [nth(m.1, i + 1)] }; i += 2 }
+    }
+    [mark, c]
+}

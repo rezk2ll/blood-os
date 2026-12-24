@@ -68,7 +68,7 @@ priv fn Finder.key(mut f: Finder, press: KeyPress, count: u64, mut os: Os) needs
 priv fn Finder.name_key(mut f: Finder, name: str, press: KeyPress, mut os: Os) needs { Cpu } {
     match press.key {
         .Char { c } => { let longer = name.clone(); longer.push_scalar(c); f.naming = .Some(longer) }
-        .Backspace => f.naming = .Some(name[..std.num.max(name.len(), 1) - 1].clone())
+        .Backspace => f.naming = .Some(name[..shell.left_of(name, name.len())].clone())
         .Escape => f.naming = .None
         .Enter => {
             f.naming = .None

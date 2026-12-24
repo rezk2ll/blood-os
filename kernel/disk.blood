@@ -93,16 +93,6 @@ pub fn Files.sync(mut f: Files) needs { Cpu } {
     f.fs.writes.clear()
 }
 
-/// Seconds since 1970, from the battery clock.
-pub fn unix_time() -> u64 needs { Cpu } {
-    let t = today()
-    // Counting years from March puts the leap day last.
-    let y = if t.month <= 2 { t.year - 1 } else { t.year }
-    let m = (t.month + 9) % 12
-    let days = y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + t.day - 1 - 719468
-    days * 86400 + t.hour * 3600 + t.minute * 60 + t.second
-}
-
 priv fn Files.seed(mut f: Files) needs { Cpu } {
     let now = unix_time()
     try {

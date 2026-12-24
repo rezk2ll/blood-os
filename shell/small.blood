@@ -1,0 +1,39 @@
+namespace shell
+
+@derive(Copy, Eq)
+pub struct Date { year: u64, month: u64, day: u64, hour: u64, minute: u64, second: u64 }
+
+/// Seconds since 1970 on this date.
+pub fn seconds_of(t: Date) -> u64 {
+    // Counting years from March puts the leap day last.
+    let y = if t.month <= 2 { t.year - 1 } else { t.year }
+    let m = (t.month + 9) % 12
+    let days = y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + t.day - 1 - 719468
+    days * 86400 + t.hour * 3600 + t.minute * 60 + t.second
+}
+
+pub fn date_of(seconds: u64) -> Date {
+    let days = seconds / 86400 + 719468
+    let era = days / 146097
+    let left = days % 146097
+    let y = (left - left / 1460 + left / 36524 - left / 146096) / 365
+    let rest = left - (y * 365 + y / 4 - y / 100)
+    let m = (rest * 5 + 2) / 153
+    let month = if m < 10 { m + 3 } else { m - 9 }
+    let s = seconds % 86400
+    Date { year: era * 400 + y + if month <= 2 { 1 } else { 0 }, month, day: rest - (m * 153 + 2) / 5 + 1, hour: s / 3600, minute: s / 60 % 60, second: s % 60 }
+}
+
+/// Where the character before `at` starts.
+pub fn left_of(s: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 { i -= 1; if s.byte(i) & 0xc0 != 0x80 { break } }
+    i
+}
+
+/// Where the character after `at` starts.
+pub fn right_of(s: str, at: u64) -> u64 {
+    let i = std.num.min(at + 1, s.len())
+    while i < s.len() && s.byte(i) & 0xc0 == 0x80 { i += 1 }
+    i
+}

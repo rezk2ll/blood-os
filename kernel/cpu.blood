@@ -40,6 +40,9 @@ const LOG_LEN: u64 = 0x40028
 const HEAP_NEXT: u64 = 0x40040
 const HEAP_END: u64 = 0x40048
 const HEAP_LIVE: u64 = 0x40050
+/// Minutes ahead of UTC plus `ZONE_BIAS`, or 0 before the settings are read.
+const ZONE: u64 = 0x40058
+const ZONE_BIAS: u64 = 1440
 const FAULT: u64 = 0x40800
 
 const COM1: u16 = 0x3f8

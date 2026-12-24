@@ -164,6 +164,7 @@ priv fn Editor.save(mut ed: Editor, mut os: Os) needs { Cpu } {
         os.files.fs.write(ed.path, ed.text.string(), unix_time())?
         os.files.sync()
         ed.text.dirty = false
+        if ed.path == shell.SETTINGS_AT { os.tune() }
         os.requests.push(.Say { text: "saved ${ed.path}" })
     } catch { vein.Refused { why } => os.requests.push(.Say { text: why }) }
 }

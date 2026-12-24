@@ -1,0 +1,5 @@
+/// What the keys of a PC keyboard write, for a few countries. Pure, so it tests on any host.
+Package {
+    name: "hand"
+    caps: []
+}

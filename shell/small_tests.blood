@@ -1,0 +1,21 @@
+namespace shell
+
+test "dates go there and back" {
+    assert date_of(0) == Date { year: 1970, month: 1, day: 1, hour: 0, minute: 0, second: 0 }
+    assert date_of(951782399) == Date { year: 2000, month: 2, day: 28, hour: 23, minute: 59, second: 59 }
+    assert date_of(951782400) == Date { year: 2000, month: 2, day: 29, hour: 0, minute: 0, second: 0 }
+    assert date_of(1798761599) == Date { year: 2026, month: 12, day: 31, hour: 23, minute: 59, second: 59 }
+    let t: u64 = 0
+    while t < 9000000000 { assert seconds_of(date_of(t)) == t; t += 7654321 }
+}
+
+test "moving over letters of several bytes" {
+    let s = "aé€b"
+    assert right_of(s, 0) == 1
+    assert right_of(s, 1) == 3
+    assert right_of(s, 3) == 6
+    assert right_of(s, 7) == 7
+    assert left_of(s, 6) == 3
+    assert left_of(s, 3) == 1
+    assert left_of(s, 0) == 0
+}

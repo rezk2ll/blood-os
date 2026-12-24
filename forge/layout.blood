@@ -37,6 +37,7 @@ pub const RANDOM: u64 = 0x30
 pub const HEAP_NEXT: u64 = 0x40
 pub const HEAP_END: u64 = 0x48
 pub const HEAP_LIVE: u64 = 0x50
+// 0x58 holds the kernel's time zone.
 pub const FREE_LISTS: u64 = 0x100
 /// Vector, error code, rip, cs, flags, rsp, cr2 and a "set" flag of the last CPU exception.
 pub const FAULT: u64 = 0x800

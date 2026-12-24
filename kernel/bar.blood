@@ -62,11 +62,22 @@ priv fn cmos(at: u8) -> u64 needs { Cpu } {
     (v >> 4) * 10 + (v & 15)
 }
 
-pub struct Date { year: u64, month: u64, day: u64, hour: u64, minute: u64, second: u64 }
+/// Seconds since 1970, from the battery clock, which PCs keep in BCD and this system in UTC.
+pub fn unix_time() -> u64 needs { Cpu } {
+    let last: u64 = 0
+    // A clock read while it ticks over gives nonsense, so two readings in a row have to agree.
+    for _ in 0..5u64 {
+        let now = shell.seconds_of(shell.Date { year: 2000 + cmos(9), month: std.num.clamp(cmos(8), 1, 12), day: std.num.clamp(cmos(7), 1, 31), hour: cmos(4), minute: cmos(2), second: cmos(0) })
+        if now == last { break }
+        last = now
+    }
+    last
+}
 
-/// The battery clock, which PCs keep in BCD.
-pub fn today() -> Date needs { Cpu } {
-    Date { year: 2000 + cmos(9), month: cmos(8), day: cmos(7), hour: cmos(4), minute: cmos(2), second: cmos(0) }
+/// The date and time where the user is.
+pub fn today() -> shell.Date needs { Cpu } {
+    let zone = Cpu.peek32(ZONE).to_u64()
+    shell.date_of(unix_time() + zone * 60 - if zone == 0 { 0 } else { ZONE_BIAS * 60 })
 }
 
 pub fn two(v: u64) -> str { if v < 10 { "0$v" } else { "$v" } }

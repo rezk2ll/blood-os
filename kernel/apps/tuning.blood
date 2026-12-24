@@ -1,0 +1,61 @@
+namespace kernel
+
+/// The settings, one under the other, turned with the arrows or by clicking.
+pub struct Tuning { picked: u64 }
+
+const TUNING_ROW: i64 = 56
+
+pub fn Tuning.new() -> Tuning { Tuning { picked: 0 } }
+
+pub fn Tuning.on(mut t: Tuning, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
+    let rows = os.settings.rows(hand.names())
+    match e {
+        .Draw => { t.draw(rows, mut c, mut os); return }
+        .Press { x, y } => {
+            let at = (y - 66) / TUNING_ROW
+            if y < 66 || at >= rows.len().to_i64() { return }
+            t.picked = at.to_u64()
+            if x > c.w - 250 { t.turn(x > c.w - 137, rows, mut os) }
+        }
+        .Type { press } => {
+            if !press.down { return }
+            match press.key {
+                .Up => { if t.picked > 0 { t.picked -= 1 } }
+                .Down => { if t.picked + 1 < rows.len() { t.picked += 1 } }
+                .Left => t.turn(false, rows, mut os)
+                .Right | .Enter => t.turn(true, rows, mut os)
+                _ => return
+            }
+        }
+        _ => return
+    }
+    os.redraw = true
+}
+
+priv fn Tuning.turn(t: Tuning, on: bool, rows: Vec<(str, str, str)>, mut os: Os) needs { Cpu } {
+    let name = rows[t.picked].0.clone()
+    os.settings.turn(name, on, hand.names())
+    os.keep_settings()
+    if name == "volume" { os.sound.mixer.now(.Drip, 520.0, 0.8) }
+}
+
+priv fn Tuning.draw(t: Tuning, rows: Vec<(str, str, str)>, mut c: draw.Canvas, mut os: Os) {
+    c.fill(c.bounds(), PANEL)
+    c.halftone(draw.rect(0, c.h - 70, c.w, 70), 9, DRIED, 256, { x, y => (y * 256 / 110).to_u32() * (x + 60).to_u32() / 700 })
+    let _ = os.type_.text(mut c, HEAVY, 34, 24, 8, "HOW YOU LIKE IT", BLOOD)
+    for i in 0..rows.len() {
+        let y = 66 + i.to_i64() * TUNING_ROW
+        let on = i == t.picked
+        if on { c.fill(draw.rect(12, y, c.w - 24, TUNING_ROW - 4), RAISED) }
+        let _ = os.type_.text(mut c, BOLD, 15, 28, y + 7, rows[i].0, if on { BLOOD } else { BONE })
+        let _ = os.type_.text(mut c, MONO, 12, 28, y + 29, rows[i].2, MUTED)
+        let _ = os.type_.text(mut c, MONO, 14, c.w - 240, y + 16, "◂", BLOOD)
+        let _ = os.type_.text(mut c, MONO, 14, c.w - 44, y + 16, "▸", BLOOD)
+        let wide = os.type_.width(BOLD, 14, rows[i].1)
+        let _ = os.type_.text(mut c, BOLD, 14, c.w - 137 - wide / 2, y + 12, rows[i].1, BONE)
+        if rows[i].0 == "volume" {
+            c.fill(draw.rect(c.w - 217, y + 38, 160, 3), EDGE)
+            c.fill(draw.rect(c.w - 217, y + 38, os.settings.volume.to_i64() * 160 / 100, 3), BLOOD)
+        } else { scribble(mut c, c.w - 137 - wide / 2, y + 33, wide, if on { BLOOD } else { EDGE }) }
+    }
+}

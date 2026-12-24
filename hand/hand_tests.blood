@@ -1,0 +1,59 @@
+namespace hand
+
+priv fn types(name: str, keys: Vec<(u8, bool, bool)>) -> str {
+    let h = Hand.new()
+    h.wear(name)
+    let out = ""
+    for k in keys { for c in h.press(k.0, k.1, k.2) { out.push_scalar(c) } }
+    out
+}
+
+test "every level covers the keyboard" {
+    for l in LAYOUTS {
+        let (plain, shifted, third): (u64, u64, u64) = (0, 0, 0)
+        for _ in l.plain.chars() { plain += 1 }
+        for _ in l.shifted.chars() { shifted += 1 }
+        for _ in l.third.chars() { third += 1 }
+        assert plain == 48
+        assert shifted == 48
+        assert third <= 48
+    }
+}
+
+// Every letter, digit and sign a program is written with must be on some key.
+test "every keyboard can write code" {
+    for l in LAYOUTS {
+        for c in 33u32..127 { assert is_in(l.plain, c) || is_in(l.shifted, c) || is_in(l.third, c) || l.name == "de" && c == '`' }
+    }
+}
+
+test "countries" {
+    assert types("us", [(0x10, false, false), (0x03, true, false), (0x39, false, false), (0x56, false, false)]) == "q@ \\"
+    assert types("fr", [(0x10, false, false), (0x03, false, false), (0x03, true, false), (0x0b, false, true), (0x35, false, false), (0x12, false, true)]) == "aé2@!€"
+    assert types("de", [(0x15, false, false), (0x2c, false, false), (0x0c, false, false), (0x10, false, true), (0x56, false, true), (0x32, false, true), (0x1b, false, true)]) == "zyß@|µ~"
+    assert types("uk", [(0x04, true, false), (0x28, true, false), (0x05, false, true)]) == "£@€"
+    assert types("nowhere", [(0x10, false, false)]) == "q"
+}
+
+test "dead keys" {
+    let hat: (u8, bool, bool) = (0x1a, false, false)
+    let dots: (u8, bool, bool) = (0x1a, true, false)
+    assert types("fr", [hat, (0x12, false, false), dots, (0x17, false, false)]) == "êï"
+    assert types("fr", [hat, (0x39, false, false), hat, hat, hat, (0x13, false, false)]) == "^^^r"
+    assert types("de", [(0x0d, false, false), (0x12, true, false)]) == "É"
+}
+
+test "caps lock and the keypad" {
+    let h = Hand.new()
+    h.wear("fr")
+    h.caps = true
+    assert h.letter(0x10, false, false) == 'A'
+    assert h.letter(0x10, true, false) == 'a'
+    assert h.letter(0x03, false, false) == 0xe9
+    h.wear("de")
+    assert h.letter(0x1a, false, false) == 0xdc
+    assert h.digit(0x47) == '7'
+    assert h.digit(0x53) == '.'
+    h.digits = false
+    assert h.digit(0x47) == 0
+}
