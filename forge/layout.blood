@@ -23,6 +23,10 @@ pub const PAGING_AT: u64 = 0x70000
 pub const KERNEL_AT: u64 = 0x100000
 pub const BUNDLE_AT: u64 = 0x800000
 pub const STACK_TOP: u64 = 0x1400000
+/// A mebibyte for each core past the first, then the heap.
+pub const CREW_AT: u64 = 0x1400000
+pub const CREW_MOST: u64 = 7
+pub const HEAP_AT: u64 = 0x1c00000
 
 // Offsets inside CPU_DATA.
 pub const TICKS: u64 = 0x00
@@ -31,7 +35,6 @@ pub const MOUSE_HEAD: u64 = 0x0c
 pub const TSC_BASE: u64 = 0x10
 /// Nanoseconds per TSC tick, 32.32 fixed point.
 pub const TSC_SCALE: u64 = 0x18
-pub const ERRNO: u64 = 0x20
 pub const LOG_LEN: u64 = 0x28
 pub const RANDOM: u64 = 0x30
 pub const HEAP_NEXT: u64 = 0x40
@@ -41,6 +44,22 @@ pub const HEAP_LIVE: u64 = 0x50
 pub const FREE_LISTS: u64 = 0x100
 /// Vector, error code, rip, cs, flags, rsp, cr2 and a "set" flag of the last CPU exception.
 pub const FAULT: u64 = 0x800
+// 0x900 is set once the panic screen starts.
+pub const CREW_SEEN: u64 = 0x980
+pub const CREW_READY: u64 = 0x984
+pub const CREW_ENTRY: u64 = 0x988
+pub const HEAP_LOCK: u64 = 0x990
+pub const CREW_LOCK: u64 = 0x994
+/// Cores that sleep until a value changes.
+pub const SLEEPERS: u64 = 0x998
+/// The thread storage every new thread starts from.
+pub const TLS_FROM: u64 = 0x9a0
+pub const TLS_FILE: u64 = 0x9a8
+pub const TLS_WHOLE: u64 = 0x9b0
+
+// Interrupts that cores send each other, past those of the two old controllers.
+pub const WAKE: u64 = 48
+pub const SPURIOUS: u64 = 63
 
 // Disk, in 512-byte sectors.
 pub const STAGE2_LBA: u64 = 1

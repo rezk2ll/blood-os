@@ -1,0 +1,35 @@
+namespace kernel
+
+const APIC_ID: u64 = 0xfee00020
+const APIC_ON: u64 = 0xfee000f0
+const APIC_SEND: u64 = 0xfee00300
+const CREW_SEEN: u64 = 0x40980
+const CREW_READY: u64 = 0x40984
+
+/// Wakes the other cores, which then wait for work from `std.tasks`. Returns how many there are.
+///
+/// Every core starts at the code that `forge/crew.blood` left at 0x8000.
+pub fn wake_crew() -> u32 needs { Cpu } {
+    // Memory reads as all ones where no local controller answers.
+    if Cpu.peek32(APIC_ID) == 0xffffffff { return 0 }
+    Cpu.poke32(APIC_ON, Cpu.peek32(APIC_ON) | 0x100)
+    Cpu.poke32(APIC_SEND, 0xc4500)
+    nap(10)
+    for _ in 0..2u64 {
+        Cpu.poke32(APIC_SEND, 0xc4608)
+        nap(2)
+    }
+    let seen: u32 = 0
+    for _ in 0..20u64 {
+        nap(2)
+        let now = Cpu.peek32(CREW_SEEN)
+        if now == seen && now == Cpu.peek32(CREW_READY) { break }
+        seen = now
+    }
+    Cpu.peek32(CREW_READY)
+}
+
+priv fn nap(ms: u64) needs { Cpu } {
+    let end = now_ms() + ms
+    while now_ms() < end { Cpu.wait() }
+}

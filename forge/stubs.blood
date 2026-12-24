@@ -8,9 +8,9 @@ const A3: Reg = .Cx
 
 /// Everything below Blood's floor: CPU instructions, interrupt entry, and the few C symbols the
 /// Blood runtime links against.
-pub fn stubs() -> Asm {
+pub fn stubs() -> Asm fails { UndefinedLabel } {
     let a = Asm.new(64, 0)
-    start(mut a)
+    start(mut a)?
     ports(mut a)
     vectors(mut a)
     memory_ops(mut a)
@@ -19,6 +19,7 @@ pub fn stubs() -> Asm {
     console(mut a)
     formatter(mut a)
     system_calls(mut a)
+    crew(mut a)
     a
 }
 
@@ -29,10 +30,11 @@ priv fn entry(mut a: Asm, name: str) {
     a.label(name)
 }
 
-priv fn start(mut a: Asm) {
+priv fn start(mut a: Asm) fails { UndefinedLabel } {
     entry(mut a, "cpu_start")
     a.set(64, .Sp, STACK_TOP)
     descriptor_tables(mut a)
+    prepare_crew(mut a)?
     find_heap(mut a)
     a.call_extern("kmain")
     // An export returns after a trap, with the reason kept for its caller.
@@ -48,6 +50,19 @@ priv fn start(mut a: Asm) {
     a.jump("cpu_dead")
     entry(mut a, "cpu_dead")
     a.cli()
+    // The others stop where they are, one of them maybe holding the heap.
+    a.set(64, .Ax, APIC)
+    a.store_imm(32, at(.Ax, APIC_SEND), TO_OTHERS | SEND_NMI)
+    // Only the first core puts up the panic screen: the runtime of a thread that trapped is of no
+    // more use. It gets here through the interrupt the others send it. Bit 8 of the register
+    // that places the interrupt controller tells it apart.
+    a.label("last_call")
+    a.set(32, .Cx, 0x1b)
+    a.byte(0x0f)
+    a.byte(0x32)
+    a.alu_imm(.And, 32, .Ax, 0x100)
+    a.jump_if(.E, "dead_loop")
+    a.store_imm(32, abs(CPU_DATA + HEAP_LOCK), 0)
     a.set(64, .Sp, STACK_TOP)
     a.call_extern("kpanic")
     a.label("dead_loop")
@@ -56,7 +71,7 @@ priv fn start(mut a: Asm) {
     a.jump("dead_loop")
 }
 
-// The heap runs from the top of the stack to the end of the memory range that holds it.
+// The heap runs from the last core's block to the end of the memory range that holds it.
 priv fn find_heap(mut a: Asm) {
     a.set(32, .Bx, E820_AT)
     a.load_zext(16, .Cx, abs(BOOT_INFO))
@@ -73,10 +88,10 @@ priv fn find_heap(mut a: Asm) {
     a.jump_if(.Ne, "heap_next")
     a.alu_imm(.Cmp, 64, .Ax, STACK_TOP)
     a.jump_if(.A, "heap_next")
-    a.alu_imm(.Cmp, 64, .Dx, STACK_TOP)
+    a.alu_imm(.Cmp, 64, .Dx, HEAP_AT)
     a.jump_if(.Be, "heap_next")
     a.store(64, abs(CPU_DATA + HEAP_END), .Dx)
-    a.store_imm(64, abs(CPU_DATA + HEAP_NEXT), STACK_TOP)
+    a.store_imm(64, abs(CPU_DATA + HEAP_NEXT), HEAP_AT)
 }
 
 // GDT with a task segment whose interrupt stacks keep handlers off the kernel's red zone, and an
@@ -120,9 +135,9 @@ priv fn descriptor_tables(mut a: Asm) {
     a.alu_imm(.Add, 64, .Ax, 16)
     a.alu_imm(.Add, 64, .Di, 16)
     a.alu_imm(.Add, 32, .Cx, 1)
-    a.alu_imm(.Cmp, 32, .Cx, 48)
+    a.alu_imm(.Cmp, 32, .Cx, 64)
     a.jump_if(.B, "idt_next")
-    a.store_imm(16, abs(GDT_AT + 0x50), 48 * 16 - 1)
+    a.store_imm(16, abs(GDT_AT + 0x50), 64 * 16 - 1)
     a.store_imm(64, abs(GDT_AT + 0x52), IDT_AT)
     a.lidt(abs(GDT_AT + 0x50))
 }
@@ -210,8 +225,11 @@ priv fn ports(mut a: Asm) {
 
 priv fn vectors(mut a: Asm) {
     entry(mut a, "vector_table")
-    for v in 0..48u64 {
+    for v in 0..64u64 {
         a.align(16)
+        if v >= WAKE { a.jump(if v == SPURIOUS { "irq_spurious" } else { "irq_wake" }); continue }
+        // Another core is dead, and with it the machine.
+        if v == 2 { a.jump("last_call"); continue }
         let has_error = v == 8 || (v >= 10 && v <= 14) || v == 17 || v == 21
         if v < 32 && !has_error { a.push_imm(0) }
         if v < 32 { a.push_imm(v) }
@@ -252,6 +270,14 @@ priv fn vectors(mut a: Asm) {
     ring_push(mut a, MOUSE_HEAD, MOUSE_RING)
     a.pop(.Bx)
     a.jump("high_done")
+
+    a.label("irq_wake")
+    a.push(.Ax)
+    a.set(64, .Ax, APIC)
+    a.store_imm(32, at(.Ax, APIC_DONE), 0)
+    a.pop(.Ax)
+    a.label("irq_spurious")
+    a.iretq()
 
     a.label("fault")
     for slot in 0..6u64 {
@@ -417,6 +443,10 @@ priv fn allocator(mut a: Asm) {
     a.ret()
 
     entry(mut a, "allocate")
+    a.call("heap_lock")
+    a.call("allocate_alone")
+    a.jump("heap_unlock")
+    a.label("allocate_alone")
     a.lea(.Ax, at(A0, 16 + 63))
     a.alu(.Add, 64, .Ax, A1)
     a.alu_imm(.Sub, 64, .Ax, 64)
@@ -471,10 +501,10 @@ priv fn allocator(mut a: Asm) {
     a.alu(.Xor, 32, .Ax, .Ax)
     a.ret()
 
-    entry(mut a, "munmap")
     entry(mut a, "free")
     a.test(64, A0, A0)
     a.jump_if(.E, "zero")
+    a.call("heap_lock")
     a.load(32, .R8, at(A0, -16))
     a.load(32, .Dx, at(A0, -12))
     a.load(64, .R9, at(A0, -8))
@@ -486,7 +516,7 @@ priv fn allocator(mut a: Asm) {
     a.store(64, at(.R8, 8), .R9)
     a.store(64, at(.Dx, 0), .R8)
     a.alu(.Xor, 32, .Ax, .Ax)
-    a.ret()
+    a.jump("heap_unlock")
 
     entry(mut a, "malloc_usable_size")
     a.load(32, .Ax, at(A0, -16))
@@ -549,12 +579,26 @@ priv fn allocator(mut a: Asm) {
     a.mov(64, .Ax, A0)
     a.alu_imm(.And, 32, A3, 0x10)
     a.jump_if(.Ne, "copy_done")
+    // The runtime asks for more than a mebibyte to find an aligned one inside, and then unmaps
+    // the rest. It gets the alignment at once, so there is only an end to ignore below.
     a.mov(64, A0, A1)
     a.set(32, A1, 4096)
+    a.alu_imm(.Cmp, 64, A0, 0x100000)
+    a.jump_if(.B, "map_aligned")
+    a.set(32, A1, 0x100000)
+    a.label("map_aligned")
     a.call("allocate_zeroed")
     a.test(64, .Ax, .Ax)
-    a.jump_if(.Ne, "copy_done")
-    a.jump("minus_one")
+    a.jump_if(.E, "minus_one")
+    a.store(64, at(.Ax, -24), .Ax)
+    a.ret()
+
+    // Only the start of a mapping carries its own address.
+    entry(mut a, "munmap")
+    a.alu_load(.Cmp, 64, A0, at(A0, -24))
+    a.jump_if(.Ne, "zero")
+    a.store_imm(64, at(A0, -24), 0)
+    a.jump("free")
 }
 
 priv fn jumps(mut a: Asm) {
@@ -783,12 +827,7 @@ priv fn formatter(mut a: Asm) {
     a.jump("format_next")
 }
 
-const THREADS: [str; 15] = [
-    "clock_gettime", "epoll_ctl", "eventfd", "nanosleep", "pthread_attr_destroy", "pthread_attr_init", "pthread_attr_setguardsize", "pthread_attr_setstacksize",
-    "pthread_create", "pthread_detach", "pthread_getcpuclockid", "pthread_join", "sched_getaffinity", "sysconf", "uname",
-]
-
-// One thread, no files: most of POSIX answers with a constant.
+// No files and no processes: most of POSIX answers with a constant.
 priv fn system_calls(mut a: Asm) {
     for name in ["atexit", "close", "dlerror", "dlsym", "fcntl", "getauxval", "madvise", "mprotect", "pthread_atfork", "pthread_setspecific", "sched_yield", "getenv", "fflush"] {
         entry(mut a, name)
@@ -805,25 +844,19 @@ priv fn system_calls(mut a: Asm) {
     entry(mut a, "getpagesize")
     a.set(32, .Ax, 4096)
     a.ret()
-    entry(mut a, "pthread_self")
-    a.set(32, .Ax, TLS_AT + TLS_SIZE - 0x1000)
-    a.ret()
     entry(mut a, "pthread_key_create")
     a.store_imm(32, at(A0, 0), 0)
     a.alu(.Xor, 32, .Ax, .Ax)
     a.ret()
-    entry(mut a, "__errno_location")
-    a.set(32, .Ax, CPU_DATA + ERRNO)
-    a.ret()
-    // The runtime starts threads to wait on a taken lock, and one core never finds a lock taken.
-    for name in THREADS { entry(mut a, name) }
     for name in ["_exit", "abort"] { entry(mut a, name) }
     a.jump("cpu_dead")
 
-    // syscall(number, ...): only getrandom and gettid mean anything here.
+    // syscall(number, ...): only futex, gettid and getrandom mean anything here.
     entry(mut a, "syscall")
+    a.alu_imm(.Cmp, 64, A0, 202)
+    a.jump_if(.E, "futex")
     a.alu_imm(.Cmp, 64, A0, 186)
-    a.jump_if(.E, "getpid")
+    a.jump_if(.E, "my_thread")
     a.alu_imm(.Cmp, 64, A0, 318)
     a.jump_if(.Ne, "zero")
     a.mov(64, .R8, A2)
@@ -854,7 +887,7 @@ pub fn stub_symbols(a: Asm) -> Vec<str> {
     let public = ["memmove", "memcpy", "memset", "bcmp", "memcmp", "memchr", "strlen", "malloc", "posix_memalign", "munmap", "free", "malloc_usable_size", "realloc", "calloc", "mmap", "_setjmp", "_longjmp", "write", "snprintf", "dprintf", "atexit", "close", "dlerror", "dlsym", "fcntl", "getauxval", "madvise", "mprotect", "pthread_atfork", "pthread_setspecific", "sched_yield", "getenv", "fflush", "read", "open", "fstat", "getpid", "getppid", "getpagesize", "pthread_self", "pthread_key_create", "__errno_location", "_exit", "abort", "syscall", "environ"]
     let out: Vec<str> = []
     for name in a.names {
-        let c_name = for p in public { if p == name { break true } } else { for p in THREADS { if p == name { break true } } else { false } }
+        let c_name = for p in public { if p == name { break true } } else { for p in CREW_CALLS { if p == name { break true } } else { false } }
         if c_name || name.starts_with("cpu_") { out.push(name.clone()) }
     }
     out

@@ -64,7 +64,7 @@ priv fn tool(name: str, args: Vec<str>) needs { std.sys.Process } fails { ToolFa
 priv fn build() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ToolFailed, TooBig, UndefinedLabel, std.sys.IoError } {
     std.sys.Fs.make_dir_all("build")?
     tool("blood", ["build", "kernel", "--emit", "staticlib", "--emit-header", "build/kernel.h", "--rt-prefix", "rt", "-o", "build/libkernel.a"])?
-    let object = write_object(stubs())?
+    let object = write_object(stubs()?)?
     std.sys.Fs.write("build/stubs.o", object)?
     tool("ld.lld", ["-static", "--gc-sections", "-z", "norelro", "-z", "max-page-size=4096", "--image-base=0x100000", "-e", "cpu_start", "-u", "kmain", "-u", "kpanic", "-o", "build/kernel.elf", "build/stubs.o", "build/libkernel.a"])?
     let elf = std.sys.Fs.read("build/kernel.elf")?
@@ -129,7 +129,7 @@ priv fn boot(window: bool) needs { std.sys.Process } fails { ToolFailed, std.sys
     let args: Vec<str> = [
         // QEMU takes the first accelerator that works.
         "-accel", "kvm", "-accel", "tcg",
-        "-machine", "pc", "-m", "512M", "-cpu", "max", "-vga", "std",
+        "-machine", "pc", "-m", "512M", "-cpu", "max", "-smp", "4", "-vga", "std",
         "-drive", "file=build/bloodos.img,format=raw,if=ide,index=0",
         "-nic", "user,model=e1000", "-device", "AC97",
         "-serial", "file:build/serial.log",

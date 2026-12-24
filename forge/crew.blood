@@ -1,0 +1,469 @@
+namespace forge
+
+// The other processor cores, and the thread calls that Blood's task pool makes. A thread is a
+// core: it runs until its function returns, and there is no thread to be had once all are taken.
+
+const APIC: u64 = 0xfee00000
+const APIC_ID: i64 = 0x20
+const APIC_DONE: i64 = 0xb0
+const APIC_ON: i64 = 0xf0
+const APIC_SEND: i64 = 0x300
+const APIC_TIMER: i64 = 0x320
+const APIC_COUNT: i64 = 0x380
+const APIC_DIVIDE: i64 = 0x3e0
+/// To every core but this one.
+const TO_OTHERS: u64 = 0xc4000
+const SEND_NMI: u64 = 0x400
+
+// One block of memory per core.
+const BLOCK_SHIFT: u64 = 20
+const BLOCK: u64 = 1 << BLOCK_SHIFT
+const BLOCK_TSS: u64 = 0x80
+const JOB_STATE: i64 = 0x100
+const JOB_CODE: i64 = 0x108
+const JOB_INPUT: i64 = 0x110
+const JOB_OUTPUT: i64 = 0x118
+const BLOCK_IRQ_STACK: u64 = 0x4000
+const BLOCK_FAULT_STACK: u64 = 0x8000
+const BLOCK_THREAD: u64 = 0x1f000
+
+// What a core is doing. Bit 0 is set while it has a job.
+const IDLE: u64 = 0
+const BUSY: u64 = 1
+const FINISHED: u64 = 2
+/// Busy, and nobody will come for the result.
+const DETACHED: u64 = 3
+
+// Kept behind the thread pointer of every core.
+const MY_ERRNO: u64 = 0x800
+const MY_CORE: u64 = 0x808
+
+const EAGAIN: u64 = 11
+const ETIMEDOUT: u64 = 110
+
+pub const CREW_CALLS: [str; 16] = [
+    "clock_gettime", "epoll_ctl", "eventfd", "getrlimit", "nanosleep", "pthread_attr_destroy", "pthread_attr_init", "pthread_attr_setguardsize", "pthread_attr_setstacksize",
+    "pthread_create", "pthread_detach", "pthread_getcpuclockid", "pthread_join", "sched_getaffinity", "sysconf", "uname",
+]
+
+priv fn pause(mut a: Asm) { a.bytes(b"\xf3\x90") }
+priv fn lock(mut a: Asm) { a.byte(0xf0) }
+
+/// Real mode to long mode for a core that was just woken, on the tables the first one made.
+pub fn wake_up_code() -> Vec<u8> fails { UndefinedLabel } {
+    let a = Asm.new(16, STAGE2_AT)
+    a.cli()
+    a.cld()
+    a.alu(.Xor, 16, .Ax, .Ax)
+    a.load_seg(.Ds, .Ax)
+    a.jump_far(0, "flat", false)
+    a.label("flat")
+    a.lgdt_label("gdt_pointer")
+    a.read_cr(0, .Ax)
+    a.alu_imm(.Or, 32, .Ax, 1)
+    a.write_cr(0, .Ax)
+    a.jump_far(CODE32, "protected", true)
+    a.bits = 32
+    a.label("protected")
+    a.set(16, .Ax, DATA)
+    a.load_seg(.Ds, .Ax)
+    a.load_seg(.Es, .Ax)
+    a.load_seg(.Ss, .Ax)
+    a.read_cr(4, .Ax)
+    a.alu_imm(.Or, 32, .Ax, 0x40620) // what the first core has, XSAVE included
+    a.write_cr(4, .Ax)
+    a.set(32, .Ax, PAGING_AT)
+    a.write_cr(3, .Ax)
+    a.set(32, .Cx, 0xc0000080)
+    a.rdmsr()
+    a.alu_imm(.Or, 32, .Ax, 0x100)
+    a.wrmsr()
+    a.read_cr(0, .Ax)
+    a.alu_imm(.And, 32, .Ax, 0x9ffffffb) // a woken core starts with its caches off
+    a.alu_imm(.Or, 32, .Ax, 0x80000002)
+    a.write_cr(0, .Ax)
+    a.jump_far(CODE64, "long", true)
+    a.bits = 64
+    a.label("long")
+    a.alu(.Xor, 32, .Ax, .Ax)
+    a.load_seg(.Fs, .Ax)
+    a.load_seg(.Gs, .Ax)
+    a.fninit()
+    a.alu(.Xor, 32, .Cx, .Cx)
+    a.alu(.Xor, 32, .Dx, .Dx)
+    a.set(32, .Ax, 7)
+    a.xsetbv()
+    a.load(64, .Ax, abs(CPU_DATA + CREW_ENTRY))
+    a.jump_reg(.Ax)
+    a.align(8)
+    a.label("gdt")
+    a.qword(0)
+    a.qword(0x00cf9a000000ffff)
+    a.qword(0x00cf92000000ffff)
+    a.qword(0x00209a0000000000)
+    a.label("gdt_pointer")
+    a.word(31)
+    a.addr32("gdt")
+    a.finish()?
+}
+
+/// Puts the code above where a woken core starts. Runs once, on the first core.
+priv fn prepare_crew(mut a: Asm) fails { UndefinedLabel } {
+    let code = wake_up_code()?
+    a.jump("wake_up_ready")
+    a.align(8)
+    a.label("wake_up")
+    a.bytes(code)
+    a.label("wake_up_ready")
+    a.lea_label(.Si, "wake_up")
+    a.set(64, .Di, STAGE2_AT)
+    a.set(64, .Cx, code.len())
+    a.rep_movs(8)
+    a.lea_label(.Ax, "crew_member")
+    a.store(64, abs(CPU_DATA + CREW_ENTRY), .Ax)
+}
+
+priv fn crew(mut a: Asm) {
+    member(mut a)
+    locks(mut a)
+    threads(mut a)
+    waiting(mut a)
+    time_calls(mut a)
+}
+
+// rbx is this core's block from here on.
+priv fn member(mut a: Asm) {
+    entry(mut a, "crew_member")
+    a.set(32, .Ax, 1)
+    lock(mut a)
+    a.bytes(b"\x0f\xc1\x04\x25") // xadd [disp32], eax
+    a.dword(CPU_DATA + CREW_SEEN)
+    a.alu_imm(.Cmp, 32, .Ax, CREW_MOST)
+    a.jump_if(.Ae, "dead_loop")
+    a.mov(32, .Bx, .Ax)
+    a.shl(64, .Bx, BLOCK_SHIFT)
+    a.alu_imm(.Add, 64, .Bx, CREW_AT)
+    a.lea(.Sp, at(.Bx, BLOCK.to_i64()))
+
+    a.store_imm(64, at(.Bx, 0), 0)
+    for d in [(8i64, 0x00cf9a000000ffffu64), (16, 0x00cf92000000ffff), (24, 0x00209a0000000000)] {
+        a.set(64, .Ax, d.1)
+        a.store(64, at(.Bx, d.0), .Ax)
+    }
+    a.lea(.Dx, at(.Bx, BLOCK_TSS.to_i64()))
+    a.set(64, .Ax, 0x0000890000000067)
+    a.store(64, at(.Bx, 32), .Ax)
+    a.store_imm(64, at(.Bx, 40), 0)
+    a.store(16, at(.Bx, 34), .Dx)
+    a.shr(64, .Dx, 16)
+    a.store(8, at(.Bx, 36), .Dx)
+    a.shr(64, .Dx, 8)
+    a.store(8, at(.Bx, 39), .Dx)
+    a.store_imm(16, at(.Bx, 0x40), 0x2f)
+    a.store(64, at(.Bx, 0x42), .Bx)
+    a.lgdt(at(.Bx, 0x40))
+    a.lea(.Ax, at(.Bx, BLOCK_IRQ_STACK.to_i64()))
+    a.store(64, at(.Bx, (BLOCK_TSS + 0x24).to_i64()), .Ax)
+    a.lea(.Ax, at(.Bx, BLOCK_FAULT_STACK.to_i64()))
+    a.store(64, at(.Bx, (BLOCK_TSS + 0x2c).to_i64()), .Ax)
+    a.store_imm(16, at(.Bx, (BLOCK_TSS + 0x66).to_i64()), 0x68)
+    a.set(32, .Ax, 0x20)
+    a.ltr(.Ax)
+    a.lidt(abs(GDT_AT + 0x50))
+
+    // The timer bounds every sleep, so that a wake-up nobody heard costs a few milliseconds.
+    a.set(64, .Si, APIC)
+    a.store_imm(32, at(.Si, APIC_ON), 0x100 | SPURIOUS)
+    a.store_imm(32, at(.Si, APIC_DIVIDE), 3)
+    a.store_imm(32, at(.Si, APIC_TIMER), 0x20000 | WAKE)
+    a.store_imm(32, at(.Si, APIC_COUNT), 400000)
+    lock(mut a)
+    a.alu_mem(.Add, 32, abs(CPU_DATA + CREW_READY), 1)
+
+    a.label("crew_idle")
+    a.cli()
+    a.load(32, .Ax, at(.Bx, JOB_STATE))
+    a.alu_imm(.And, 32, .Ax, 1)
+    a.jump_if(.Ne, "crew_work")
+    a.sti()
+    a.hlt()
+    a.jump("crew_idle")
+
+    a.label("crew_work")
+    a.sti()
+    a.lea(.Sp, at(.Bx, BLOCK.to_i64()))
+    a.lea(.Di, at(.Bx, (BLOCK_THREAD - (TLS_SIZE - 0x1000)).to_i64()))
+    a.set(32, .Cx, TLS_SIZE / 8)
+    a.alu(.Xor, 32, .Ax, .Ax)
+    a.rep_stos(64)
+    a.lea(.R8, at(.Bx, BLOCK_THREAD.to_i64()))
+    a.mov(64, .Di, .R8)
+    a.alu_load(.Sub, 64, .Di, abs(CPU_DATA + TLS_WHOLE))
+    a.load(64, .Si, abs(CPU_DATA + TLS_FROM))
+    a.load(64, .Cx, abs(CPU_DATA + TLS_FILE))
+    a.rep_movs(8)
+    a.store(64, at(.R8, 0), .R8)
+    a.mov(64, .Ax, .Bx)
+    a.alu_imm(.Sub, 64, .Ax, CREW_AT)
+    a.shr(64, .Ax, BLOCK_SHIFT)
+    a.alu_imm(.Add, 32, .Ax, 1)
+    a.store(32, at(.R8, MY_CORE.to_i64()), .Ax)
+    a.mov(32, .Ax, .R8)
+    a.alu(.Xor, 32, .Dx, .Dx)
+    a.set(32, .Cx, 0xc0000100)
+    a.wrmsr()
+    a.load(64, A0, at(.Bx, JOB_INPUT))
+    a.load(64, .Ax, at(.Bx, JOB_CODE))
+    a.call_reg(.Ax)
+    a.store(64, at(.Bx, JOB_OUTPUT), .Ax)
+    a.call("crew_lock")
+    a.load(32, .Ax, at(.Bx, JOB_STATE))
+    a.alu_imm(.And, 32, .Ax, 2)
+    a.alu_imm(.Xor, 32, .Ax, 2)
+    a.store(32, at(.Bx, JOB_STATE), .Ax) // Busy to Finished, Detached to Idle
+    a.call("crew_unlock")
+    a.call("crew_wake")
+    a.jump("crew_idle")
+
+    // Interrupts everyone else. Uses rax alone.
+    entry(mut a, "crew_wake")
+    a.alu_mem(.Cmp, 32, abs(CPU_DATA + CREW_READY), 0)
+    a.jump_if(.E, "crew_woken")
+    a.set(64, .Ax, APIC)
+    a.store_imm(32, at(.Ax, APIC_SEND), TO_OTHERS | WAKE)
+    a.label("crew_woken")
+    a.ret()
+}
+
+// Both use r11 alone, which no caller here keeps anything in.
+priv fn locks(mut a: Asm) {
+    for l in [("heap", HEAP_LOCK), ("crew", CREW_LOCK)] {
+        entry(mut a, "${l.0}_lock")
+        a.set(32, .R11, 1)
+        a.bytes(b"\x44\x87\x1c\x25") // xchg [disp32], r11d
+        a.dword(CPU_DATA + l.1)
+        a.test(32, .R11, .R11)
+        a.jump_if(.E, "${l.0}_locked")
+        pause(mut a)
+        a.jump("${l.0}_lock")
+        a.label("${l.0}_locked")
+        a.ret()
+        entry(mut a, "${l.0}_unlock")
+        a.store_imm(32, abs(CPU_DATA + l.1), 0)
+        a.ret()
+    }
+}
+
+priv fn threads(mut a: Asm) {
+    // (handle, attributes, function, argument)
+    entry(mut a, "pthread_create")
+    a.call("crew_lock")
+    a.set(32, .Ax, CREW_AT)
+    a.load(32, .R8, abs(CPU_DATA + CREW_READY))
+    a.label("look_for_core")
+    a.test(32, .R8, .R8)
+    a.jump_if(.E, "no_core")
+    a.alu_mem(.Cmp, 32, at(.Ax, JOB_STATE), IDLE)
+    a.jump_if(.E, "core_found")
+    a.alu_imm(.Add, 64, .Ax, BLOCK)
+    a.alu_imm(.Sub, 32, .R8, 1)
+    a.jump("look_for_core")
+    a.label("no_core")
+    a.call("crew_unlock")
+    a.set(32, .Ax, EAGAIN)
+    a.ret()
+    a.label("core_found")
+    a.store(64, at(.Ax, JOB_CODE), A2)
+    a.store(64, at(.Ax, JOB_INPUT), A3)
+    a.store(64, at(A0, 0), .Ax)
+    a.store_imm(32, at(.Ax, JOB_STATE), BUSY)
+    a.call("crew_unlock")
+    a.call("crew_wake")
+    a.alu(.Xor, 32, .Ax, .Ax)
+    a.ret()
+
+    entry(mut a, "pthread_detach")
+    a.call("crew_lock")
+    a.load(32, .Ax, at(A0, JOB_STATE))
+    a.alu_imm(.Cmp, 32, .Ax, BUSY)
+    a.set(32, .Ax, DETACHED)
+    a.jump_if(.E, "detach_done")
+    a.set(32, .Ax, IDLE)
+    a.label("detach_done")
+    a.store(32, at(A0, JOB_STATE), .Ax)
+    a.call("crew_unlock")
+    a.alu(.Xor, 32, .Ax, .Ax)
+    a.ret()
+
+    // (handle, where the result goes or nothing)
+    entry(mut a, "pthread_join")
+    a.label("join_again")
+    a.cli()
+    a.alu_mem(.Cmp, 32, at(A0, JOB_STATE), FINISHED)
+    a.jump_if(.E, "join_done")
+    a.sti()
+    a.hlt()
+    a.jump("join_again")
+    a.label("join_done")
+    a.sti()
+    a.test(64, A1, A1)
+    a.jump_if(.E, "join_free")
+    a.load(64, .Ax, at(A0, JOB_OUTPUT))
+    a.store(64, at(A1, 0), .Ax)
+    a.label("join_free")
+    a.store_imm(32, at(A0, JOB_STATE), IDLE)
+    a.alu(.Xor, 32, .Ax, .Ax)
+    a.ret()
+
+    for name in ["pthread_attr_destroy", "pthread_attr_init", "pthread_attr_setguardsize", "pthread_attr_setstacksize"] { entry(mut a, name) }
+    a.alu(.Xor, 32, .Ax, .Ax)
+    a.ret()
+    for name in ["epoll_ctl", "eventfd", "getrlimit", "uname"] { entry(mut a, name) }
+    a.jump("minus_one")
+    entry(mut a, "pthread_getcpuclockid")
+    a.set(32, .Ax, 1)
+    a.ret()
+
+    entry(mut a, "pthread_self")
+    a.byte(0x64) // fs:
+    a.load(64, .Ax, abs(0))
+    a.ret()
+    entry(mut a, "__errno_location")
+    a.byte(0x64)
+    a.load(64, .Ax, abs(0))
+    a.alu_imm(.Add, 64, .Ax, MY_ERRNO)
+    a.ret()
+    entry(mut a, "my_thread")
+    a.byte(0x64)
+    a.load(32, .Ax, abs(MY_CORE))
+    a.alu_imm(.Add, 32, .Ax, 1)
+    a.ret()
+
+    // Only the cores that can take a job count: the first one draws the screen.
+    entry(mut a, "sched_getaffinity")
+    a.load(32, .Cx, abs(CPU_DATA + CREW_READY))
+    a.set(32, .Ax, 1)
+    a.shl_cl(64, .Ax)
+    a.alu_imm(.Sub, 64, .Ax, 1)
+    a.jump_if(.Ne, "affinity_known")
+    a.set(32, .Ax, 1)
+    a.label("affinity_known")
+    a.store(64, at(A2, 0), .Ax)
+    a.alu(.Xor, 32, .Ax, .Ax)
+    a.ret()
+    entry(mut a, "sysconf")
+    a.alu_imm(.Cmp, 32, A0, 30)
+    a.jump_if(.E, "getpagesize")
+    a.alu_imm(.Cmp, 32, A0, 75)
+    a.set(32, .Ax, 0x4000)
+    a.jump_if(.E, "sysconf_done")
+    a.load(32, .Ax, abs(CPU_DATA + CREW_READY))
+    a.alu_imm(.Add, 32, .Ax, 1)
+    a.alu_imm(.And, 32, A0, 0xfffffffe)
+    a.alu_imm(.Cmp, 32, A0, 84)
+    a.jump_if(.Ne, "minus_one")
+    a.label("sysconf_done")
+    a.ret()
+}
+
+// futex(address, operation, value, timeout), reached through syscall with everything one register on.
+priv fn waiting(mut a: Asm) {
+    entry(mut a, "futex")
+    a.alu_imm(.And, 32, .Dx, 0x7f)
+    a.jump_if(.Ne, "futex_wake")
+
+    // A job often ends within microseconds, sooner than a halted core gets going again.
+    a.set(32, .R10, 1500)
+    a.label("futex_spin")
+    a.alu_load(.Cmp, 32, .Cx, at(A1, 0))
+    a.jump_if(.Ne, "futex_changed")
+    pause(mut a)
+    a.alu_imm(.Sub, 32, .R10, 1)
+    a.jump_if(.Ne, "futex_spin")
+
+    a.set(64, .R9, 0xffff_ffff_ffff_ffff)
+    a.test(64, .R8, .R8)
+    a.jump_if(.E, "futex_sleep")
+    a.mov(64, .Di, .Cx)
+    a.call("span_ms")
+    a.mov(64, .Cx, .Di)
+    a.mov(64, .R9, .Ax)
+    a.label("futex_sleep")
+    lock(mut a)
+    a.alu_mem(.Add, 32, abs(CPU_DATA + SLEEPERS), 1)
+    a.cli()
+    a.alu_load(.Cmp, 32, .Cx, at(A1, 0))
+    a.jump_if(.Ne, "futex_awake")
+    a.sti()
+    a.hlt()
+    a.label("futex_awake")
+    a.sti()
+    lock(mut a)
+    a.alu_mem(.Sub, 32, abs(CPU_DATA + SLEEPERS), 1)
+    a.load(64, .Ax, abs(CPU_DATA + TICKS))
+    a.alu(.Cmp, 64, .Ax, .R9)
+    a.jump_if(.Ae, "futex_late")
+    a.alu(.Xor, 32, .Ax, .Ax)
+    a.ret()
+    a.label("futex_late")
+    a.set(32, .Dx, ETIMEDOUT)
+    a.jump("fail_with")
+    a.label("futex_changed")
+    a.set(32, .Dx, EAGAIN)
+    a.label("fail_with")
+    a.call("__errno_location")
+    a.store(32, at(.Ax, 0), .Dx)
+    a.jump("minus_one")
+
+    // Whoever is about to sleep counts itself first and looks at the value after, with this fence
+    // between our store and our look at the count, so one of the two sees the other.
+    a.label("futex_wake")
+    lock(mut a)
+    a.alu_mem(.Or, 32, at(.Sp, 0), 0)
+    a.alu_mem(.Cmp, 32, abs(CPU_DATA + SLEEPERS), 0)
+    a.jump_if(.E, "zero")
+    a.call("crew_wake")
+    a.set(32, .Ax, 1)
+    a.ret()
+}
+
+priv fn time_calls(mut a: Asm) {
+    // The tick at which the timespec at r8 will have passed. Changes rax, rcx, rdx and r11.
+    entry(mut a, "span_ms")
+    a.load(64, .Ax, at(.R8, 8))
+    a.alu(.Xor, 32, .Dx, .Dx)
+    a.set(32, .Cx, 1000000)
+    a.div(.Cx)
+    a.mov(64, .R11, .Ax)
+    a.load(64, .Ax, at(.R8, 0))
+    a.set(32, .Cx, 1000)
+    a.mul(.Cx)
+    a.alu(.Add, 64, .Ax, .R11)
+    a.alu_load(.Add, 64, .Ax, abs(CPU_DATA + TICKS))
+    a.alu_imm(.Add, 64, .Ax, 1)
+    a.ret()
+
+    entry(mut a, "nanosleep")
+    a.mov(64, .R8, A0)
+    a.call("span_ms")
+    a.label("nap")
+    a.alu_load(.Cmp, 64, .Ax, abs(CPU_DATA + TICKS))
+    a.jump_if(.Be, "zero")
+    a.sti()
+    a.hlt()
+    a.jump("nap")
+
+    // (clock, timespec)
+    entry(mut a, "clock_gettime")
+    a.load(64, .Ax, abs(CPU_DATA + TICKS))
+    a.alu(.Xor, 32, .Dx, .Dx)
+    a.set(32, .Cx, 1000)
+    a.div(.Cx)
+    a.store(64, at(A1, 0), .Ax)
+    a.mov(64, .Ax, .Dx)
+    a.set(32, .Cx, 1000000)
+    a.mul(.Cx)
+    a.store(64, at(A1, 8), .Ax)
+    a.alu(.Xor, 32, .Ax, .Ax)
+    a.ret()
+}
