@@ -1,0 +1,230 @@
+namespace net
+
+priv struct Neighbour { ip: u32, mac: Vec<u8> }
+priv struct Parked { hop: u32, packet: Vec<u8>, since: u64 }
+
+/// One network card's worth of internet: feed it frames and the time, send what lands in `out`.
+pub struct Stack {
+    mac: Vec<u8>
+    ip: u32
+    mask: u32
+    router: u32
+    dns: u32
+    out: Vec<Vec<u8>>
+    answers: Vec<Answer>
+    now: u64
+    received: u64
+    sent: u64
+    seed: u32
+    neighbours: Vec<Neighbour>
+    parked: Vec<Parked>
+    /// The server that offered an address, or 0 while still asking anyone.
+    offer: (u32, u32)
+    ask_at: u64
+    queue: Vec<Ask>
+    job: Job
+    asked: u64
+}
+
+pub fn Stack.new(mac: [u8], seed: u32) -> Stack {
+    Stack {
+        mac: mac.to_vec(), ip: 0, mask: 0, router: 0, dns: 0, out: [], answers: [], now: 0, received: 0, sent: 0, seed: seed | 1,
+        neighbours: [], parked: [], offer: (0, 0), ask_at: 0, queue: [], job: Job.none(), asked: 0,
+    }
+}
+
+pub fn Stack.random(mut s: Stack) -> u32 {
+    s.seed = s.seed ^ (s.seed << 13)
+    s.seed = s.seed ^ (s.seed >> 17)
+    s.seed = s.seed ^ (s.seed << 5)
+    s.seed
+}
+
+pub fn Stack.tick(mut s: Stack, now: u64) {
+    s.now = now
+    if now >= s.ask_at {
+        s.offer = (0, 0)
+        s.dhcp(1)
+        s.ask_at = now + 3000
+    }
+    s.parked.retain({ p => now - p.since < 3000 })
+    s.work()
+}
+
+pub fn Stack.receive(mut s: Stack, frame: [u8]) {
+    s.received += frame.len()
+    let kind = at16(frame, 12)
+    if kind == 0x0806 { s.arp(part(frame, 14, 42)) }
+    if kind == 0x0800 { s.packet(part(frame, 14, frame.len())) }
+}
+
+pub fn Stack.frame(mut s: Stack, to: [u8], kind: u32, body: [u8]) {
+    let f: Vec<u8> = Vec.with_capacity(body.len() + 60)
+    f.push_bytes(to)
+    f.push_bytes(s.mac)
+    put16(mut f, kind)
+    f.push_bytes(body)
+    while f.len() < 60 { f.push(0) }
+    s.sent += f.len()
+    s.out.push(move f)
+}
+
+pub fn Stack.arp_say(mut s: Stack, op: u32, mac: [u8], ip: u32) {
+    let b: Vec<u8> = [0, 1, 8, 0, 6, 4]
+    put16(mut b, op)
+    b.push_bytes(s.mac)
+    put32(mut b, s.ip)
+    b.push_bytes(mac)
+    put32(mut b, ip)
+    s.frame(mac, 0x0806, b)
+}
+
+priv fn everyone() -> Vec<u8> { Vec.filled(6, 255u8) }
+
+pub fn Stack.arp(mut s: Stack, b: Vec<u8>) {
+    if b.len() < 28 || at32(b, 0) != 0x00010800 || s.ip == 0 || at32(b, 24) != s.ip { return }
+    let from = at32(b, 14)
+    let mac = part(b, 8, 14)
+    if (from ^ s.ip) & s.mask != 0 { return }
+    s.neighbours.retain({ n => n.ip != from })
+    if s.neighbours.len() >= 32 { let _ = s.neighbours.try_remove(0) }
+    if at16(b, 6) == 1 { s.arp_say(2, mac, from) }
+    s.neighbours.push(Neighbour { ip: from, mac: mac.clone() })
+    let waiting = std.mem.replace(mut s.parked, [])
+    for p in waiting {
+        if p.hop == from { s.frame(mac, 0x0800, p.packet) } else { s.parked.push(Parked { hop: p.hop, packet: p.packet.clone(), since: p.since }) }
+    }
+}
+
+pub fn Stack.send_ip(mut s: Stack, to: u32, proto: u32, body: [u8]) {
+    let p: Vec<u8> = [0x45, 0]
+    put16(mut p, body.len().to_u32() + 20)
+    put32(mut p, s.random() & 0xffff0000 | 0x4000)
+    p.push(64)
+    p.push(proto.to_u8())
+    put16(mut p, 0)
+    put32(mut p, s.ip)
+    put32(mut p, to)
+    let sum = checksum(p, 0)
+    set16(mut p, 10, sum)
+    p.push_bytes(body)
+    if to == ANYONE { s.frame(everyone(), 0x0800, p); return }
+    let hop = if (to ^ s.ip) & s.mask == 0 { to } else { s.router }
+    let mac: Vec<u8> = []
+    for n in s.neighbours { if n.ip == hop { mac = n.mac.clone() } }
+    if mac.len() == 6 { s.frame(mac, 0x0800, p); return }
+    if s.parked.len() < 16 { s.parked.push(Parked { hop, packet: move p, since: s.now }) }
+    s.arp_say(1, everyone(), hop)
+}
+
+pub fn Stack.packet(mut s: Stack, p: Vec<u8>) {
+    let head = (at8(p, 0) & 15).to_u64() * 4
+    let size = at16(p, 2).to_u64()
+    if at8(p, 0) >> 4 != 4 || head < 20 || size < head || size > p.len() { return }
+    if checksum(part(p, 0, head), 0) != 0 || at16(p, 6) & 0x3fff != 0 { return }
+    let from = at32(p, 12)
+    let to = at32(p, 16)
+    let body = part(p, head, size)
+    let proto = at8(p, 9)
+    if proto == 17 { s.datagram(from, to, body); return }
+    if s.ip == 0 || to != s.ip { return }
+    if proto == 1 { s.icmp(from, body) }
+    if proto == 6 && checksum(body, pseudo(from, to, 6, body.len())) == 0 { s.segment(from, body) }
+}
+
+pub fn Stack.icmp(mut s: Stack, from: u32, b: Vec<u8>) {
+    if b.len() < 8 || checksum(b, 0) != 0 { return }
+    if at8(b, 0) == 8 {
+        let back = b.clone()
+        back[0] = 0
+        set16(mut back, 2, 0)
+        let sum = checksum(back, 0)
+        set16(mut back, 2, sum)
+        s.send_ip(from, 1, back)
+    }
+    if at8(b, 0) == 0 { s.echoed(from, at16(b, 4)) }
+}
+
+pub fn Stack.send_echo(mut s: Stack, to: u32, id: u32) {
+    let b: Vec<u8> = [8, 0, 0, 0]
+    put16(mut b, id)
+    put16(mut b, 1)
+    b.push_str("blood blood blood blood")
+    b.push(0)
+    let sum = checksum(b, 0)
+    set16(mut b, 2, sum)
+    s.send_ip(to, 1, b)
+}
+
+pub fn Stack.send_udp(mut s: Stack, to: u32, from_port: u32, port: u32, body: [u8]) {
+    let u: Vec<u8> = []
+    put16(mut u, from_port)
+    put16(mut u, port)
+    put16(mut u, body.len().to_u32() + 8)
+    put16(mut u, 0)
+    u.push_bytes(body)
+    let sum = checksum(u, pseudo(s.ip, to, 17, u.len()))
+    set16(mut u, 6, if sum == 0 { 0xffff } else { sum })
+    s.send_ip(to, 17, u)
+}
+
+pub fn Stack.datagram(mut s: Stack, from: u32, to: u32, u: Vec<u8>) {
+    let size = at16(u, 4).to_u64()
+    if size < 8 || size > u.len() { return }
+    if at16(u, 6) != 0 && checksum(part(u, 0, size), pseudo(from, to, 17, size)) != 0 { return }
+    let body = part(u, 8, size)
+    if at16(u, 2) == 68 && at16(u, 0) == 67 { s.dhcp_reply(body); return }
+    if to == s.ip && from == s.dns && at16(u, 0) == 53 { s.named(at16(u, 2), body) }
+}
+
+// 1 asks who has an address to give, 3 takes the one on offer.
+pub fn Stack.dhcp(mut s: Stack, kind: u8) {
+    let b: Vec<u8> = [1, 1, 6, 0]
+    b.push_bytes(s.mac[2..6])
+    put32(mut b, 0x8000)
+    while b.len() < 28 { b.push(0) }
+    b.push_bytes(s.mac)
+    while b.len() < 236 { b.push(0) }
+    put32(mut b, 0x63825363)
+    for v in [53u8, 1, kind, 55, 3, 1, 3, 6, 12, 8] { b.push(v) }
+    b.push_str("blood-os")
+    if kind == 3 {
+        b.push(50); b.push(4); put32(mut b, s.offer.0)
+        b.push(54); b.push(4); put32(mut b, s.offer.1)
+    }
+    b.push(255)
+    let held = std.mem.replace(mut s.ip, 0)
+    s.send_udp(ANYONE, 68, 67, b)
+    s.ip = held
+}
+
+pub fn Stack.dhcp_reply(mut s: Stack, b: Vec<u8>) {
+    if at8(b, 0) != 2 || at32(b, 236) != 0x63825363 || part(b, 4, 8) != part(s.mac, 2, 6) { return }
+    let (kind, mask, router, dns, server, lease) = (0u32, 0xffffff00u32, 0u32, 0u32, 0u32, 3600u32)
+    let i: u64 = 240
+    while i < b.len() && at8(b, i) != 255 {
+        if at8(b, i) == 0 { i += 1; continue }
+        let v = i + 2
+        match at8(b, i) {
+            53 => kind = at8(b, v)
+            1 => mask = at32(b, v)
+            3 => router = at32(b, v)
+            6 => dns = at32(b, v)
+            54 => server = at32(b, v)
+            51 => lease = at32(b, v)
+            _ => {}
+        }
+        i = v + at8(b, i + 1).to_u64()
+    }
+    if kind == 2 && s.offer.1 == 0 {
+        s.offer = (at32(b, 16), server)
+        s.dhcp(3)
+    }
+    if kind == 5 && s.offer.1 != 0 && server == s.offer.1 {
+        s.ip = at32(b, 16)
+        s.mask = mask
+        s.router = router
+        s.dns = if dns == 0 { router } else { dns }
+        s.ask_at = s.now + std.num.max(lease.to_u64(), 120) * 500
+    }
+}

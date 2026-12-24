@@ -1,0 +1,116 @@
+namespace net
+
+pub struct Refused { why: str }
+
+const ANYONE: u32 = 0xffffffff
+
+// Reads past the end give 0: everything here comes from strangers.
+priv fn at8(b: [u8], i: u64) -> u32 { if i < b.len() { b[i].to_u32() } else { 0 } }
+priv fn at16(b: [u8], i: u64) -> u32 { at8(b, i) << 8 | at8(b, i + 1) }
+priv fn at32(b: [u8], i: u64) -> u32 { at16(b, i) << 16 | at16(b, i + 2) }
+
+// The bytes from a to b, cut to what is there.
+priv fn part(b: [u8], from: u64, to: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let end = std.num.min(to, b.len())
+    if from < end { out.push_bytes(b[from..end]) }
+    out
+}
+
+priv fn put16(mut v: Vec<u8>, x: u32) {
+    v.push((x >> 8 & 255).to_u8())
+    v.push((x & 255).to_u8())
+}
+
+priv fn put32(mut v: Vec<u8>, x: u32) {
+    put16(mut v, x >> 16)
+    put16(mut v, x & 0xffff)
+}
+
+priv fn set16(mut v: Vec<u8>, i: u64, x: u32) {
+    v[i] = (x >> 8 & 255).to_u8()
+    v[i + 1] = (x & 255).to_u8()
+}
+
+// The Internet checksum of `b`, continuing from `start`. Valid data that includes its own sum gives 0.
+priv fn checksum(b: [u8], start: u32) -> u32 {
+    let sum = start.to_u64()
+    let i: u64 = 0
+    while i < b.len() { sum += at16(b, i).to_u64(); i += 2 }
+    while sum > 0xffff { sum = (sum & 0xffff) + (sum >> 16) }
+    (sum ^ 0xffff).to_u32()
+}
+
+priv fn pseudo(from: u32, to: u32, proto: u32, size: u64) -> u32 {
+    (from >> 16) + (from & 0xffff) + (to >> 16) + (to & 0xffff) + proto + size.to_u32()
+}
+
+pub fn show_ip(ip: u32) -> str { "${ip >> 24}.${ip >> 16 & 255}.${ip >> 8 & 255}.${ip & 255}" }
+
+pub fn read_ip(text: str) -> Option<u32> {
+    let ip: u32 = 0
+    let parts: u64 = 0
+    for p in std.text.split(text, ".") {
+        let n = try { p.parse_u64()? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+        if n > 255 || parts == 4 { return .None }
+        ip = ip << 8 | n.to_u32()
+        parts += 1
+    }
+    if parts == 4 { .Some(ip) } else { .None }
+}
+
+pub struct Url { host: str, port: u32, path: str }
+
+pub fn Url.show(u: Url) -> str { if u.port == 80 { "http://${u.host}${u.path}" } else { "http://${u.host}:${u.port}${u.path}" } }
+
+pub fn read_url(text: str) -> Url fails { Refused } {
+    let rest = text.trim().clone()
+    if rest.starts_with("https://") { fail Refused { why: "that address wants https, and this only speaks http" } }
+    if rest.starts_with("http://") { rest = rest[7..].clone() }
+    let cut = rest.len()
+    for i in 0..rest.len() { if rest.byte(i) == '/' || rest.byte(i) == '?' || rest.byte(i) == '#' { cut = i; break } }
+    let place = rest[..cut].clone()
+    let path = ""
+    if cut == rest.len() || rest.byte(cut) != '/' { path.push("/") }
+    for i in cut..rest.len() {
+        let c = rest.byte(i)
+        if c == '#' { break }
+        if c > 32 && c < 127 { path.push(rest[i..i + 1]) } else { path.push("%${hex2(c)}") }
+    }
+    let port: u32 = 80
+    let colon = place.find(":") ?? place.len()
+    if colon < place.len() {
+        let n = try { place[colon + 1..].parse_u64()? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+        if n == 0 || n > 65535 { fail Refused { why: "that port makes no sense" } }
+        port = n.to_u32()
+    }
+    let host = place[..colon].lower()
+    if host == "" || host.len() > 253 || path.len() > 1000 { fail Refused { why: "that is not an address" } }
+    for i in 0..host.len() {
+        let c = host.byte(i)
+        let fine = c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '.'
+        if !fine { fail Refused { why: "that is not an address" } }
+    }
+    Url { host, port, path }
+}
+
+priv fn hex2(c: u8) -> str {
+    let digits = "0123456789ABCDEF"
+    let hi = (c >> 4).to_u64()
+    let lo = (c & 15).to_u64()
+    "${digits[hi..hi + 1]}${digits[lo..lo + 1]}"
+}
+
+/// Where a link found on this page leads.
+pub fn Url.join(u: Url, link: str) -> str {
+    if link.starts_with("http://") || link.starts_with("https://") { return link.clone() }
+    if link.starts_with("//") { return "http:$link" }
+    let base = Url { host: u.host.clone(), port: u.port, path: "" }.show()
+    if link.starts_with("/") { return "$base$link" }
+    let folder = u.path.clone()
+    let query = folder.find("?") ?? folder.len()
+    folder = folder[..query].clone()
+    if link.starts_with("?") { return "$base$folder$link" }
+    let slash = folder.rfind("/") ?? 0
+    "$base${folder[..slash]}/$link"
+}

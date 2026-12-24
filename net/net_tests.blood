@@ -1,0 +1,161 @@
+namespace net
+
+const ROUTER: [u8; 6] = [2, 2, 2, 2, 2, 2]
+
+// Another machine on the wire, with only as much brain as the tests need.
+priv struct Peer { stack: Stack, seen: Vec<Vec<u8>> }
+
+priv fn peer() -> Peer {
+    let stack = Stack.new(ROUTER, 7)
+    stack.ip = 0x0a000202
+    stack.mask = 0xffffff00
+    stack.ask_at = 0xffffffff
+    Peer { stack, seen: [] }
+}
+
+priv fn us() -> Stack {
+    let s = Stack.new([82u8, 84, 0, 18, 52, 86], 99)
+    s.tick(1)
+    s
+}
+
+// The body of the last frame sent, past the Ethernet and IP headers.
+priv fn last_body(s: Stack) -> Vec<u8> {
+    let f = s.out[s.out.len() - 1].clone()
+    let size = at16(f, 16).to_u64()
+    part(f, 34, 14 + size)
+}
+
+priv fn give(mut s: Stack, mut p: Peer) {
+    for f in p.stack.out { s.receive(f) }
+    p.stack.out.clear()
+}
+
+priv fn offer(mut s: Stack, mut p: Peer, kind: u8) {
+    let b: Vec<u8> = [2, 1, 6, 0]
+    b.push_bytes(s.mac[2..6])
+    while b.len() < 16 { b.push(0) }
+    put32(mut b, 0x0a00020f)
+    while b.len() < 236 { b.push(0) }
+    put32(mut b, 0x63825363)
+    for v in [53u8, 1, kind, 1, 4, 255, 255, 255, 0, 3, 4, 10, 0, 2, 2, 6, 4, 10, 0, 2, 2, 54, 4, 10, 0, 2, 2, 255] { b.push(v) }
+    p.stack.send_udp(ANYONE, 67, 68, b)
+    give(mut s, mut p)
+}
+
+priv fn online() -> (Stack, Peer) {
+    let s = us()
+    let p = peer()
+    offer(mut s, mut p, 2)
+    offer(mut s, mut p, 5)
+    p.stack.neighbours.push(Neighbour { ip: s.ip, mac: s.mac.clone() })
+    s.neighbours.push(Neighbour { ip: 0x0a000202, mac: ROUTER.to_vec() })
+    (s, p)
+}
+
+test "it gets an address" {
+    let (s, _) = online()
+    assert show_ip(s.ip) == "10.0.2.15"
+    assert show_ip(s.router) == "10.0.2.2"
+    assert show_ip(s.dns) == "10.0.2.2"
+}
+
+test "it reads addresses" {
+    let u = read_url("http://Blood-Lang.org:8080/a b?c#d") ?? Url { host: "", port: 0, path: "" }
+    assert u.host == "blood-lang.org"
+    assert u.port == 8080
+    assert u.path == "/a%20b?c"
+    assert u.join("x/y") == "http://blood-lang.org:8080/x/y"
+    assert u.join("//z.org/") == "http://z.org/"
+    for bad in ["https://x.org", "", "a_b", "x:99999", "x\r\ny"] {
+        assert (try { read_url(bad)?; false } catch { Refused { .. } => true })
+    }
+    assert read_ip("1.2.3") is .None
+    assert read_ip("1.2.3.4") is .Some(0x01020304)
+}
+
+test "it answers a ping" {
+    let (s, p) = online()
+    s.out.clear()
+    p.stack.send_echo(s.ip, 5)
+    give(mut s, mut p)
+    let b = last_body(s)
+    assert at8(b, 0) == 0
+    assert checksum(b, 0) == 0
+}
+
+// Speaks TCP from the server's side with whatever the stack last sent.
+priv fn serve(mut s: Stack, mut p: Peer, seq: u32, flags: u32, body: str) {
+    let t = last_body(s)
+    p.stack.job.port = at16(t, 2)
+    p.stack.job.url.port = at16(t, 0)
+    p.stack.job.server = s.ip
+    p.stack.job.next = seq
+    p.stack.job.expect = s.job.next.wrapping_add(if flags & SYN != 0 { 1 } else { s.job.request.len().to_u32() })
+    let bytes: Vec<u8> = []
+    bytes.push_str(body)
+    p.stack.send_tcp(flags, bytes)
+    give(mut s, mut p)
+}
+
+test "it fetches a page" {
+    let (s, p) = online()
+    let id = s.fetch("10.0.2.2/hi") ?? 0
+    s.tick(20)
+    serve(mut s, mut p, 0xfffffff0, SYN | ACK, "")
+    let asked = std.text.from_utf8_lossy(part(last_body(s), 20, 2000))
+    assert asked.starts_with("GET /hi HTTP/1.0\r\nHost: 10.0.2.2\r\n")
+    serve(mut s, mut p, 0xfffffff1, ACK, "HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n\r\nbl")
+    // A lost piece: the next one is out of order and must not be taken.
+    let next = s.job.expect
+    serve(mut s, mut p, next.wrapping_add(9), ACK, "WRONG")
+    p.stack.job.next = next
+    let ack = s.job.next
+    p.stack.job.expect = ack
+    p.stack.send_tcp(FIN | ACK, [111u8, 111, 100])
+    give(mut s, mut p)
+    let .Some(a) = s.take(id) else { assert false; return }
+    assert a.ok
+    assert a.kind == "text/html"
+    assert std.text.from_utf8_lossy(a.body) == "blood"
+    assert s.take(id) is .None
+}
+
+test "it gives up on silence" {
+    let (s, _) = online()
+    let id = s.fetch("nowhere.test") ?? 0
+    for t in 0..40u64 { s.tick(100 + t * 500) }
+    let .Some(a) = s.take(id) else { assert false; return }
+    assert !a.ok
+    assert a.note == "nobody knows nowhere.test"
+}
+
+test "garbage does not kill it" {
+    let (s, p) = online()
+    let _ = s.fetch("blood.test") ?? 0
+    s.tick(20)
+    p.stack.send_echo(s.ip, 5)
+    p.stack.send_udp(s.ip, 53, s.job.port, [1u8, 2, 3, 0x80, 0, 1, 0, 9, 0, 0, 0, 0, 192, 12])
+    let good = p.stack.out.clone()
+    for round in 0..4000u32 {
+        let f = good[(round % 2).to_u64()].clone()
+        for _ in 0..1 + round % 4 {
+            let i = (s.random() % f.len().to_u32()).to_u64()
+            f[i] = (s.random() & 255).to_u8()
+        }
+        f.truncate((s.random() % 80).to_u64())
+        s.receive(f)
+        s.out.clear()
+    }
+    // Damage behind valid checksums reaches the parsers themselves.
+    for _ in 0..2000u32 {
+        let b: Vec<u8> = []
+        put16(mut b, s.job.port)
+        put16(mut b, 0x8000)
+        for _ in 0..s.random() % 60 { b.push((s.random() & 255).to_u8()) }
+        s.named(s.job.port, b.clone())
+        s.dhcp_reply(b.clone())
+        s.segment(s.job.server, b)
+        s.out.clear()
+    }
+}

@@ -1,0 +1,271 @@
+namespace net
+
+/// What came of a request made with `fetch` or `ping`.
+pub struct Answer { id: u64, ok: bool, note: str, url: str, kind: str, body: Vec<u8> }
+
+priv struct Ask { id: u64, url: Url, ping: bool }
+
+@derive(Copy, Eq)
+priv enum Stage { Idle, Resolve, Echo, Connect, Read }
+
+priv struct Job {
+    id: u64
+    stage: Stage
+    ping: bool
+    url: Url
+    server: u32
+    /// Last time something was sent or arrived, and how often it was sent since.
+    since: u64
+    tries: u64
+    hops: u32
+    /// Also the query id and the echo id.
+    port: u32
+    first: u32
+    next: u32
+    request: Vec<u8>
+    expect: u32
+    data: Vec<u8>
+}
+
+const MOST: u64 = 8388608
+const FIN: u32 = 1
+const SYN: u32 = 2
+const RST: u32 = 4
+const PSH: u32 = 8
+const ACK: u32 = 16
+
+pub fn Job.none() -> Job {
+    Job { id: 0, stage: .Idle, ping: false, url: Url { host: "", port: 80, path: "/" }, server: 0, since: 0, tries: 0, hops: 0, port: 0, first: 0, next: 0, request: [], expect: 0, data: [] }
+}
+
+/// Asks for a page. The answer turns up in `take` under the id this returns.
+pub fn Stack.fetch(mut s: Stack, address: str) -> u64 fails { Refused } { s.ask(address, false)? }
+
+pub fn Stack.ping(mut s: Stack, host: str) -> u64 fails { Refused } { s.ask(host, true)? }
+
+pub fn Stack.ask(mut s: Stack, address: str, ping: bool) -> u64 fails { Refused } {
+    let url = read_url(address)?
+    s.asked += 1
+    s.queue.push(Ask { id: s.asked, url: move url, ping })
+    s.asked
+}
+
+/// The answer to request `id`, once.
+pub fn Stack.take(mut s: Stack, id: u64) -> Option<Answer> {
+    for i in 0..s.answers.len() { if s.answers[i].id == id { return s.answers.try_remove(i) } }
+    .None
+}
+
+/// Gives up on a request whose answer nobody waits for any more.
+pub fn Stack.drop_ask(mut s: Stack, id: u64) {
+    s.queue.retain({ a => a.id != id })
+    s.answers.retain({ a => a.id != id })
+    if s.job.id == id && s.job.stage != .Idle {
+        if s.job.stage == .Read { s.send_tcp(RST | ACK, []) }
+        s.job = Job.none()
+    }
+}
+
+/// Bytes read so far for request `id`.
+pub fn Stack.progress(s: Stack, id: u64) -> u64 { if s.job.id == id { s.job.data.len() } else { 0 } }
+
+pub fn Stack.finish(mut s: Stack, ok: bool, note: str, kind: str, move body: Vec<u8>) {
+    s.answers.push(Answer { id: s.job.id, ok, note: note.clone(), url: s.job.url.show(), kind: kind.clone(), body: move body })
+    s.job = Job.none()
+}
+
+pub fn Stack.work(mut s: Stack) {
+    if s.job.stage == .Idle {
+        if s.queue.len() == 0 { return }
+        if s.ip == 0 {
+            // Without an address nothing can leave; wait for one, but not for ever.
+            if s.job.since == 0 { s.job.since = s.now + 1 }
+            if s.now > s.job.since + 8000 {
+                s.job.id = s.queue[0].id
+                let _ = s.queue.try_remove(0)
+                s.finish(false, "there is no network here", "", [])
+            }
+            return
+        }
+        let .Some(a) = s.queue.try_remove(0) else { return }
+        s.job = Job.none()
+        s.job.id = a.id
+        s.job.ping = a.ping
+        s.job.url = move a.url
+        s.look_up()
+        return
+    }
+    let patience: u64 = if s.job.stage == .Read && s.job.data.len() > 0 { 10000 } else { 1000 << s.job.tries }
+    if s.now - s.job.since < patience { return }
+    if s.job.tries == 3 || patience == 10000 {
+        let host = s.job.url.host.clone()
+        let why = match s.job.stage {
+            .Resolve => "nobody knows $host"
+            .Read => "$host went quiet"
+            _ => "$host does not answer"
+        }
+        s.finish(false, why, "", [])
+        return
+    }
+    s.job.tries += 1
+    s.again()
+}
+
+pub fn Stack.enter(mut s: Stack, stage: Stage) {
+    s.job.stage = stage
+    s.job.tries = 0
+    s.again()
+}
+
+pub fn Stack.again(mut s: Stack) {
+    s.job.since = s.now
+    match s.job.stage {
+        .Resolve => s.send_query()
+        .Echo => s.send_echo(s.job.server, s.job.port)
+        .Connect => s.send_tcp(SYN, [])
+        .Read => { let request = s.job.request.clone(); s.send_tcp(PSH | ACK, request) }
+        .Idle => {}
+    }
+}
+
+pub fn Stack.look_up(mut s: Stack) {
+    s.job.port = 49152 + s.random() % 16000
+    if read_ip(s.job.url.host) is .Some(ip) { s.found(ip) } else { s.enter(.Resolve) }
+}
+
+pub fn Stack.found(mut s: Stack, ip: u32) {
+    s.job.server = ip
+    if s.job.ping { s.enter(.Echo); return }
+    let u = s.job.url.clone()
+    s.job.request.clear()
+    let place = if u.port == 80 { u.host.clone() } else { "${u.host}:${u.port}" }
+    // 1.0 keeps the server from sending the body in chunks.
+    s.job.request.push_str("GET ${u.path} HTTP/1.0\r\nHost: $place\r\nUser-Agent: blood-os\r\nAccept: */*\r\nConnection: close\r\n\r\n")
+    s.job.first = s.random()
+    s.job.next = s.job.first
+    s.job.data.clear()
+    s.enter(.Connect)
+}
+
+pub fn Stack.send_query(mut s: Stack) {
+    let q: Vec<u8> = []
+    put16(mut q, s.job.port)
+    for v in [1u32, 1, 0, 0, 0] { put16(mut q, if v == 1 && q.len() == 2 { 0x0100 } else { v }) }
+    for label in std.text.split(s.job.url.host, ".") {
+        if label == "" { continue }
+        if label.len() > 63 { break }
+        q.push(label.len().to_u8())
+        q.push_str(label)
+    }
+    q.push(0)
+    put16(mut q, 1)
+    put16(mut q, 1)
+    s.send_udp(s.dns, s.job.port, 53, q)
+}
+
+priv fn skip_name(b: [u8], from: u64) -> u64 {
+    let i = from
+    while i < b.len() {
+        let n = at8(b, i)
+        if n == 0 { return i + 1 }
+        if n >= 192 { return i + 2 }
+        i += n.to_u64() + 1
+    }
+    i
+}
+
+pub fn Stack.named(mut s: Stack, port: u32, b: Vec<u8>) {
+    if s.job.stage != .Resolve || port != s.job.port || at16(b, 0) != s.job.port || at16(b, 2) & 0x8000 == 0 { return }
+    let i = skip_name(b, 12) + 4
+    for _ in 0..at16(b, 6) {
+        i = skip_name(b, i)
+        if i + 10 > b.len() { break }
+        let size = at16(b, i + 8).to_u64()
+        if at16(b, i) == 1 && size == 4 && i + 14 <= b.len() { s.found(at32(b, i + 10)); return }
+        i += 10 + size
+    }
+    let host = s.job.url.host.clone()
+    s.finish(false, "nobody knows $host", "", [])
+}
+
+pub fn Stack.echoed(mut s: Stack, from: u32, id: u32) {
+    if s.job.stage != .Echo || from != s.job.server || id != s.job.port { return }
+    let took = s.now - s.job.since
+    s.finish(true, "${show_ip(from)} is alive, ${if took == 0 { "under 1" } else { "$took" }} ms away", "", [])
+}
+
+pub fn Stack.send_tcp(mut s: Stack, flags: u32, body: [u8]) {
+    let t: Vec<u8> = []
+    put16(mut t, s.job.port)
+    put16(mut t, s.job.url.port)
+    put32(mut t, s.job.next)
+    put32(mut t, if flags & ACK != 0 { s.job.expect } else { 0 })
+    put16(mut t, (if flags & SYN != 0 { 0x6000 } else { 0x5000 }) | flags)
+    put16(mut t, 64000)
+    put32(mut t, 0)
+    if flags & SYN != 0 { put32(mut t, 0x020405b4) }
+    t.push_bytes(body)
+    let sum = checksum(t, pseudo(s.ip, s.job.server, 6, t.len()))
+    set16(mut t, 16, sum)
+    s.send_ip(s.job.server, 6, t)
+}
+
+pub fn Stack.segment(mut s: Stack, from: u32, t: Vec<u8>) {
+    if from != s.job.server || at16(t, 2) != s.job.port || at16(t, 0) != s.job.url.port { return }
+    let flags = at16(t, 12) & 63
+    let seq = at32(t, 4)
+    let ack = at32(t, 8)
+    let host = s.job.url.host.clone()
+    if s.job.stage == .Connect {
+        if flags & ACK == 0 || ack != s.job.first.wrapping_add(1) { return }
+        if flags & RST != 0 { s.finish(false, "$host refused", "", []); return }
+        if flags & SYN == 0 { return }
+        s.job.next = ack
+        s.job.expect = seq.wrapping_add(1)
+        s.enter(.Read)
+        return
+    }
+    if s.job.stage != .Read { return }
+    let sent = s.job.first.wrapping_add(1).wrapping_add(s.job.request.len().to_u32())
+    if seq != s.job.expect { if flags & RST == 0 { s.send_tcp(ACK, []) }; return }
+    if flags & RST != 0 { s.finish(false, "$host hung up", "", []); return }
+    let body = part(t, (at16(t, 12) >> 12).to_u64() * 4, t.len())
+    if flags & ACK != 0 && ack == sent { s.job.next = sent }
+    if body.len() == 0 && flags & FIN == 0 { return }
+    s.job.since = s.now
+    s.job.expect = seq.wrapping_add(body.len().to_u32())
+    s.job.data.push_bytes(body)
+    if s.job.data.len() > MOST { s.send_tcp(RST | ACK, []); s.finish(false, "that is more than fits", "", []); return }
+    if flags & FIN != 0 {
+        s.job.expect = s.job.expect.wrapping_add(1)
+        s.send_tcp(FIN | ACK, [])
+        s.answered()
+        return
+    }
+    s.send_tcp(ACK, [])
+}
+
+pub fn Stack.answered(mut s: Stack) {
+    let data = std.mem.replace(mut s.job.data, [])
+    let end: u64 = 0
+    while end < data.len() && at32(data, end) != 0x0d0a0d0a { end += 1 }
+    let head = std.text.from_utf8_lossy(part(data, 0, end))
+    if !head.starts_with("HTTP/1.") || end == data.len() { s.finish(false, "that was not a web server", "", []); return }
+    let (status, kind, moved) = ("", "", "")
+    for line in std.text.split(head, "\r\n") {
+        if status == "" { status = if line.len() > 9 { line[9..].clone() } else { "?" }; continue }
+        let colon = line.find(":") ?? continue
+        let name = line[..colon].lower()
+        if name == "content-type" { kind = line[colon + 1..].trim().lower() }
+        if name == "location" { moved = line[colon + 1..].trim().clone() }
+    }
+    if status.starts_with("3") && moved != "" && s.job.hops < 5 {
+        let to = try { read_url(s.job.url.join(moved))? } catch { Refused { why } => { s.finish(false, why, "", []); return } }
+        s.job.url = move to
+        s.job.hops += 1
+        s.look_up()
+        return
+    }
+    let body = part(data, end + 4, data.len())
+    s.finish(status.starts_with("2"), status, kind, move body)
+}

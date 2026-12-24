@@ -1,0 +1,5 @@
+/// ARP, IPv4, ICMP, UDP, DHCP, DNS, TCP and HTTP over plain frames. Pure, so it tests on any host.
+Package {
+    name: "net"
+    caps: []
+}
