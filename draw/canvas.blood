@@ -160,41 +160,72 @@ pub fn Canvas.blit_part(mut c: Canvas, x: i64, y: i64, src: Canvas, part: Rect, 
     }
 }
 
-// `over` where it is not `clear`, and `clear` thinned to `alpha` parts in 256 where it is.
+/// A pane behind everything, as large as the screen. It is seen wherever a window has the color
+/// `clear`, and a little lighter where it has the color `pale`.
+pub struct Glass { pane: Canvas, clear: u32, pale: u32 }
+
+const PALER: u32 = 0x0a0a0a
+
+@inline
 @overflow(wrap)
-priv fn glaze(mut px: [u32], over: [u32], clear: u32, alpha: u32) {
-    let keep = std.simd.u32x8.splat(256 - alpha)
-    let rb_mask = std.simd.u32x8.splat(0xff00ff)
-    let g_mask = std.simd.u32x8.splat(0xff00)
-    let rb_over = std.simd.u32x8.splat((clear & 0xff00ff) * alpha)
-    let g_over = std.simd.u32x8.splat((clear & 0xff00) * alpha)
-    let shift = std.simd.u32x8.splat(8)
-    let open = std.simd.u32x8.splat(clear)
+priv fn Glass.through(g: Glass, color: u32, at: u64) -> u32 {
+    if color == g.clear { g.pane.px[at] } else if color == g.pale { g.pane.px[at] + PALER } else { color }
+}
+
+@overflow(wrap)
+priv fn Glass.glaze(g: Glass, mut px: [u32], over: [u32], pane: [u32]) {
+    let clear = std.simd.u32x8.splat(g.clear)
+    let pale = std.simd.u32x8.splat(g.pale)
+    let paler = std.simd.u32x8.splat(PALER)
     let i: u64 = 0
     while i + 8 <= px.len() {
-        let v = std.simd.u32x8.load_slice(px, i)
+        let behind = std.simd.u32x8.load_slice(pane, i)
         let o = std.simd.u32x8.load_slice(over, i)
-        let rb = ((v & rb_mask) * keep + rb_over) >> shift
-        let g = ((v & g_mask) * keep + g_over) >> shift
-        std.simd.u32x8.store_slice(std.simd.u32x8.select(o == open, (rb & rb_mask) | (g & g_mask), o), mut px, i)
+        let v = std.simd.u32x8.select(o == clear, behind, std.simd.u32x8.select(o == pale, behind + paler, o))
+        std.simd.u32x8.store_slice(v, mut px, i)
         i += 8
-    }
-    while i < px.len() {
-        px[i] = if over[i] == clear { mix(px[i], clear, alpha) } else { over[i] }
-        i += 1
     }
 }
 
-/// Copies `src` like `blit`, letting what is behind show through wherever `src` has the color `clear`.
-pub fn Canvas.blit_glass(mut c: Canvas, x: i64, y: i64, src: Canvas, clear: u32, alpha: u32) {
-    let v = c.clip.meet(rect(x, y, src.w, src.h))
-    if v.is_empty() { return }
+/// Stretches `src` over `r` with `glass` behind it, at `alpha` parts in 256.
+@overflow(wrap)
+pub fn Canvas.blit_glass(mut c: Canvas, r: Rect, src: Canvas, glass: Glass, alpha: u32) {
+    let v = c.clip.meet(r)
+    if v.is_empty() || src.w == 0 || src.h == 0 { return }
+    let same = r.w == src.w && r.h == src.h && alpha >= 256
+    let step_x = (src.w << 16) / r.w
+    let step_y = (src.h << 16) / r.h
     let n = v.w.to_u64()
-    for row in v.y..v.bottom() {
-        let to = (row * c.w + v.x).to_u64()
-        let from = ((row - y) * src.w + v.x - x).to_u64()
-        let line = c.px.slice_mut(to, to + n)
-        glaze(mut line, src.px.view_of()[from..from + n], clear, alpha)
+    let behind = glass.pane.px.view_of()
+    for y in v.y..v.bottom() {
+        let at = (y * c.w + v.x).to_u64()
+        let line = c.px.slice_mut(at, at + n)
+        let i: u64 = 0
+        if same {
+            let from = ((y - r.y) * src.w + v.x - r.x).to_u64()
+            glass.glaze(mut line, src.px.view_of()[from..from + n], behind[at..at + n])
+            i = n & ~7u64
+        }
+        let row = std.num.min(((y - r.y) * step_y) >> 16, src.h - 1) * src.w
+        let sx = (v.x - r.x + i.to_i64()) * step_x
+        while i < n {
+            let color = glass.through(src.px[(row + (sx >> 16)).to_u64()], at + i)
+            line[i] = if alpha >= 256 { color } else { mix(line[i], color, alpha) }
+            sx += step_x
+            i += 1
+        }
+    }
+}
+
+/// Darkens the surroundings of `r`, the more the nearer.
+pub fn Canvas.shadow(mut c: Canvas, r: Rect) {
+    for i in 1..15i64 {
+        let ring = rect(r.x - i, r.y - i + 5, r.w + i * 2, r.h + i * 2)
+        let dark = (15 - i).to_u32() * 3
+        c.shade(rect(ring.x, ring.y, ring.w, 1), 0, dark)
+        c.shade(rect(ring.x, ring.bottom() - 1, ring.w, 1), 0, dark)
+        c.shade(rect(ring.x, ring.y + 1, 1, ring.h - 2), 0, dark)
+        c.shade(rect(ring.right() - 1, ring.y + 1, 1, ring.h - 2), 0, dark)
     }
 }
 

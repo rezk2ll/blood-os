@@ -43,7 +43,7 @@ pub struct Browser {
     note: str
 }
 
-const HOME: str = "<title>home</title><h1>OPEN A VEIN</h1><p>Type an address, or words to look for.</p><ul><li><a href='https://blood-lang.org/'>the language</a> all of this is written in<li><a href='https://en.wikipedia.org/wiki/Special:Random'>something you did not know</a><li><a href='https://news.ycombinator.com/'>hacker news</a><li><a href='http://info.cern.ch/hypertext/WWW/TheProject.html'>the first web page</a><li><a href='/home/readme.md'>your readme</a></ul>"
+const HOME: str = "<title>home</title><p>Type an address, or words to search for.</p><ul><li><a href='https://blood-lang.org/'>blood-lang.org</a><li><a href='https://news.ycombinator.com/'>Hacker News</a><li><a href='https://en.wikipedia.org/wiki/Special:Random'>A random Wikipedia article</a><li><a href='http://info.cern.ch/hypertext/WWW/TheProject.html'>The first web page</a><li><a href='/home/readme.md'>readme.md</a></ul>"
 const TOP: i64 = 40
 const BOOKMARKS: str = "/home/bookmarks.txt"
 const PICTURES_MOST: u64 = 100000000
@@ -496,7 +496,7 @@ priv fn Browser.draw(mut b: Browser, mut c: draw.Canvas, mut os: Os) {
             if linked { c.frame(place, DRIED) }
             continue
         }
-        if i.to_i64() == b.found { c.brush(draw.rect(x - 6, y, w + 12, h), DRIED, 9) }
+        if i.to_i64() == b.found { c.fill(draw.rect(x - 3, y, w + 6, h), DRIED) }
         let (font, size, color) = (b.placed[i].font, b.placed[i].size, b.placed[i].color)
         let end = os.type_.text(mut c, font, size, x, y, b.placed[i].text, color)
         if linked { c.fill(draw.rect(x, y + size.to_i64() * 5 / 4, end - x, 1), BLOOD) }
@@ -510,15 +510,14 @@ priv fn Browser.draw(mut b: Browser, mut c: draw.Canvas, mut os: Os) {
     c.fill(draw.rect(0, 0, c.w, TOP - 1), PANEL)
     let _ = os.type_.text(mut c, MONO, 14, 14, 11, "◂", if b.past.len() > 0 { BLOOD } else { EDGE })
     let (shown, faint, caret) = (b.address.clone(), false, b.typing)
-    if shown == "" { shown = "where to?"; faint = true }
+    if shown == "" { shown = "address or search"; faint = true }
     if b.finding is .Some(word) { shown = "find: $word"; faint = false; caret = true }
     c.clip_to(draw.rect(36, 0, c.w - 46, TOP))
     let end = os.type_.text(mut c, MONO, 14, 36, 11, shown, if faint { MUTED } else { BONE })
     if caret { c.fill(draw.rect(if faint { 36 } else { end + 1 }, 11, 2, 18), BLOOD) }
     if b.note != "" {
         let w = os.type_.width(BOLD, 13, b.note) + 20
-        c.brush(draw.rect(c.w - w - 14, 8, w, 24), BLOOD, 11)
-        let _ = os.type_.text(mut c, BOLD, 13, c.w - w - 4, 12, b.note, INK)
+        let _ = os.type_.text(mut c, BOLD, 13, c.w - w - 4, 12, b.note, WET)
     } else if b.waiting == 0 && b.page.title != "" {
         let w = os.type_.width(MONO, 12, b.page.title)
         if end + w + 40 < c.w { let _ = os.type_.text(mut c, MONO, 12, c.w - w - 14, 13, b.page.title, MUTED) }
@@ -527,6 +526,6 @@ priv fn Browser.draw(mut b: Browser, mut c: draw.Canvas, mut os: Os) {
     c.fill(draw.rect(0, TOP - 1, c.w, 1), EDGE)
     if b.waiting != 0 {
         let k = (os.now % 1200).to_i64()
-        c.brush(draw.rect(k * (c.w + 160) / 1200 - 160, TOP - 4, 160, 5), BLOOD, (os.now / 60).to_u32())
+        c.fill(draw.rect(k * (c.w + 160) / 1200 - 160, TOP - 2, 160, 2), BLOOD)
     }
 }

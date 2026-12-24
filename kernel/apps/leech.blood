@@ -131,7 +131,7 @@ priv fn Leech.draw(l: Leech, mut c: draw.Canvas, mut os: Os) {
     c.frame(draw.rect(left - 1, top - 1, POND_W * STEP + 2, POND_H * STEP + 2), EDGE)
     let half = STEP.to_f32() * 0.5
     let swell = (((os.now / 90) % 6).to_f32() - 3.0).abs() * 0.4
-    c.drop((left + l.drop.0 * STEP).to_f32() + half, (top + l.drop.1 * STEP).to_f32() + half + 1.0, 5.0 + swell, WET, 256)
+    c.bead((left + l.drop.0 * STEP).to_f32() + half, (top + l.drop.1 * STEP).to_f32() + half + 3.0, 5.5 + swell)
     let n = l.body.len()
     for k in 0..n {
         let i = n - 1 - k
@@ -143,9 +143,14 @@ priv fn Leech.draw(l: Leech, mut c: draw.Canvas, mut os: Os) {
         if i > 0 {
             let q = l.body[i - 1]
             // Not across the pond, when it went through a wall.
-            if (q.0 - p.0).abs() + (q.1 - p.1).abs() == 1 { c.line(x, y, (left + q.0 * STEP).to_f32() + half, (top + q.1 * STEP).to_f32() + half, r * 2.0, color, 256) }
+            if (q.0 - p.0).abs() + (q.1 - p.1).abs() == 1 {
+                let (to_x, to_y) = ((left + q.0 * STEP).to_f32() + half, (top + q.1 * STEP).to_f32() + half)
+                if l.mood == .Dead { c.line(x, y, to_x, to_y, r * 2.0, color, 256) } else {
+                    for s in 1..5u64 { c.ball(x + (to_x - x) * s.to_f32() * 0.2, y + (to_y - y) * s.to_f32() * 0.2, r) }
+                }
+            }
         }
-        c.disc(x, y, r, color, 256)
+        if l.mood == .Dead { c.disc(x, y, r, color, 256) } else { c.ball(x, y, r) }
         if i == 0 {
             let side = (l.way.1.to_f32() * 4.0, l.way.0.to_f32() * 4.0)
             for s in [-1.0f32, 1.0] { c.disc(x + l.way.0.to_f32() * 3.0 + side.0 * s, y + l.way.1.to_f32() * 3.0 + side.1 * s, 2.0, BONE, 256) }
@@ -157,7 +162,6 @@ priv fn Leech.draw(l: Leech, mut c: draw.Canvas, mut os: Os) {
     if l.mood == .Alive { return }
     let (title, hint) = if l.mood == .Dead { ("BIT ITSELF", "space to try again") } else { ("LEECH", "arrows to swim, space to rest") }
     let w = os.type_.width(HEAVY, 54, title)
-    c.brush(draw.rect((c.w - w) / 2 - 24, c.h / 2 - 62, w + 48, 92), BLOOD, 5)
-    let _ = os.type_.text(mut c, HEAVY, 54, (c.w - w) / 2, c.h / 2 - 56, title, INK)
+    let _ = os.type_.text(mut c, HEAVY, 54, (c.w - w) / 2, c.h / 2 - 56, title, BONE)
     let _ = os.type_.text(mut c, MONO, 14, (c.w - os.type_.width(MONO, 14, hint)) / 2, c.h / 2 + 44, hint, TEXT)
 }

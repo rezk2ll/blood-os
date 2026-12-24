@@ -16,6 +16,7 @@ pub struct Desk {
     os: Os
     /// The wallpaper: the last frame the liquid finished, or a picture.
     wall: draw.Canvas
+    glass: draw.Glass
     /// The picture that hangs there, or empty.
     hung: str
     /// Blows the liquid has yet to feel.
@@ -60,9 +61,9 @@ pub fn Desk.new(move screen: Screen) -> Desk needs { Cpu } {
     let w = screen.w
     let h = screen.h
     let d = Desk {
-        running: true, canvas: draw.Canvas.new(w, h, INK), wall: draw.Canvas.new(w, h, INK), hung: "", splashes: [], spelled: "", drips: Drips.new(), screen,
+        running: true, canvas: draw.Canvas.new(w, h, INK), wall: draw.Canvas.new(w, h, INK), glass: draw.Glass { pane: draw.Canvas.new(w, h, INK), clear: INK, pale: PANEL }, hung: "", splashes: [], spelled: "", drips: Drips.new(), screen,
         os: Os { type_: load_type(), files: Files.mount(), sound: Speaker.start(), cable: Cable.plug(), settings: shell.Settings.new(), clip: "", carried: Carried { path: "", cut: false }, now: now_ms(), fps: 0, redraw: false, requests: [] },
-        windows: [], next_id: 1, focused: 0, grab: .Nothing, drawer: Drawer.new(), rite: .None, held: (false, false), super_: (false, false),
+        windows: [], next_id: 1, focused: 0, grab: .Nothing, drawer: Drawer.new(w), rite: .None, held: (false, false), super_: (false, false),
         moon: Moon.new(), touched: now_ms(),
         pointer: Pointer { x: w / 2, y: h / 2, left: false, right: false, wheel: 0 },
         notice: "", notice_at: 0, pressing: false, title_click: 0, born: now_ms(), greeted: false, restored: 0, session_kept: "", reminded: 0, next_frame: 0, frames: 0, second: 0,
@@ -211,6 +212,7 @@ pub fn Desk.pointer_moved(mut d: Desk, dx: i64, dy: i64, left: bool, right: bool
         } else if click || !d.moon.called { d.moon.up = false }
         return
     }
+    if d.drawer.open && (dx != 0 || dy != 0) { d.drawer.point(x, y) }
     if left && !was.left { d.pressed(x, y) }
     if left && was.left && (dx != 0 || dy != 0) { d.dragged(x, y) }
     if !left && was.left { d.released(x, y) }
@@ -392,7 +394,10 @@ pub fn Desk.frame(mut d: Desk, ink: std.sync.Mutex<Ink>) -> bool needs { Cpu, st
         } else { d.compose() }
         next.join_ok()
     }
-    if !covered { ink.with { mut i => if i.fresh { std.mem.swap(mut d.wall, mut i.canvas) } } }
+    if !covered { ink.with { mut i => if i.fresh {
+        std.mem.swap(mut d.wall, mut i.canvas)
+        std.mem.swap(mut d.glass.pane, mut i.pane)
+    } } }
     true
 }
 
@@ -425,12 +430,12 @@ priv fn Desk.compose(mut d: Desk) needs { Cpu } {
         let id = d.windows[i].id
         d.windows[i].refresh(id == focus, changed, mut d.os)
         let tab = d.tab_place(id)
-        d.windows[i].show(mut d.canvas, tab, now)
+        d.windows[i].show(mut d.canvas, d.glass, tab, now)
     }
     d.show_edge()
     d.drips.show(mut d.canvas)
-    d.drawer.show(mut d.canvas, mut d.os)
     d.show_bar()
+    d.drawer.show(mut d.canvas, d.glass, mut d.os)
     d.show_notice()
     show_pointer(mut d.canvas, d.pointer)
     d.screen.present(d.canvas)
@@ -441,6 +446,10 @@ priv fn Desk.hang(mut d: Desk) {
     let why = try {
         let p = eye.open(d.os.files.fs.read(path)?)?
         d.wall = p.cover(d.screen.w, d.screen.h)
+        let frost = draw.Frost.new(d.wall.w, d.wall.h)
+        frost.take(d.wall, THROUGH, 0.3)
+        let whole = d.glass.pane.px.slice_mut(0, d.glass.pane.px.len())
+        frost.show_band(mut whole, d.wall.w.to_u64(), 0)
         d.hung = path
         return
     } catch { vein.Refused { why } => why, eye.Blind { why } => why }

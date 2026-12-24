@@ -127,23 +127,23 @@ priv fn Agenda.draw(mut a: Agenda, mut c: draw.Canvas, mut os: Os) needs { Cpu }
     let left = MONTH_WIDE
     c.fill(draw.rect(left, 0, 1, c.h), EDGE)
     let title = if a.day == now { "today" } else if a.day == now + 1 { "tomorrow" } else { shell.WEEKDAYS[shell.weekday(a.day)].clone() }
-    let end = os.type_.text(mut c, BOLD, 18, left + 20, 18, title, BLOOD)
+    let end = os.type_.text(mut c, BOLD, 18, left + 20, 18, title, BONE)
     let _ = os.type_.text(mut c, MONO, 12, end + 14, 23, shell.day_text(a.day), MUTED)
     let all = p.on_day(a.day, now)
     c.clip_to(draw.rect(left + 1, CHORE_TOP - 4, c.w - left, c.h - CHORE_TOP - 62))
     for k in 0..all.len() {
         let y = CHORE_TOP + k.to_i64() * CHORE_ROW
         let done = p.chores[all[k]].done
-        if k == a.picked { c.fill(draw.rect(left + 10, y - 3, c.w - left - 20, CHORE_ROW - 3), RAISED) }
+        if k == a.picked { mark(mut c, draw.rect(left + 1, y - 3, c.w - left - 1, CHORE_ROW - 3)) }
         let (cx, cy) = ((left + 28).to_f32(), (y + 11).to_f32())
-        if done { c.drop(cx, cy, 6.0, BLOOD, 256) } else { c.ring(cx, cy, 5.0, 6.5, MUTED, 256) }
+        if done { c.ball(cx, cy, 6.5) } else { c.ring(cx, cy, 5.0, 6.5, MUTED, 256) }
         let x = left + 48
         if p.chores[all[k]].at is .Some(m) { x = os.type_.text(mut c, BOLD, 14, x, y + 2, shell.minute_text(m), if done { MUTED } else { BLOOD }) + 12 }
         let stop = os.type_.text(mut c, MONO, 14, x, y + 2, p.chores[all[k]].text, if done { MUTED } else { TEXT })
         if done { c.fill(draw.rect(x, y + 11, stop - x, 2), DRIED) }
         if p.chores[all[k]].day < a.day { let _ = os.type_.text(mut c, MONO, 11, stop + 12, y + 5, "since ${shell.day_text(p.chores[all[k]].day)}", DRIED) }
     }
-    if all.len() == 0 { let _ = os.type_.text(mut c, MONO, 14, left + 20, CHORE_TOP, "nothing asks for your blood", MUTED) }
+    if all.len() == 0 { let _ = os.type_.text(mut c, MONO, 14, left + 20, CHORE_TOP, "nothing planned", MUTED) }
     c.unclip()
     c.fill(draw.rect(left + 1, c.h - 62, c.w, 62), INK)
     if a.typed == "" {
@@ -162,8 +162,8 @@ priv fn Agenda.draw(mut a: Agenda, mut c: draw.Canvas, mut os: Os) needs { Cpu }
 
 priv fn Agenda.draw_month(a: Agenda, p: shell.Planner, now: u64, mut c: draw.Canvas, mut os: Os) {
     let d = shell.date_of(a.day * 86400)
-    let end = os.type_.text(mut c, HEAVY, 30, 18, 8, std.text.upper(shell.MONTHS[d.month - 1]), BLOOD)
-    let _ = os.type_.text(mut c, MONO, 13, end + 10, 25, "${d.year}", MUTED)
+    let end = os.type_.text(mut c, BOLD, 18, 24, 18, shell.MONTHS[d.month - 1], BONE)
+    let _ = os.type_.text(mut c, MONO, 13, end + 10, 22, "${d.year}", MUTED)
     let _ = os.type_.text(mut c, MONO, 16, MONTH_WIDE - 66, 18, "◂", BLOOD)
     let _ = os.type_.text(mut c, MONO, 16, MONTH_WIDE - 30, 18, "▸", BLOOD)
     let (corner, first) = a.corner()
@@ -174,9 +174,9 @@ priv fn Agenda.draw_month(a: Agenda, p: shell.Planner, now: u64, mut c: draw.Can
         let x = 14 + (k % 7).to_i64() * DAY_CELL
         let y = GRID_TOP + (k / 7).to_i64() * DAY_CELL
         let mine = day >= first && day < first + days
-        if day == a.day { c.brush(draw.rect(x + 2, y + 6, DAY_CELL - 6, 27), BLOOD, k.to_u32() * 7 + 1) } else if day == now { c.frame(draw.rect(x + 2, y + 5, DAY_CELL - 5, 29), BLOOD) }
+        if day == a.day { c.fill(draw.rect(x + 2, y + 5, DAY_CELL - 5, 29), BLOOD) } else if day == now { c.frame(draw.rect(x + 2, y + 5, DAY_CELL - 5, 29), BLOOD) }
         let n = "${shell.date_of(day * 86400).day}"
-        let ink = if day == a.day { INK } else if !mine { EDGE } else if k % 7 > 4 { MUTED } else { TEXT }
+        let ink = if day == a.day { BONE } else if !mine { EDGE } else if k % 7 > 4 { MUTED } else { TEXT }
         let font = if day == a.day || day == now { BOLD } else { MONO }
         let _ = os.type_.text(mut c, font, 14, x + (DAY_CELL - 1 - os.type_.width(font, 14, n)) / 2, y + 10, n, ink)
         let (some, open) = (false, false)

@@ -1,13 +1,13 @@
 namespace kernel
 
-/// The launcher: a bordered grid of tools that slides out from under the bar.
-pub struct Drawer { open: bool, since: u64, picked: u64, filter: str }
+/// The launcher: a line to type on, and the tools that match.
+pub struct Drawer { open: bool, since: u64, picked: u64, filter: str, middle: i64 }
 
-const CELL_W: i64 = 268
-const CELL_H: i64 = 58
-const DRAWER_AT: i64 = 14
+const DRAWER_WIDE: i64 = 540
+const LINE_HIGH: i64 = 54
+const ROW_HIGH: i64 = 36
 
-pub fn Drawer.new() -> Drawer { Drawer { open: false, since: 0, picked: 0, filter: "" } }
+pub fn Drawer.new(wide: i64) -> Drawer { Drawer { open: false, since: 0, picked: 0, filter: "", middle: wide / 2 } }
 
 pub fn Drawer.toggle(mut d: Drawer, now: u64) {
     d.open = !d.open
@@ -15,9 +15,11 @@ pub fn Drawer.toggle(mut d: Drawer, now: u64) {
     if d.open { d.picked = 0; d.filter = "" }
 }
 
+// Tools whose name starts with what was typed come before those that only contain it.
 priv fn Drawer.shown(d: Drawer) -> Vec<Tool> {
     let out: Vec<Tool> = []
-    for t in TOOLS { if d.filter.len() == 0 || t.name().contains(d.filter) { out.push(t) } }
+    for t in TOOLS { if t.name().starts_with(d.filter) { out.push(t) } }
+    for t in TOOLS { if !t.name().starts_with(d.filter) && (t.name().contains(d.filter) || t.blurb().contains(d.filter)) { out.push(t) } }
     out
 }
 
@@ -26,12 +28,10 @@ pub fn Drawer.key(mut d: Drawer, press: KeyPress, now: u64) -> Option<Tool> {
     let count = shown.len()
     match press.key {
         .Escape => d.toggle(now)
-        .Right => { if d.picked + 1 < count { d.picked += 1 } }
-        .Left => { if d.picked > 0 { d.picked -= 1 } }
-        .Down => { if d.picked + 2 < count { d.picked += 2 } }
-        .Up => { if d.picked >= 2 { d.picked -= 2 } }
-        .Backspace => { d.filter = ""; d.picked = 0 }
-        .Char { c } => { d.filter.push_char(std.text.Char(c)); d.picked = 0 }
+        .Down | .Tab => { if d.picked + 1 < count { d.picked += 1 } }
+        .Up => { if d.picked > 0 { d.picked -= 1 } }
+        .Backspace => { d.filter = if d.filter.len() > 0 { d.filter[..d.filter.len() - 1].clone() } else { "" }; d.picked = 0 }
+        .Char { c } => { if c > 32 && c < 127 { d.filter.push_char(std.text.Char(c)); d.picked = 0 } }
         .Enter => {
             if d.picked < count {
                 d.toggle(now)
@@ -43,38 +43,47 @@ pub fn Drawer.key(mut d: Drawer, press: KeyPress, now: u64) -> Option<Tool> {
     .None
 }
 
-priv fn cell(i: u64) -> draw.Rect {
-    draw.rect(DRAWER_AT + (i % 2).to_i64() * CELL_W, BAR + 34 + (i / 2).to_i64() * CELL_H, CELL_W, CELL_H)
+priv fn Drawer.row(d: Drawer, i: u64) -> draw.Rect {
+    draw.rect(d.middle - DRAWER_WIDE / 2, BAR + 70 + LINE_HIGH + i.to_i64() * ROW_HIGH, DRAWER_WIDE, ROW_HIGH)
 }
 
 pub fn Drawer.hit(d: Drawer, x: i64, y: i64) -> Option<Tool> {
     let shown = d.shown()
-    for i in 0..shown.len() { if cell(i).contains(x, y) { return .Some(shown[i]) } }
+    for i in 0..shown.len() { if d.row(i).contains(x, y) { return .Some(shown[i]) } }
     .None
 }
 
-pub fn Drawer.show(d: Drawer, mut c: draw.Canvas, mut os: Os) {
-    let t = std.num.min((os.now - d.since).to_f32() / 200.0, 1.0)
+pub fn Drawer.point(mut d: Drawer, x: i64, y: i64) {
+    for i in 0..d.shown().len() { if d.row(i).contains(x, y) { d.picked = i } }
+}
+
+pub fn Drawer.show(d: Drawer, mut c: draw.Canvas, glass: draw.Glass, mut os: Os) {
+    let t = std.num.min((os.now - d.since).to_f32() / 130.0, 1.0)
     if !d.open && (t >= 1.0 || d.since == 0) { return }
     let shown = d.shown()
-    let rows = ((TOOLS.len() + 1) / 2).to_i64()
-    let whole = draw.rect(DRAWER_AT, BAR, CELL_W * 2 + 1, 34 + rows * CELL_H + 30)
+    let first = d.row(0)
+    let high = LINE_HIGH + shown.len().to_i64() * ROW_HIGH + if shown.len() > 0 { 8 } else { 0 }
     let part = ease_out(if d.open { t } else { 1.0 - t })
-    c.clip_to(draw.rect(whole.x, whole.y, whole.w, (whole.h.to_f32() * part).to_i64()))
-    c.fill(whole, PANEL)
-    c.brush(draw.rect(whole.x + 14, whole.y + 8, 78, 19), BLOOD, 41)
-    let _ = os.type_.text(mut c, BOLD, 14, whole.x + 20, whole.y + 8, "tools", INK)
-    let _ = os.type_.text(mut c, MONO, 14, whole.x + 108, whole.y + 8, if d.filter.len() == 0 { "type to search" } else { d.filter }, MUTED)
+    let whole = draw.rect(first.x, first.y - LINE_HIGH, first.w, std.num.max((high.to_f32() * part).to_i64(), 2))
+    c.shadow(whole)
+    c.clip_to(whole)
+    c.blit_part(whole.x, whole.y, glass.pane, whole, 256)
+    c.bead(whole.x.to_f32() + 26.0, whole.y.to_f32() + 30.0, 6.5)
+    let empty = d.filter.len() == 0
+    let end = os.type_.text(mut c, MONO, 18, whole.x + 48, whole.y + 15, if empty { "open" } else { d.filter }, if empty { MUTED } else { BONE })
+    if (os.now - d.since) % 1000 < 550 { c.fill(draw.rect(if empty { whole.x + 45 } else { end + 1 }, whole.y + 15, 2, 24), BLOOD) }
+    if shown.len() > 0 { c.fill(draw.rect(whole.x, first.y - 1, whole.w, 1), EDGE) }
     for i in 0..shown.len() {
-        let r = cell(i)
+        let r = d.row(i)
         let picked = i == d.picked
-        if picked { c.fill(r, RAISED) }
-        c.frame(draw.rect(r.x, r.y, r.w + 1, r.h + 1), EDGE)
-        let _ = os.type_.text(mut c, MONO, 14, r.x + 12, r.y + 9, "\u{25b8}", BLOOD)
-        let _ = os.type_.text(mut c, BOLD, 15, r.x + 32, r.y + 8, shown[i].name(), if picked { BLOOD } else { BONE })
-        let _ = os.type_.text(mut c, MONO, 12, r.x + 32, r.y + 32, shown[i].blurb(), MUTED)
+        if picked {
+            c.shade(r, BONE, 22)
+            c.fill(draw.rect(r.x, r.y, 3, r.h), BLOOD)
+        }
+        let _ = os.type_.text(mut c, if picked { BOLD } else { MONO }, 15, r.x + 48, r.y + 8, shown[i].name(), if picked { BONE } else { TEXT })
+        let about = shown[i].blurb()
+        let _ = os.type_.text(mut c, MONO, 13, r.right() - 22 - os.type_.width(MONO, 13, about), r.y + 10, about, MUTED)
     }
-    let _ = os.type_.text(mut c, MONO, 12, whole.x + 14, whole.bottom() - 23, "super opens this. super and an arrow puts a window aside.", MUTED)
-    c.frame(whole, BLOOD)
+    c.frame(whole, 0x4a4a4a)
     c.unclip()
 }

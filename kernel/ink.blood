@@ -5,6 +5,9 @@ pub struct Ink {
     pool: pool.Pool
     /// The frame in the making; the finished one is on the desk.
     canvas: draw.Canvas
+    /// The same frame seen through the glass of a window.
+    pane: draw.Canvas
+    frost: draw.Frost
     /// Whether the last call to `work` drew a new frame.
     fresh: bool
     splashes: Vec<Splash>
@@ -25,6 +28,8 @@ pub struct Splash { x: i64, y: i64, force: f32 }
 
 const BEADS: u64 = 2048
 const BANDS: i64 = 4
+/// The color of glass with nothing behind it.
+const THROUGH: u32 = 0x0b0b0b
 
 /// Drops the oldest item.
 pub fn forget_first<T>(mut v: Vec<T>) {
@@ -42,7 +47,7 @@ pub fn Ink.new(w: i64, h: i64) -> Ink {
         pool.Body { x: 420.0, y: 90.0, r: 13.0, roam_x: 170.0, roam_y: 30.0, pace: 0.45, phase: 2.5 }
         pool.Body { x: 740.0, y: 290.0, r: 11.0, roam_x: 80.0, roam_y: 100.0, pace: 0.4, phase: 1.5 }
     ]
-    Ink { pool: pool.Pool.new(w, h, move bodies, BEADS, INK), canvas: draw.Canvas.new(w, h, INK), fresh: false, splashes: [], hand: pool.Hand.away(), dried: "", awake: 0, word: "",next: .None }
+    Ink { pool: pool.Pool.new(w, h, move bodies, BEADS, INK), canvas: draw.Canvas.new(w, h, INK), pane: draw.Canvas.new(w, h, INK), frost: draw.Frost.new(w, h), fresh: false, splashes: [], hand: pool.Hand.away(), dried: "", awake: 0, word: "",next: .None }
 }
 
 /// Tells the liquid where the pointer is, and whether it holds on to it.
@@ -97,7 +102,11 @@ pub fn Ink.work(mut ink: Ink, wallpaper: str, now: u64) needs { std.tasks.Tasks 
     if wallpaper.starts_with("/") { ink.dried = ""; return }
     ink.fresh = true
     ink.dried = if moving { "" } else { wallpaper.clone() }
-    if wallpaper == "black" { ink.canvas.fill(ink.canvas.bounds(), INK); return }
+    if wallpaper == "black" {
+        ink.canvas.fill(ink.canvas.bounds(), INK)
+        ink.pane.fill(ink.pane.bounds(), INK)
+        return
+    }
     for s in ink.splashes { ink.pool.flow.splash(s.x.to_f32() / ink.pool.scale, s.y.to_f32() / ink.pool.scale, s.force) }
     ink.splashes.clear()
     ink.set()
@@ -115,4 +124,8 @@ priv fn Ink.pour(mut ink: Ink) needs { std.tasks.Tasks } {
     let p = ink.pool
     let all = ink.canvas.px.slice_mut(0, ink.canvas.px.len())
     std.tasks.par_for_chunks_mut(mut all, band, |i, mut px| { p.show_band(mut px, i * band / w) })
+    ink.frost.take(ink.canvas, THROUGH, 0.3)
+    let f = ink.frost
+    let panes = ink.pane.px.slice_mut(0, ink.pane.px.len())
+    std.tasks.par_for_chunks_mut(mut panes, band, |i, mut px| { f.show_band(mut px, w, i * band / w) })
 }

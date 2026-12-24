@@ -94,13 +94,13 @@ priv fn Drums.paint_pad(mut d: Drums, x: i64, y: i64, first: bool, c: draw.Canva
 
 priv fn Drums.draw(d: Drums, mut c: draw.Canvas, mut os: Os) {
     c.fill(c.bounds(), PANEL)
-    let _ = os.type_.text(mut c, BOLD, 14, 16, 14, if d.playing { "■ stop" } else { "▸ bleed" }, BLOOD)
+    let _ = os.type_.text(mut c, BOLD, 14, 16, 14, if d.playing { "■ stop" } else { "▸ play" }, BLOOD)
     let _ = os.type_.text(mut c, MONO, 14, 110, 14, "${d.tempo} bpm", TEXT)
     for i in 0..BEATS.len() {
         let x = 220 + i.to_i64() * 74
         let on = i == d.chosen
-        if on { c.brush(draw.rect(x, 12, 62, 22), BLOOD, i.to_u32() * 9 + 2) }
-        let _ = os.type_.text(mut c, if on { BOLD } else { MONO }, 14, x + 8, 14, BEATS[i].0, if on { INK } else { MUTED })
+        let end = os.type_.text(mut c, if on { BOLD } else { MONO }, 14, x + 8, 14, BEATS[i].0, if on { BONE } else { MUTED })
+        if on { c.fill(draw.rect(x + 8, 35, end - x - 8, 2), BLOOD) }
     }
     let ahead = d.next_at.to_i64() - os.sound.heard().to_i64()
     let behind = ahead / d.step_frames().to_i64() + 1
@@ -116,7 +116,7 @@ priv fn Drums.draw(d: Drums, mut c: draw.Canvas, mut os: Os) {
             let cx = (r.x * 2 + r.w).to_f32() * 0.5
             let cy = (r.y * 2 + r.h).to_f32() * 0.5
             let size = std.num.min(r.w, r.h).to_f32() * 0.5
-            if on { c.disc(cx, cy, if here { size * 0.92 } else { size * 0.66 }, if here { WET } else { BLOOD }, 256) } else { c.disc(cx, cy, size * 0.14, EDGE, 256) }
+            if on { c.ball(cx, cy, if here { size * 0.95 } else { size * 0.7 }) } else { c.disc(cx, cy, size * 0.14, EDGE, 256) }
         }
     }
     let _ = os.type_.text(mut c, MONO, 12, 16, c.h - 24, "space plays   1-4 beats   up and down set the tempo   draw on the pads", MUTED)

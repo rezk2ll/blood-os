@@ -1,0 +1,111 @@
+namespace draw
+
+/// A picture as it looks through frosted glass: a small blurred copy, spread out again with grain.
+pub struct Frost {
+    cols: u64
+    rows: u64
+    /// Red, green and blue for each cell, from 0 to 255.
+    cells: Vec<f32>
+    spare: Vec<f32>
+    grain: Vec<u32>
+}
+
+const FROST: u64 = 16
+const GRAIN: u64 = 128
+
+pub fn Frost.new(w: i64, h: i64) -> Frost {
+    let cols = w.to_u64() / FROST + 2
+    let rows = h.to_u64() / FROST + 2
+    let grain: Vec<u32> = []
+    for i in 0..GRAIN * GRAIN { grain.push(hash(i.to_u32() + 77) & 0xffff) }
+    Frost { cols, rows, cells: Vec.filled(cols * rows * 3, 0.0f32), spare: Vec.filled(cols * rows * 3, 0.0f32), grain: move grain }
+}
+
+/// Takes in the picture, keeping `keep` of its brightness on top of `ground`.
+@overflow(wrap)
+pub fn Frost.take(mut f: Frost, src: Canvas, ground: u32, keep: f32) {
+    for j in 0..f.rows {
+        for i in 0..f.cols {
+            let (r, g, b): (u32, u32, u32) = (0, 0, 0)
+            for k in 0..16u64 {
+                let x = std.num.min(i * FROST + (k % 4) * 4 + k / 4, src.w.to_u64() - 1)
+                let y = std.num.min(j * FROST + (k / 4) * 4 + k % 4, src.h.to_u64() - 1)
+                let p = src.px[y * src.w.to_u64() + x]
+                r += p >> 16 & 255
+                g += p >> 8 & 255
+                b += p & 255
+            }
+            let at = (j * f.cols + i) * 3
+            f.cells[at] = r.to_f32() * 0.0625
+            f.cells[at + 1] = g.to_f32() * 0.0625
+            f.cells[at + 2] = b.to_f32() * 0.0625
+        }
+    }
+    for _ in 0..3u64 {
+        soften(f.cells, mut f.spare, 3, f.cols * 3)
+        soften(f.spare, mut f.cells, f.cols * 3, f.cols * 3)
+    }
+    let base = [(ground >> 16 & 255).to_f32(), (ground >> 8 & 255).to_f32(), (ground & 255).to_f32()]
+    for i in 0..f.cells.len() { f.cells[i] = f.cells[i] * keep + base[i % 3] }
+}
+
+// Averages three neighbours `step` apart, leaving the rim as it is.
+priv fn soften(from: Vec<f32>, mut to: Vec<f32>, step: u64, rim: u64) {
+    let n = from.len()
+    for i in 0..n { to[i] = if i < rim || i + rim >= n { from[i] } else { from[i - step] * 0.27 + from[i] * 0.46 + from[i + step] * 0.27 } }
+}
+
+/// Draws the rows from `top` on of a picture `w` pixels wide.
+@overflow(wrap)
+pub fn Frost.show_band(f: Frost, mut px: [u32], w: u64, top: u64) {
+    let count: Vec<u32> = [0, 1, 2, 3, 4, 5, 6, 7]
+    let ramp = std.simd.u32x8.load_slice(count.view_of(), 0)
+    let shift = std.simd.u32x8.splat(16)
+    for r in 0..px.len() / w {
+        let y = top + r
+        let j = y / FROST
+        let down = (y % FROST).to_f32() / FROST.to_f32()
+        let a = j * f.cols * 3
+        let b = a + f.cols * 3
+        let noise = f.grain.view_of()[(y % GRAIN) * GRAIN..(y % GRAIN + 1) * GRAIN]
+        let x: u64 = 0
+        while x + FROST <= w {
+            let c = x / FROST * 3
+            let left: [u32; 3] = [0, 0, 0]
+            let slope: [u32; 3] = [0, 0, 0]
+            for k in 0..3u64 {
+                let v0 = f.cells[a + c + k] + (f.cells[b + c + k] - f.cells[a + c + k]) * down
+                let v1 = f.cells[a + c + k + 3] + (f.cells[b + c + k + 3] - f.cells[a + c + k + 3]) * down
+                left[k] = (v0 * 65536.0).to_u32()
+                slope[k] = (((v1 - v0) * 4096.0).to_i64() & 0xffffffff).to_u32()
+            }
+            for half in [0u64, 8] {
+                let at = ramp + std.simd.u32x8.splat(half.to_u32())
+                let speck = std.simd.u32x8.load_slice(noise, (x + half) % GRAIN)
+                let red = (std.simd.u32x8.splat(left[0]) + at * std.simd.u32x8.splat(slope[0]) + speck) >> shift
+                let green = (std.simd.u32x8.splat(left[1]) + at * std.simd.u32x8.splat(slope[1]) + speck) >> shift
+                let blue = (std.simd.u32x8.splat(left[2]) + at * std.simd.u32x8.splat(slope[2]) + speck) >> shift
+                std.simd.u32x8.store_slice((red << shift) | (green << std.simd.u32x8.splat(8)) | blue, mut px, r * w + x + half)
+            }
+            x += FROST
+        }
+    }
+}
+
+test "frosted glass spreads a light and keeps the rest dark" {
+    let c = Canvas.new(320, 160, 0)
+    c.fill(rect(128, 64, 32, 32), 0xff0000)
+    let f = Frost.new(320, 160)
+    f.take(c, 0x0a0a0a, 0.5)
+    let out = Canvas.new(320, 160, 0)
+    let (upper, lower): (u64, u64) = (320 * 80, 320 * 160)
+    let first = out.px.slice_mut(0, upper)
+    f.show_band(mut first, 320, 0)
+    let second = out.px.slice_mut(upper, lower)
+    f.show_band(mut second, 320, 80)
+    let near = out.get(144, 80) >> 16
+    let beside = out.get(110, 80) >> 16
+    assert near > beside && beside > 11
+    assert out.get(300, 20) >> 16 <= 11
+    assert out.get(144, 80) & 255 <= 11
+}

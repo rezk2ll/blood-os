@@ -181,15 +181,15 @@ priv fn Finder.draw(f: Finder, rows: u64, mut c: draw.Canvas, mut os: Os) {
         if i >= all.len() { break }
         let y = 44 + r.to_i64() * 26
         let on = i == f.picked
-        if on { c.brush(draw.rect(10, y + 2, wide - 24, 22), BLOOD, i.to_u32() * 31 + 3) }
-        let ink = if on { INK } else if all[i].folder { BLOOD } else { TEXT }
+        if on { mark(mut c, draw.rect(0, y, wide, 26)) }
+        let ink = if on { BONE } else if all[i].folder { WET } else { TEXT }
         let _ = os.type_.text(mut c, if on { BOLD } else { MONO }, 14, 20, y + 4, "${all[i].name}${if all[i].folder { "/" } else { "" }}", ink)
         if !all[i].folder {
             let size = shell.size_text(all[i].size)
-            let _ = os.type_.text(mut c, MONO, 12, wide - 28 - os.type_.width(MONO, 12, size), y + 6, size, if on { INK } else { MUTED })
+            let _ = os.type_.text(mut c, MONO, 12, wide - 28 - os.type_.width(MONO, 12, size), y + 6, size, MUTED)
         }
     }
-    if all.len() == 0 { let _ = os.type_.text(mut c, MONO, 14, 20, 50, "bled dry", MUTED) }
+    if all.len() == 0 { let _ = os.type_.text(mut c, MONO, 14, 20, 50, "empty", MUTED) }
     c.clip_to(draw.rect(wide, 40, PEEK, c.h - 68))
     c.fill(draw.rect(wide, 40, PEEK, c.h), INK)
     c.fill(draw.rect(wide, 40, 1, c.h), EDGE)
@@ -209,6 +209,6 @@ priv fn Finder.draw(f: Finder, rows: u64, mut c: draw.Canvas, mut os: Os) {
         c.fill(draw.rect(end + 1, c.h - 22, 2, 16), BLOOD)
         if f.renamed == "" { let _ = os.type_.text(mut c, MONO, 12, c.w - 200, c.h - 22, "end with / for a folder", MUTED) }
     } else {
-        let _ = os.type_.text(mut c, MONO, 12, 14, c.h - 22, "enter opens   n makes   r renames   del throws away   ctrl c x v z", MUTED)
+        let _ = os.type_.text(mut c, MONO, 12, 14, c.h - 22, "enter open   n new   r rename   del trash   ctrl c x v z", MUTED)
     }
 }

@@ -22,8 +22,6 @@ pub struct Window {
 }
 
 const MOVE_MS: u64 = 160
-/// How much of the liquid behind it a window hides, in parts of 256.
-const GLASS: u32 = 176
 
 pub fn Window.new(id: u64, tool: Tool, move app: App, place: draw.Rect, now: u64) -> Window {
     Window {
@@ -94,21 +92,22 @@ pub fn Window.progress(w: Window, now: u64) -> f32 { std.num.min((now - w.since)
 
 /// Composites the window, partway along its opening, closing or hiding move. `tab` is where it
 /// hides.
-pub fn Window.show(w: Window, mut c: draw.Canvas, tab: draw.Rect, now: u64) {
+pub fn Window.show(w: Window, mut c: draw.Canvas, glass: draw.Glass, tab: draw.Rect, now: u64) {
     let t = ease_out(w.progress(now))
     let p = w.place
     let small = draw.rect(p.x + p.w / 10, p.y + p.h / 10 - 24, p.w * 8 / 10, p.h * 8 / 10)
     match w.phase {
         .Hidden => return
         .Steady => {
-            c.blit_glass(p.x, p.y, w.surface, PANEL, GLASS)
+            c.shadow(p)
+            c.blit_glass(p, w.surface, glass, 256)
         }
-        .Opening => c.blit_scaled(between(small, p, t), w.surface, (t * 256.0).to_u32())
+        .Opening => c.blit_glass(between(small, p, t), w.surface, glass, (t * 256.0).to_u32())
         .Closing => {
             let melted = draw.rect(p.x + p.w / 20, p.y + p.h / 3, p.w * 9 / 10, p.h)
-            c.blit_scaled(between(p, melted, t), w.surface, 256 - (t * 256.0).to_u32())
+            c.blit_glass(between(p, melted, t), w.surface, glass, 256 - (t * 256.0).to_u32())
         }
-        .Hiding => c.blit_scaled(between(p, tab, t), w.surface, 256 - (t * 200.0).to_u32())
-        .Showing => c.blit_scaled(between(tab, p, t), w.surface, 56 + (t * 200.0).to_u32())
+        .Hiding => c.blit_glass(between(p, tab, t), w.surface, glass, 256 - (t * 200.0).to_u32())
+        .Showing => c.blit_glass(between(tab, p, t), w.surface, glass, 56 + (t * 200.0).to_u32())
     }
 }

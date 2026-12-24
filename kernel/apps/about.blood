@@ -1,8 +1,8 @@
 namespace kernel
 
-pub struct About { cpu: str }
+pub struct About { cpu: str, cores: u32 }
 
-pub fn About.new() -> About needs { Cpu } { About { cpu: cpu_name() } }
+pub fn About.new() -> About needs { Cpu } { About { cpu: cpu_name(), cores: core_count() } }
 
 pub fn cpu_name() -> str needs { Cpu } {
     let words: Vec<u32> = Vec.filled(4, 0u32)
@@ -22,16 +22,14 @@ pub fn cpu_name() -> str needs { Cpu } {
 pub fn About.on(mut a: About, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
     if !(e is .Draw) { return }
     c.fill(c.bounds(), PANEL)
-    c.halftone(draw.rect(c.w - 190, 0, 190, c.h), 9, DRIED, 256, { x, y => (x * 256 / 190).to_u32() * (y + 60).to_u32() / 500 })
-    c.drop(c.w.to_f32() - 70.0, 82.0, 26.0, BLOOD, 256)
-    c.disc(c.w.to_f32() - 78.0, 78.0, 4.5, WET, 200)
-    let _ = os.type_.text(mut c, HEAVY, 64, 28, 12, "BLOOD OS", BLOOD)
-    let y: i64 = 122
+    c.bead(c.w.to_f32() * 0.5, 104.0, 46.0)
+    let name = "Blood OS"
+    let _ = os.type_.text(mut c, BOLD, 22, (c.w - os.type_.width(BOLD, 22, name)) / 2, 168, name, BONE)
+    let y: i64 = 220
     let memory = memory_usage()
-    for row in [("language", "blood 0.0.22, all of it"), ("processor", a.cpu.clone()), ("memory", "${memory.total / 1048576} MiB"), ("kernel", "one address space, one thread"), ("license", "MIT")] {
-        let _ = os.type_.text(mut c, MONO, 14, 30, y, row.0, MUTED)
-        let _ = os.type_.text(mut c, MONO, 14, 130, y, row.1, TEXT)
+    for row in [("written in", "Blood 0.0.22"), ("processor", a.cpu.clone()), ("cores", "${a.cores}"), ("memory", "${memory.total / 1048576} MiB"), ("license", "MIT")] {
+        let _ = os.type_.text(mut c, MONO, 14, 150 - os.type_.width(MONO, 14, row.0), y, row.0, MUTED)
+        let _ = os.type_.text(mut c, MONO, 14, 170, y, row.1, TEXT)
         y += 26
     }
-    let _ = os.type_.text(mut c, MONO, 14, 30, c.h - 44, "no C, no Rust, no assembler. forge writes the opcodes.", BONE)
 }

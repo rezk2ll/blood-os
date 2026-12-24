@@ -1,6 +1,6 @@
 namespace kernel
 
-const TABS_AT: i64 = 236
+const TABS_AT: i64 = 126
 
 /// Open windows from left to right, in the order they were opened.
 pub fn Desk.tab_order(d: Desk) -> Vec<u64> {
@@ -24,14 +24,10 @@ pub fn Desk.tab_place(d: Desk, id: u64) -> draw.Rect {
     draw.rect(at, 4, 60, BAR - 8)
 }
 
-/// A hand-drawn underline.
-pub fn scribble(mut c: draw.Canvas, x: i64, y: i64, w: i64, color: u32) {
-    let left = x.to_f32()
-    let span = w.to_f32()
-    let base = y.to_f32()
-    c.line(left, base + 1.0, left + span * 0.55, base, 2.2, color, 256)
-    c.line(left + span * 0.5, base, left + span, base + 1.5, 2.0, color, 256)
-    c.line(left + span, base + 1.5, left + span * 0.12, base + 4.0, 1.6, color, 230)
+/// Marks the chosen row of a list.
+pub fn mark(mut c: draw.Canvas, r: draw.Rect) {
+    c.fill(r, 0x262626)
+    c.fill(draw.rect(r.x, r.y, 3, r.h), BLOOD)
 }
 
 pub fn Desk.show_bar(mut d: Desk) needs { Cpu } {
@@ -40,7 +36,6 @@ pub fn Desk.show_bar(mut d: Desk) needs { Cpu } {
     let pulse = 1.0 + beat(d.os.now).to_f32() * 0.004
     d.canvas.bead(20.0, 19.0, 6.0 * pulse)
     let _ = d.os.type_.text(mut d.canvas, BOLD, 14, 36, 7, "blood os", BONE)
-    let _ = d.os.type_.text(mut d.canvas, MONO, 14, 124, 7, "tools [${TOOLS.len()}]", if d.drawer.open { BLOOD } else { TEXT })
     for id in d.tab_order() {
         let .Some(i) = d.find(id) else { continue }
         let at = d.tab_place(id)

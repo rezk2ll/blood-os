@@ -29,6 +29,9 @@ pub fn wake_crew() -> u32 needs { Cpu } {
     Cpu.peek32(CREW_READY)
 }
 
+/// The cores at work, the first one included.
+pub fn core_count() -> u32 needs { Cpu } { Cpu.peek32(CREW_READY) + 1 }
+
 priv fn nap(ms: u64) needs { Cpu } {
     let end = now_ms() + ms
     while now_ms() < end { Cpu.wait() }

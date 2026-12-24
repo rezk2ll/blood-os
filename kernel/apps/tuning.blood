@@ -4,6 +4,7 @@ namespace kernel
 pub struct Tuning { picked: u64 }
 
 const TUNING_ROW: i64 = 56
+const TUNING_TOP: i64 = 12
 
 pub fn Tuning.new() -> Tuning { Tuning { picked: 0 } }
 
@@ -12,8 +13,8 @@ pub fn Tuning.on(mut t: Tuning, e: Event, mut c: draw.Canvas, mut os: Os) needs 
     match e {
         .Draw => { t.draw(rows, mut c, mut os); return }
         .Press { x, y } => {
-            let at = (y - 66) / TUNING_ROW
-            if y < 66 || at >= rows.len().to_i64() { return }
+            let at = (y - TUNING_TOP) / TUNING_ROW
+            if y < TUNING_TOP || at >= rows.len().to_i64() { return }
             t.picked = at.to_u64()
             if x > c.w - 250 { t.turn(x > c.w - 137, rows, mut os) }
         }
@@ -41,13 +42,11 @@ priv fn Tuning.turn(t: Tuning, on: bool, rows: Vec<(str, str, str)>, mut os: Os)
 
 priv fn Tuning.draw(t: Tuning, rows: Vec<(str, str, str)>, mut c: draw.Canvas, mut os: Os) {
     c.fill(c.bounds(), PANEL)
-    c.halftone(draw.rect(0, c.h - 70, c.w, 70), 9, DRIED, 256, { x, y => (y * 256 / 110).to_u32() * (x + 60).to_u32() / 700 })
-    let _ = os.type_.text(mut c, HEAVY, 34, 24, 8, "HOW YOU LIKE IT", BLOOD)
     for i in 0..rows.len() {
-        let y = 66 + i.to_i64() * TUNING_ROW
+        let y = TUNING_TOP + i.to_i64() * TUNING_ROW
         let on = i == t.picked
-        if on { c.fill(draw.rect(12, y, c.w - 24, TUNING_ROW - 4), RAISED) }
-        let _ = os.type_.text(mut c, BOLD, 15, 28, y + 7, rows[i].0, if on { BLOOD } else { BONE })
+        if on { mark(mut c, draw.rect(0, y, c.w, TUNING_ROW)) }
+        let _ = os.type_.text(mut c, BOLD, 15, 28, y + 7, rows[i].0, BONE)
         let _ = os.type_.text(mut c, MONO, 12, 28, y + 29, rows[i].2, MUTED)
         let _ = os.type_.text(mut c, MONO, 14, c.w - 240, y + 16, "◂", BLOOD)
         let _ = os.type_.text(mut c, MONO, 14, c.w - 44, y + 16, "▸", BLOOD)
@@ -58,6 +57,6 @@ priv fn Tuning.draw(t: Tuning, rows: Vec<(str, str, str)>, mut c: draw.Canvas, m
         if rows[i].0 == "volume" {
             c.fill(draw.rect(c.w - 217, y + 38, 160, 3), EDGE)
             c.fill(draw.rect(c.w - 217, y + 38, os.settings.volume.to_i64() * 160 / 100, 3), BLOOD)
-        } else { scribble(mut c, c.w - 137 - wide / 2, y + 33, wide, if on { BLOOD } else { EDGE }) }
+        }
     }
 }

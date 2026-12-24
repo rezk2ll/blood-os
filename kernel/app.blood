@@ -85,19 +85,19 @@ pub fn Tool.name(t: Tool) -> str {
 
 pub fn Tool.blurb(t: Tool) -> str {
     match t {
-        .Terminal => "speak to it directly"
-        .Files => "what the disk remembers"
-        .Editor => "write it down"
-        .Browser => "the web, down to its words"
-        .Pictures => "look, and hang them up"
-        .Planner => "what you owe, and when"
-        .Drums => "sixteen steps, seven wounds"
-        .Bath => "pour, and watch it settle"
-        .Leech => "thirsty, and it only grows"
-        .Lua => "programs of your own"
-        .Vitals => "memory, frames and pulse"
-        .Settings => "keyboard, clock, volume"
-        .About => "what runs in these veins"
+        .Terminal => "type commands"
+        .Files => "browse the disk"
+        .Editor => "write text"
+        .Browser => "read the web"
+        .Pictures => "view images, set the wallpaper"
+        .Planner => "calendar and reminders"
+        .Drums => "sixteen step drum machine"
+        .Bath => "a tank of liquid"
+        .Leech => "snake"
+        .Lua => "run programs"
+        .Vitals => "frame rate and memory"
+        .Settings => "sound, keyboard, clock, wallpaper"
+        .About => "this machine"
     }
 }
 
@@ -114,7 +114,7 @@ pub fn Tool.size(t: Tool) -> (i64, i64) {
         .Leech => (660, 460)
         .Lua => (640, 440)
         .Vitals => (460, 330)
-        .Settings => (560, 370)
+        .Settings => (560, 280)
         .About => (520, 380)
     }
 }
