@@ -1,7 +1,81 @@
 namespace kernel
 
+/// Set once the panic screen starts, so that a fault while drawing it stops there.
+const DYING: u64 = 0x40900
+
 @export("kpanic")
 pub fn kpanic() -> u64 {
-    provide { Cpu } { log("panic: vector ${peek64(FAULT)} at ${peek64(FAULT + 16)}") }
+    provide { Cpu } {
+        if Cpu.peek32(DYING) != 0 { return 0 }
+        Cpu.poke32(DYING, 1)
+        let cause = if peek64(FAULT + 56) != 0 {
+            "cpu exception ${peek64(FAULT)}, error ${hex(peek64(FAULT + 8))}\nat ${hex(peek64(FAULT + 16))}, address ${hex(peek64(FAULT + 48))}, stack ${hex(peek64(FAULT + 40))}"
+        } else { last_words() }
+        log("panic: $cause")
+        bleed_out(cause)
+        while !key_pressed() {}
+        Cpu.reset()
+    }
     1
+}
+
+priv fn hex(v: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out = "0x"
+    let shift: u32 = 64
+    while shift > 0 {
+        shift -= 4
+        let d = (v >> shift) & 15
+        if d != 0 || out.len() > 2 || shift == 0 { out.push(digits[d..d + 1]) }
+    }
+    out
+}
+
+// What the runtime last printed, which is why it stopped.
+priv fn last_words() -> str needs { Cpu } {
+    let size = peek64(LOG_LEN)
+    let bytes: Vec<u8> = []
+    for i in (if size > 600 { size - 600 } else { 0 })..size { bytes.push(Cpu.peek8(PRINT_LOG + i)) }
+    let text = std.text.from_utf8_lossy(bytes).trim()
+    if text == "" { "the kernel returned" } else { text }
+}
+
+// Interrupts are off by now, so the keyboard is read straight from its port.
+priv fn key_pressed() -> bool needs { Cpu } {
+    let status = Cpu.in8(0x64)
+    if status & 1 == 0 { return false }
+    let code = Cpu.in8(0x60)
+    status & 0x20 == 0 && code < 0x80
+}
+
+priv fn bleed_out(cause: str) needs { Cpu } {
+    let screen = Screen.find()
+    let c = draw.Canvas.new(screen.w, screen.h, BLOOD)
+    let t = load_type()
+    let edge = screen.w / 12
+    let size = screen.h / 4
+    let _ = t.text(mut c, HEAVY, size.to_u64(), edge, screen.h / 8, "BLED OUT", INK)
+    let y = screen.h / 8 + size * 3 / 2
+    let cols = ((screen.w - edge * 2) / t.width(BOLD, 16, "M")).to_u64()
+    for line in std.text.split(cause, "\n") {
+        let bytes: Vec<u8> = []
+        bytes.push_str(line)
+        let at: u64 = 0
+        while at < bytes.len() && y < screen.h - 90 {
+            let end = std.num.min(at + cols, bytes.len())
+            let _ = t.text(mut c, BOLD, 16, edge, y, std.text.from_utf8_lossy(bytes.view_range(at, end)), INK)
+            at = end
+            y += 24
+        }
+    }
+    let _ = t.text(mut c, MONO, 16, edge, screen.h - 70, "your files are safe on the disk. press a key to start again.", INK)
+    let x: i64 = 0
+    while x < screen.w {
+        let n = draw.hash(x.to_u32())
+        let long = 6 + (n % 60).to_i64() * (n >> 8 & 3).to_i64() / 2
+        c.fill(draw.rect(x, 0, 14, long), INK)
+        c.disc(x.to_f32() + 7.0, long.to_f32(), 7.0, INK, 256)
+        x += 14
+    }
+    screen.present(c)
 }
