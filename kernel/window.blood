@@ -21,7 +21,9 @@ pub struct Window {
     since: u64
 }
 
-const MOVE_MS: u64 = 220
+const MOVE_MS: u64 = 160
+/// How much of the liquid behind it a window hides, in parts of 256.
+const GLASS: u32 = 176
 
 pub fn Window.new(id: u64, tool: Tool, move app: App, place: draw.Rect, now: u64) -> Window {
     Window {
@@ -56,18 +58,17 @@ pub fn Window.enter(mut w: Window, phase: Phase, now: u64) { w.phase = phase; w.
 
 priv fn Window.dress(mut w: Window, focused: bool, mut os: Os) {
     let s = w.surface.bounds()
-    w.surface.fill(draw.rect(0, 0, s.w, TITLE), if focused { RAISED } else { INK })
-    let name = w.tool.name()
-    let wide = os.type_.width(BOLD, 14, name)
-    if focused { w.surface.brush(draw.rect(12, 6, wide + 14, 19), BLOOD, w.id.to_u32() * 77 + 5) }
-    let _ = os.type_.text(mut w.surface, BOLD, 14, 19, 6, name, if focused { INK } else { MUTED })
+    w.surface.fill(draw.rect(0, 0, s.w, TITLE), PANEL)
+    w.surface.fill(draw.rect(0, TITLE - 1, s.w, 1), EDGE)
+    if focused { w.surface.bead(17.0, 18.0, 4.5) }
+    let _ = os.type_.text(mut w.surface, BOLD, 14, 30, 6, w.tool.name(), if focused { BONE } else { MUTED })
     let tint = if focused { TEXT } else { MUTED }
     let x = (s.w - 17).to_f32()
     w.surface.line(x - 4.0, 11.0, x + 4.0, 19.0, 1.6, tint, 256)
     w.surface.line(x - 4.0, 19.0, x + 4.0, 11.0, 1.6, tint, 256)
     w.surface.line(x - 37.0, 15.0, x - 29.0, 15.0, 1.6, tint, 256)
     w.surface.blit(1, TITLE, w.content, 256)
-    w.surface.frame(s, if focused { BLOOD } else { EDGE })
+    w.surface.frame(s, if focused { 0x4a4a4a } else { EDGE })
 }
 
 /// Redraws the window's surface if its app or focus changed.
@@ -100,9 +101,7 @@ pub fn Window.show(w: Window, mut c: draw.Canvas, tab: draw.Rect, now: u64) {
     match w.phase {
         .Hidden => return
         .Steady => {
-            c.shade(draw.rect(p.x + 8, p.bottom(), p.w, 8), 0, 110)
-            c.shade(draw.rect(p.right(), p.y + 8, 8, p.h - 8), 0, 110)
-            c.blit(p.x, p.y, w.surface, 256)
+            c.blit_glass(p.x, p.y, w.surface, PANEL, GLASS)
         }
         .Opening => c.blit_scaled(between(small, p, t), w.surface, (t * 256.0).to_u32())
         .Closing => {
