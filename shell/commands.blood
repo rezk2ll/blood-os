@@ -3,7 +3,7 @@ namespace shell
 pub const COMMANDS: [(str, str); 45] = [
     ("help", "this list"), ("ls", "what a folder holds"), ("cd", "go to a folder"), ("pwd", "where you are"),
     ("cat", "print files"), ("echo", "print words"), ("touch", "make an empty file"), ("mkdir", "make folders"),
-    ("rm", "remove files and folders"), ("mv", "move or rename"), ("cp", "copy a file"), ("tree", "a folder and all below"),
+    ("rm", "remove files and folders"), ("mv", "move or rename"), ("cp", "copy a file or a folder"), ("tree", "a folder and all below"),
     ("find", "paths holding a word"), ("grep", "lines holding a word"), ("head", "first lines"), ("tail", "last lines"),
     ("wc", "count lines, words, bytes"), ("sort", "sort lines"), ("uniq", "drop repeated lines"), ("rev", "turn lines around"),
     ("upper", "make loud"), ("lower", "make quiet"), ("hex", "bytes of a file"), ("seq", "count"),
@@ -112,7 +112,7 @@ pub fn Shell.command(mut s: Shell, words: Vec<str>, input: str, piped: bool, mut
         let from = vein.resolve(s.folder, words[1])
         let to = vein.resolve(s.folder, words[2])
         if fs.is_folder(to) { to = vein.resolve(to, vein.base_name(from)) }
-        if name == "mv" { fs.rename(from, to, facts.now)? } else { fs.write(to, fs.read(from)?, facts.now)? }
+        if name == "mv" { fs.rename(from, to, facts.now)? } else if fs.is_folder(from) { fs.duplicate(from, to, facts.now)? } else { fs.write(to, fs.read(from)?, facts.now)? }
         return say("")
     }
     if name == "tree" {

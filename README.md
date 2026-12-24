@@ -51,6 +51,7 @@ It also hides a few things. Its [parent website](https://blood-lang.org) does to
 - `Print Screen` keeps a picture of the screen in `/home/shots`.
 - In the browser, `Ctrl+L` goes to the address bar, `Ctrl+F` finds a word, `Ctrl+D` keeps or forgets the page, and the left and right arrows go back and forward.
 - In the terminal, `Ctrl+R` looks through past commands. Drag the mouse over text to mark it, then `Ctrl+C` copies it.
+- In the files, `N` makes a file, `R` renames it, `Del` throws it in the trash and `Ctrl+Z` brings it back. `Ctrl` with `C`, `X` and `V` copies and moves.
 - The editor has the usual ones: `Ctrl` with `S`, `Z`, `Y`, `C`, `X`, `V`, `A`, `F` to find and `G` to go to a line.
 
 ## How it fits together

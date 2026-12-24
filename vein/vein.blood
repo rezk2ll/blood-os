@@ -263,5 +263,25 @@ pub fn Vein.rename(mut v: Vein, from: str, to: str, now: u64) fails { Refused } 
     v.move_tree(from, to)
 }
 
+/// Copies a file, or a folder and all below it.
+pub fn Vein.duplicate(mut v: Vein, from: str, to: str, now: u64) fails { Refused } {
+    if v.exists(to) { fail Refused { why: "$to: already exists" } }
+    if inside(to, from) { fail Refused { why: "a folder cannot go into itself" } }
+    if !v.is_folder(from) { v.write(to, v.read(from)?, now)?; return }
+    v.make_folder(to, now)?
+    for e in v.list(from) { v.duplicate(resolve(from, e.name), resolve(to, e.name), now)? }
+}
+
+/// This path, or one like it that nothing has yet: `a.txt`, then `a 2.txt`.
+pub fn Vein.free_path(v: Vein, path: str) -> str {
+    let name = base_name(path)
+    let dot = name.rfind(".") ?? 0
+    let (stem, end) = if dot == 0 { (name.clone(), "") } else { (name[..dot].clone(), name[dot..].clone()) }
+    let out = path.clone()
+    let n: u64 = 2
+    while v.exists(out) { out = resolve(parent(path), "$stem $n$end"); n += 1 }
+    out
+}
+
 /// Bytes of log left before it has to be rewritten, and the size of one half.
 pub fn Vein.space(v: Vein) -> (u64, u64) { ((v.half_size - v.live()) * SECTOR, v.half_size * SECTOR) }

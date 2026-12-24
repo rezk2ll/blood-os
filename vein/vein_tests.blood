@@ -90,6 +90,19 @@ test "refusals" {
     assert (try { v.rename("/a", "/a/b", 0)?; "" } catch { Refused { why } => why }) == "a folder cannot move into itself"
 }
 
+test "copies" {
+    let v = Vein.format(SIZE)
+    v.make_folder("/a", 0)?
+    v.make_folder("/a/b", 0)?
+    v.write("/a/b/c.txt", b"deep", 0)?
+    v.duplicate("/a", "/z", 0)?
+    assert v.read("/z/b/c.txt")?.to_str()? == "deep"
+    assert (try { v.duplicate("/a","/a/b/a", 0)?; "" } catch { Refused { why } => why }) == "a folder cannot go into itself"
+    assert v.free_path("/a/b/c.txt") == "/a/b/c 2.txt"
+    assert v.free_path("/a/b/d.txt") == "/a/b/d.txt"
+    assert v.free_path("/a") == "/a 2"
+}
+
 test "paths" {
     assert resolve("/home", "../etc/./x//y") == "/etc/x/y"
     assert resolve("/", "..") == "/"

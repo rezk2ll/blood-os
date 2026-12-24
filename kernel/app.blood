@@ -32,6 +32,7 @@ pub struct Os {
     cable: Cable
     settings: shell.Settings
     clip: str
+    carried: Carried
     now: u64
     fps: u64
     redraw: bool

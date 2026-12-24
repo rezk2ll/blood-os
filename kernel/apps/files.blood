@@ -1,11 +1,89 @@
 namespace kernel
 
 /// A folder at a time, with a peek at the file under the cursor.
-pub struct Finder { folder: str, picked: u64, top: u64, clicked: u64, naming: Option<str> }
+pub struct Finder {
+    folder: str
+    picked: u64
+    top: u64
+    clicked: u64
+    naming: Option<str>
+    /// The file getting another name, or nothing when `naming` is for a new one.
+    renamed: str
+    /// Where the last things thrown away were, and where they are now.
+    thrown: Vec<(str, str)>
+}
+
+/// The file waiting to be pasted, shared by all windows.
+pub struct Carried { path: str, cut: bool }
 
 const PEEK: i64 = 250
+const TRASH: str = "/trash"
 
-pub fn Finder.new(path: str) -> Finder { Finder { folder: if path == "" { "/home" } else { path.clone() }, picked: 0, top: 0, clicked: 0, naming: .None } }
+pub fn Finder.new(path: str) -> Finder {
+    Finder { folder: if path == "" { "/home" } else { path.clone() }, picked: 0, top: 0, clicked: 0, naming: .None, renamed: "", thrown: [] }
+}
+
+/// The path of the file under the cursor, or nothing in an empty folder.
+priv fn Finder.chosen(f: Finder, os: Os) -> str {
+    let all = os.files.fs.list(f.folder)
+    if f.picked < all.len() { vein.resolve(f.folder, all[f.picked].name) } else { "" }
+}
+
+priv fn Finder.pick(mut f: Finder, path: str, os: Os) {
+    let all = os.files.fs.list(f.folder)
+    for i in 0..all.len() { if all[i].name == vein.base_name(path) { f.picked = i } }
+}
+
+// Throws a file in the trash. What is already there goes for good.
+priv fn Finder.throw(mut f: Finder, path: str, mut os: Os) needs { Cpu } fails { vein.Refused } {
+    if path == TRASH || path.starts_with("$TRASH/") {
+        os.files.fs.remove(path, unix_time())?
+        os.requests.push(.Say { text: "${vein.base_name(path)} is gone for good" })
+        return
+    }
+    if TRASH.starts_with("$path/") || path == "/home" || path == STATE { fail vein.Refused { why: "$path is needed" } }
+    if !os.files.fs.exists(TRASH) { os.files.fs.make_folder(TRASH, unix_time())? }
+    let to = os.files.fs.free_path(vein.resolve(TRASH, vein.base_name(path)))
+    os.files.fs.rename(path, to, unix_time())?
+    f.thrown.push((path.clone(), to))
+    os.requests.push(.Say { text: "in the trash. ctrl+z brings it back" })
+}
+
+priv fn Finder.bring_back(mut f: Finder, mut os: Os) needs { Cpu } fails { vein.Refused } {
+    let .Some(last) = f.thrown.try_pop() else { return }
+    let to = os.files.fs.free_path(last.0)
+    os.files.fs.rename(last.1, to, unix_time())?
+    f.folder = vein.parent(to)
+    f.pick(to, os)
+}
+
+priv fn Finder.paste(mut f: Finder, mut os: Os) needs { Cpu } fails { vein.Refused } {
+    let from = os.carried.path.clone()
+    if from == "" { return }
+    let to = vein.resolve(f.folder, vein.base_name(from))
+    if os.carried.cut {
+        if to != from { os.files.fs.rename(from, to, unix_time())? }
+        os.carried.path = ""
+    } else {
+        to = os.files.fs.free_path(to)
+        os.files.fs.duplicate(from, to, unix_time())?
+    }
+    f.pick(to, os)
+}
+
+// Gives the file another name, or makes a new one.
+priv fn Finder.settle_name(mut f: Finder, name: str, mut os: Os) needs { Cpu } fails { vein.Refused } {
+    let path = vein.resolve(f.folder, name)
+    if f.renamed != "" {
+        if path != f.renamed { os.files.fs.rename(f.renamed, path, unix_time())? }
+    } else if name.ends_with("/") {
+        os.files.fs.make_folder(path, unix_time())?
+    } else {
+        if os.files.fs.exists(path) { fail vein.Refused { why: "$path: already exists" } }
+        os.files.fs.write(path, b"", unix_time())?
+    }
+    f.pick(path, os)
+}
 
 priv fn Finder.enter(mut f: Finder, mut os: Os) {
     let all = os.files.fs.list(f.folder)
@@ -47,19 +125,29 @@ pub fn Finder.on(mut f: Finder, e: Event, mut c: draw.Canvas, mut os: Os) needs 
 }
 
 priv fn Finder.key(mut f: Finder, press: KeyPress, count: u64, mut os: Os) needs { Cpu } {
+    let here = f.chosen(os)
+    if press.ctrl && press.key is .Char { c } {
+        if (c == 'c' || c == 'x') && here != "" { os.carried = Carried { path: here, cut: c == 'x' } }
+        try {
+            if c == 'v' { f.paste(mut os)? }
+            if c == 'z' { f.bring_back(mut os)? }
+        } catch { vein.Refused { why } => os.requests.push(.Say { text: why }) }
+        os.files.sync()
+        return
+    }
     match press.key {
         .Up => { if f.picked > 0 { f.picked -= 1 } }
         .Down => { if f.picked + 1 < count { f.picked += 1 } }
         .Enter | .Right => f.enter(mut os)
         .Backspace | .Left => f.up()
-        .Char { c } => { if c == 'n' { f.naming = .Some("") } }
+        .Char { c } => {
+            if c == 'n' { f.naming = .Some(""); f.renamed = "" }
+            if c == 'r' && here != "" { f.naming = .Some(vein.base_name(here)); f.renamed = here }
+        }
         .Delete => {
-            let all = os.files.fs.list(f.folder)
-            if f.picked < all.len() {
-                try { os.files.fs.remove(vein.resolve(f.folder, all[f.picked].name), unix_time())? } catch { vein.Refused { why } => os.requests.push(.Say { text: why }) }
-                os.files.sync()
-                f.picked = std.num.min(f.picked, std.num.max(count, 2) - 2)
-            }
+            if here == "" { return }
+            try { f.throw(here, mut os)?; f.picked = std.num.min(f.picked, std.num.max(count, 2) - 2) } catch { vein.Refused { why } => os.requests.push(.Say { text: why }) }
+            os.files.sync()
         }
         _ => {}
     }
@@ -73,10 +161,7 @@ priv fn Finder.name_key(mut f: Finder, name: str, press: KeyPress, mut os: Os) n
         .Enter => {
             f.naming = .None
             if name == "" { return }
-            let path = vein.resolve(f.folder, name)
-            try {
-                if name.ends_with("/") { os.files.fs.make_folder(path, unix_time())? } else { os.files.fs.write(path, b"", unix_time())? }
-            } catch { vein.Refused { why } => os.requests.push(.Say { text: why }) }
+            try { f.settle_name(name, mut os)? } catch { vein.Refused { why } => os.requests.push(.Say { text: why }) }
             os.files.sync()
         }
         _ => {}
@@ -122,8 +207,8 @@ priv fn Finder.draw(f: Finder, rows: u64, mut c: draw.Canvas, mut os: Os) {
     if f.naming is .Some(name) {
         let end = os.type_.text(mut c, MONO, 14, 14, c.h - 23, "name: $name", BONE)
         c.fill(draw.rect(end + 1, c.h - 22, 2, 16), BLOOD)
-        let _ = os.type_.text(mut c, MONO, 12, c.w - 200, c.h - 22, "end with / for a folder", MUTED)
+        if f.renamed == "" { let _ = os.type_.text(mut c, MONO, 12, c.w - 200, c.h - 22, "end with / for a folder", MUTED) }
     } else {
-        let _ = os.type_.text(mut c, MONO, 12, 14, c.h - 22, "enter opens   backspace goes up   n makes   del removes", MUTED)
+        let _ = os.type_.text(mut c, MONO, 12, 14, c.h - 22, "enter opens   n makes   r renames   del throws away   ctrl c x v z", MUTED)
     }
 }
