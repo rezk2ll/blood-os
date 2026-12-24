@@ -143,7 +143,11 @@ priv fn Terminal.enter(mut t: Terminal, mut os: Os) needs { Cpu } {
     os.files.sync()
     t.recall = t.shell.history.len()
     t.print(reply.text)
-    match reply.act {
+    for act in reply.acts { t.act(act, mut os) }
+}
+
+priv fn Terminal.act(mut t: Terminal, act: shell.Act, mut os: Os) needs { Cpu } {
+    match act {
         .Nothing => {}
         .Clear => t.lines.clear()
         .Close => os.requests.push(.CloseMe)

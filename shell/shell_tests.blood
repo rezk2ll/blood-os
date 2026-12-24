@@ -30,6 +30,21 @@ test "files" {
     assert on(["nope"]) == "nope: no such command. help lists them\n"
 }
 
+test "scripts" {
+    assert on(["echo 'echo a $$1; echo $$2' > s", "echo 'echo end' >> s", "run s x y"]) == "a x\ny\nend\n"
+    assert on(["echo nope > s", "run s"]) == "s, line 1: nope: no such command. help lists them\n"
+    assert on(["echo 'run s; run s' > s", "run s"]) == "that goes on for ever\n"
+    assert on(["run s | wc"]) == "run: cannot be piped\n"
+}
+
+test "every action of a line counts" {
+    let s = Shell.new()
+    let fs = vein.Vein.format(4096)
+    fs.make_folder("/home", 0)?
+    assert s.run("open about; echo x; open about", mut fs, facts()).acts.len() == 2
+    assert s.run("ping a; ping b", mut fs, facts()).acts.len() == 1
+}
+
 test "text filters" {
     assert on(["echo héllo | rev"]) == "olléh\n"
     assert on(["echo one two | wc"]) == "1 lines, 2 words, 8 bytes\n"

@@ -27,6 +27,11 @@ pub enum Act {
 
 pub struct Reply { text: str, act: Act }
 
+/// What a whole line came to.
+pub struct Outcome { text: str, acts: Vec<Act>, steps: u64 }
+
+const MOST_STEPS: u64 = 2000
+
 pub struct Shell { folder: str, history: Vec<str> }
 
 pub fn Shell.new() -> Shell { Shell { folder: "/home", history: [] } }
@@ -100,39 +105,68 @@ priv fn Shell.expand(s: Shell, word: str, fs: vein.Vein) -> Vec<str> {
 }
 
 /// Runs a line: commands separated by `;`, each a pipeline that may end in `> file` or `>> file`.
-pub fn Shell.run(mut s: Shell, line: str, mut fs: vein.Vein, facts: Facts) -> Reply {
+pub fn Shell.run(mut s: Shell, line: str, mut fs: vein.Vein, facts: Facts) -> Outcome {
     let line = line.trim()
-    if line == "" { return Reply { text: "", act: .Nothing } }
+    let out = Outcome { text: "", acts: [], steps: 0 }
+    if line == "" { return out }
     if s.history.len() == 0 || s.history[s.history.len() - 1] != line { s.history.push(line.clone()) }
-    let text = ""
-    let act: Act = .Nothing
-    try {
-        let stages: Vec<Stage> = [Stage { words: [], into: "", onto: false }]
-        let want_file = false
-        for t in tokens(line)? {
-            let last = stages.len() - 1
-            match t {
-                .Word { text: word, glob } => {
-                    if want_file { stages[last].into = word.clone(); want_file = false; continue }
-                    if glob { for w in s.expand(word, fs) { stages[last].words.push(w.clone()) } } else { stages[last].words.push(word.clone()) }
-                }
-                .Pipe => stages.push(Stage { words: [], into: "", onto: false })
-                .Into => want_file = true
-                .Onto => { want_file = true; stages[last].onto = true }
-                .Then => {
-                    let done = std.mem.replace(mut stages, [Stage { words: [], into: "", onto: false }])
-                    let reply = s.pipeline(done, mut fs, facts)?
-                    text.push(reply.text)
-                    act = move reply.act
-                }
+    try { s.line(line, mut out, mut fs, facts)? } catch { vein.Refused { why } => out.text.push("$RED$why$PLAIN\n") }
+    out
+}
+
+pub fn Shell.line(mut s: Shell, line: str, mut out: Outcome, mut fs: vein.Vein, facts: Facts) fails { vein.Refused } {
+    let stages: Vec<Stage> = [Stage { words: [], into: "", onto: false }]
+    let want_file = false
+    for t in tokens(line)? {
+        let last = stages.len() - 1
+        match t {
+            .Word { text: word, glob } => {
+                if want_file { stages[last].into = word.clone(); want_file = false; continue }
+                if glob { for w in s.expand(word, fs) { stages[last].words.push(w.clone()) } } else { stages[last].words.push(word.clone()) }
+            }
+            .Pipe => stages.push(Stage { words: [], into: "", onto: false })
+            .Into => want_file = true
+            .Onto => { want_file = true; stages[last].onto = true }
+            .Then => {
+                let done = std.mem.replace(mut stages, [Stage { words: [], into: "", onto: false }])
+                s.step(done, mut out, mut fs, facts)?
             }
         }
-        if want_file { fail vein.Refused { why: "> needs a file name" } }
-        let reply = s.pipeline(stages, mut fs, facts)?
-        text.push(reply.text)
-        if !(reply.act is .Nothing) { act = move reply.act }
-    } catch { vein.Refused { why } => text.push("$RED$why$PLAIN\n") }
-    Reply { text, act: move act }
+    }
+    if want_file { fail vein.Refused { why: "> needs a file name" } }
+    s.step(stages, mut out, mut fs, facts)?
+}
+
+pub fn Shell.step(mut s: Shell, stages: Vec<Stage>, mut out: Outcome, mut fs: vein.Vein, facts: Facts) fails { vein.Refused } {
+    // A script can run itself, so something has to end it.
+    out.steps += 1
+    if out.steps > MOST_STEPS { fail vein.Refused { why: "that goes on for ever" } }
+    if stages.len() == 1 && stages[0].into == "" && stages[0].words.len() > 0 && stages[0].words[0] == "run" {
+        s.script(stages[0].words, mut out, mut fs, facts)?
+        return
+    }
+    let reply = s.pipeline(stages, mut fs, facts)?
+    out.text.push(reply.text)
+    if reply.act is .Nothing { return }
+    if reply.act is .Fetch { .. } | .Ping { .. } {
+        for a in out.acts { if a is .Fetch { .. } | .Ping { .. } { fail vein.Refused { why: "one question to the network at a time" } } }
+    }
+    out.acts.push(move reply.act)
+}
+
+// Each line of the file as if typed, with $1 to $9 standing for the words after its name.
+pub fn Shell.script(mut s: Shell, words: Vec<str>, mut out: Outcome, mut fs: vein.Vein, facts: Facts) fails { vein.Refused } {
+    if words.len() < 2 { fail vein.Refused { why: "usage: run file [words]" } }
+    let path = vein.resolve(s.folder, words[1])
+    let number: u64 = 0
+    for l in std.text.split(std.text.from_utf8_lossy(fs.read(path)?), "\n") {
+        number += 1
+        let line = l.clone()
+        for k in 1..10u64 { line = std.text.replace(line, "$$$k", if k + 1 < words.len() { words[k + 1] } else { "" }) }
+        try { s.line(line, mut out, mut fs, facts)? } catch {
+            vein.Refused { why } => fail vein.Refused { why: if out.steps > MOST_STEPS { why } else { "${words[1]}, line $number: $why" } }
+        }
+    }
 }
 
 pub fn strip(text: str) -> str {

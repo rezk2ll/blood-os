@@ -1,6 +1,6 @@
 namespace shell
 
-pub const COMMANDS: [(str, str); 42] = [
+pub const COMMANDS: [(str, str); 43] = [
     ("help", "this list"), ("ls", "what a folder holds"), ("cd", "go to a folder"), ("pwd", "where you are"),
     ("cat", "print files"), ("echo", "print words"), ("touch", "make an empty file"), ("mkdir", "make folders"),
     ("rm", "remove files and folders"), ("mv", "move or rename"), ("cp", "copy a file"), ("tree", "a folder and all below"),
@@ -10,7 +10,7 @@ pub const COMMANDS: [(str, str); 42] = [
     ("calc", "do sums"), ("date", "day and time"), ("uptime", "since the last boot"), ("mem", "memory"),
     ("df", "disk space"), ("pulse", "the machine at a glance"), ("history", "what you typed"), ("clear", "wipe the screen"),
     ("open", "start a tool"), ("edit", "edit a file"), ("say", "show a notice"), ("exit", "close the terminal"), ("reboot", "start again"), ("shutdown", "stop the heart"),
-    ("net", "address and traffic"), ("ping", "is a machine alive"), ("fetch", "get a page or a file"), ("crash", "see how it dies"),
+    ("run", "the lines of a file, one by one"), ("net", "address and traffic"), ("ping", "is a machine alive"), ("fetch", "get a page or a file"), ("crash", "see how it dies"),
 ]
 
 priv fn say(text: str) -> Reply { Reply { text: text.clone(), act: .Nothing } }
@@ -191,6 +191,7 @@ pub fn Shell.command(mut s: Shell, words: Vec<str>, input: str, piped: bool, mut
         if !facts.tools.contains(words[1]) { fail vein.Refused { why: "${words[1]}: no such tool. there are ${join(facts.tools, 0, ", ")}" } }
         return Reply { text: "", act: .Open { tool: words[1].clone() } }
     }
+    if name == "run" { fail vein.Refused { why: "run: cannot be piped" } }
     if name == "net" { return say("${facts.network}\n") }
     if name == "ping" {
         need(words, 1, "ping host")?
