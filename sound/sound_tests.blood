@@ -1,0 +1,36 @@
+namespace sound
+
+priv fn low(v: u32) -> i64 { let x = (v & 0xffff).to_i64(); if x >= 32768 { x - 65536 } else { x } }
+
+test "silence renders as zeros and a drum does not" {
+    let m = Mixer.new()
+    for v in m.render(256) { assert v == 0 }
+    m.now(.Kick, 0.0, 1.0)
+    let peak: i64 = 0
+    for v in m.render(4800) { peak = std.num.max(peak, low(v)) }
+    assert peak > 8000
+}
+
+test "notes start on their exact frame" {
+    let m = Mixer.new()
+    m.play(Note { at: 700, kind: .Snare, freq: 0.0, volume: 1.0, frames: 0 })
+    let first = m.render(512)
+    for v in first { assert v == 0 }
+    let second = m.render(512)
+    for i in 0..188u64 { assert second[i] == 0 }
+    let heard = for i in 188..200u64 { if second[i] != 0 { break true } } else { false }
+    assert heard
+}
+
+test "every voice ends" {
+    let m = Mixer.new()
+    for k in [Kind.Kick, .Snare, .Hat, .Clap, .Bass, .Choir, .Drip] { m.now(k, 110.0, 1.0) }
+    for _ in 0..200u64 { let _ = m.render(1024) }
+    assert m.is_quiet()
+}
+
+test "the requiem stays in time and ends" {
+    let notes = requiem(1000)
+    for n in notes { assert n.at >= 1000 && n.at < 1000 + REQUIEM_BARS * BAR }
+    assert notes.len() > 300
+}

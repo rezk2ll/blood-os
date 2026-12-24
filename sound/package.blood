@@ -1,0 +1,5 @@
+/// Drums, bass and choir, synthesized a block at a time. Pure, so it tests on any host.
+Package {
+    name: "sound"
+    caps: []
+}

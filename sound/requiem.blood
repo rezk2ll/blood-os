@@ -1,0 +1,42 @@
+namespace sound
+
+pub const BEAT: u64 = RATE * 60 / 104
+pub const BAR: u64 = BEAT * 4
+pub const REQUIEM_BARS: u64 = 24
+
+// B Phrygian. The flat second is what makes it a threat.
+const ROOTS: [f32; 4] = [61.74, 65.41, 61.74, 55.0]
+const CHORDS: [[f32; 3]; 4] = [[246.94, 293.66, 369.99], [261.63, 329.63, 392.0], [246.94, 293.66, 369.99], [220.0, 261.63, 329.63]]
+
+priv fn put(mut out: Vec<Note>, at: u64, kind: Kind, freq: f32, volume: f32, frames: u64) {
+    out.push(Note { at, kind, freq, volume, frames })
+}
+
+/// The whole rite as notes, starting at frame `from`: choir alone, then the drums, then double
+/// time, one bar of nothing, and the return.
+pub fn requiem(from: u64) -> Vec<Note> {
+    let out: Vec<Note> = []
+    let step = BEAT / 4
+    for bar in 0..REQUIEM_BARS {
+        let at = from + bar * BAR
+        let k = bar % 4
+        let silent = bar == 15
+        let last = bar + 1 == REQUIEM_BARS
+        if silent { put(mut out, at, .Kick, 0.0, 1.0, 0); continue }
+        let choir: f32 = if bar < 4 { 0.8 } else { 1.0 }
+        for f in CHORDS[k] { put(mut out, at, .Choir, f, choir, BAR - BEAT / 2) }
+        if bar >= 16 { put(mut out, at, .Choir, CHORDS[k][2] * 2.0, 0.6, BAR - BEAT / 2) }
+        if last { put(mut out, at, .Kick, 0.0, 1.2, 0); continue }
+        if bar < 4 { put(mut out, at, .Kick, 0.0, 0.9, 0); continue }
+        let double = bar >= 8
+        for s in 0..16u64 {
+            let t = at + s * step
+            if s % 4 == 0 || double && s % 4 == 2 || s == 11 { put(mut out, t, .Kick, 0.0, 1.0, 0) }
+            if s == 4 || s == 12 { put(mut out, t, .Snare, 0.0, 0.9, 0); if bar >= 16 { put(mut out, t, .Clap, 0.0, 0.7, 0) } }
+            if s % 2 == 0 || double { put(mut out, t, .Hat, 0.0, if s % 4 == 2 { 0.9 } else { 0.45 }, 0) }
+            if s % 4 != 1 { put(mut out, t, .Bass, if s == 14 { ROOTS[k] * 1.0595 } else { ROOTS[k] }, 0.75, step * 3 / 4) }
+        }
+        if bar % 8 == 7 || bar == 14 { for s in 0..8u64 { put(mut out, at + BEAT * 3 + s * step / 2, .Snare, 0.0, 0.3 + s.to_f32() * 0.09, 0) } }
+    }
+    out
+}
