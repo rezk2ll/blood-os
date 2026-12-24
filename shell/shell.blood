@@ -6,7 +6,7 @@ pub const DIM: str = "\u{2}"
 pub const PLAIN: str = "\u{3}"
 
 /// What the machine looks like right now, for the commands that report on it.
-pub struct Facts { now: u64, date: str, uptime: str, processor: str, memory: str, screen: str, tools: Vec<str> }
+pub struct Facts { now: u64, date: str, uptime: str, processor: str, memory: str, screen: str, tools: Vec<str>, network: str }
 
 /// What a command wants from the desktop once its text is printed.
 pub enum Act {
@@ -16,6 +16,9 @@ pub enum Act {
     Open { tool: str }
     Edit { path: str }
     Say { text: str }
+    /// Get a page, and keep it in this file unless the path is empty.
+    Fetch { address: str, path: str }
+    Ping { host: str }
     Reboot
     PowerOff
     Crash
@@ -148,6 +151,10 @@ priv fn Shell.pipeline(mut s: Shell, stages: Vec<Stage>, mut fs: vein.Vein, fact
         }
         let reply = s.command(stages[i].words, input, i > 0, mut fs, facts)?
         act = move reply.act
+        // These answer long after the line is done, too late for a pipe or a file.
+        if act is .Fetch { .. } | .Ping { .. } && (stages.len() > 1 || stages[i].into != "") {
+            fail vein.Refused { why: "${stages[i].words[0]}: cannot be piped. to keep a page: fetch address file" }
+        }
         input = if i + 1 < stages.len() || stages[i].into != "" { strip(reply.text) } else { reply.text.clone() }
         if stages[i].into != "" {
             let path = vein.resolve(s.folder, stages[i].into)

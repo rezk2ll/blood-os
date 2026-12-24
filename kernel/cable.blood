@@ -1,0 +1,94 @@
+namespace kernel
+
+// Between the asset bundle and the stack, one megabyte the card reads and writes by itself.
+const RX_RING: u64 = 0x1000000
+const TX_RING: u64 = 0x1001000
+const RX_BUFFERS: u64 = 0x1010000
+const TX_BUFFERS: u64 = 0x1050000
+const RX_COUNT: u32 = 128
+const TX_COUNT: u32 = 32
+const FRAME: u64 = 2048
+
+/// An Intel gigabit card and the internet behind it. Without a card nothing is ever received.
+pub struct Cable { stack: net.Stack, regs: u64, rx: u32, tx: u32 }
+
+pub fn Cable.plug() -> Cable needs { Cpu } {
+    let seed = (Cpu.tsc() & 0xffffffff).to_u32()
+    let none = Cable { stack: net.Stack.new([0u8, 0, 0, 0, 0, 0], seed), regs: 0, rx: 0, tx: 0 }
+    let .Some(card) = find_device(0x8086, [0x100eu32, 0x100f, 0x1004, 0x1015, 0x10d3]) else { return none }
+    let regs = (card.get(0x10) & 0xfffffff0).to_u64()
+    if regs == 0 || card.get(0x10) & 1 != 0 { return none }
+    card.enable()
+    Cpu.poke32(regs + 0xd8, 0xffffffff)
+    Cpu.poke32(regs, Cpu.peek32(regs) | 0x4000000)
+    let asked = now_ms()
+    while now_ms() - asked < 3 {}
+    while Cpu.peek32(regs) & 0x4000000 != 0 { if now_ms() - asked > 100 { return none } }
+    Cpu.poke32(regs + 0xd8, 0xffffffff)
+    Cpu.poke32(regs, Cpu.peek32(regs) | 0x60)
+    let low = Cpu.peek32(regs + 0x5400)
+    let high = Cpu.peek32(regs + 0x5404)
+    let mac: Vec<u8> = []
+    for i in 0..6u32 { mac.push((if i < 4 { low >> (i * 8) } else { high >> ((i - 4) * 8) } & 255).to_u8()) }
+    for i in 0..128u64 { Cpu.poke32(regs + 0x5200 + i * 4, 0) }
+
+    for i in 0..RX_COUNT.to_u64() {
+        Cpu.poke32(RX_RING + i * 16, (RX_BUFFERS + i * FRAME).to_u32())
+        for k in 1..4u64 { Cpu.poke32(RX_RING + i * 16 + k * 4, 0) }
+    }
+    for i in 0..TX_COUNT.to_u64() {
+        Cpu.poke32(TX_RING + i * 16, (TX_BUFFERS + i * FRAME).to_u32())
+        for k in 1..4u64 { Cpu.poke32(TX_RING + i * 16 + k * 4, if k == 3 { 1 } else { 0 }) }
+    }
+    for r in [(0x2800u64, RX_RING.to_u32()), (0x2804, 0), (0x2808, RX_COUNT * 16), (0x2810, 0), (0x2818, RX_COUNT - 1), (0x3800, TX_RING.to_u32()), (0x3804, 0), (0x3808, TX_COUNT * 16), (0x3810, 0), (0x3818, 0), (0x410, 0x60200a), (0x400, 0x4010a), (0x100, 0x4008002)] {
+        Cpu.poke32(regs + r.0, r.1)
+    }
+    Cable { stack: net.Stack.new(mac, seed), regs, rx: 0, tx: 0 }
+}
+
+/// Moves frames between the card and the stack. Call it often.
+pub fn Cable.pump(mut c: Cable) needs { Cpu } {
+    if c.regs != 0 {
+        for _ in 0..RX_COUNT {
+            let d = RX_RING + c.rx.to_u64() * 16
+            let status = Cpu.peek32(d + 12)
+            if status & 1 == 0 { break }
+            let size = std.num.min((Cpu.peek32(d + 8) & 0xffff).to_u64(), FRAME)
+            // Bit 1 says the frame ends here, bits 8 to 15 are errors.
+            if status & 0xff02 == 2 {
+                let frame: Vec<u8> = Vec.filled(size, 0u8)
+                Cpu.copy_in(mut frame.slice_mut(0, size), RX_BUFFERS + c.rx.to_u64() * FRAME, size)
+                c.stack.receive(frame)
+            }
+            Cpu.poke32(d + 12, 0)
+            Cpu.poke32(c.regs + 0x2818, c.rx)
+            c.rx = (c.rx + 1) % RX_COUNT
+        }
+    }
+    c.stack.tick(now_ms())
+    let frames = std.mem.replace(mut c.stack.out, [])
+    if c.regs == 0 { return }
+    for f in frames {
+        let d = TX_RING + c.tx.to_u64() * 16
+        // A full ring drops the frame, and whoever wanted it sent tries again.
+        if f.len() > FRAME || Cpu.peek32(d + 12) & 1 == 0 { continue }
+        Cpu.copy_out(TX_BUFFERS + c.tx.to_u64() * FRAME, f, f.len())
+        Cpu.poke32(d + 12, 0)
+        Cpu.poke32(d + 8, f.len().to_u32() | 0xb000000)
+        c.tx = (c.tx + 1) % TX_COUNT
+        Cpu.poke32(c.regs + 0x3818, c.tx)
+    }
+}
+
+pub fn Cable.about(c: Cable) -> str {
+    if c.regs == 0 { return "no network card" }
+    let mac = ""
+    for i in 0..6u64 {
+        if i > 0 { mac.push(":") }
+        let h = hex(c.stack.mac[i].to_u64())
+        mac.push(if h.len() == 3 { "0${h[2..]}" } else { h[2..] })
+    }
+    let s = c.stack
+    let place = if s.ip == 0 { "no address yet" } else { "address ${net.show_ip(s.ip)}\nrouter  ${net.show_ip(s.router)}\nnames   ${net.show_ip(s.dns)}" }
+    "$place\ncard    $mac\ntraffic ${s.received / 1024} KB in, ${s.sent / 1024} KB out"
+}

@@ -41,7 +41,7 @@ pub fn Desk.new(move screen: Screen) -> Desk needs { Cpu } {
     let h = screen.h
     Desk {
         running: true, canvas: draw.Canvas.new(w, h, INK), ink: Ink.new(w, h), drips: Drips.new(), screen,
-        os: Os { type_: load_type(), files: Files.mount(), sound: Speaker.start(), clip: "", now: now_ms(), fps: 0, redraw: false, requests: [] },
+        os: Os { type_: load_type(), files: Files.mount(), sound: Speaker.start(), cable: Cable.plug(), clip: "", now: now_ms(), fps: 0, redraw: false, requests: [] },
         windows: [], next_id: 1, focused: 0, grab: .Nothing, drawer: Drawer.new(), rite: .None, held: (false, false),
         pointer: Pointer { x: w / 2, y: h / 2, left: false, right: false, wheel: 0 },
         notice: "", notice_at: 0, title_click: 0, born: now_ms(), greeted: false,next_frame: 0, frames: 0, second: 0,

@@ -25,6 +25,7 @@ pub struct Os {
     type_: draw.Type
     files: Files
     sound: Speaker
+    cable: Cable
     clip: str
     now: u64
     fps: u64

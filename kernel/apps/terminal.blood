@@ -10,6 +10,9 @@ pub struct Terminal {
     /// Rows scrolled up from the bottom.
     back: i64
     blink: u64
+    /// The network request the terminal waits for, or 0, and the file its answer goes to.
+    waiting: u64
+    into: str
 }
 
 const LINES_KEPT: u64 = 3000
@@ -17,8 +20,29 @@ const LINES_KEPT: u64 = 3000
 pub fn Terminal.new() -> Terminal {
     Terminal {
         shell: shell.Shell.new(), lines: ["${shell.RED}blood os${shell.PLAIN}  type ${shell.RED}help${shell.PLAIN} to see what it knows", ""],
-        input: "", at: 0, recall: 0, back: 0, blink: 0,
+        input: "", at: 0, recall: 0, back: 0, blink: 0, waiting: 0, into: "",
     }
+}
+
+pub fn Terminal.asked(mut t: Terminal, id: u64) { t.waiting = id }
+
+pub fn Terminal.hear(mut t: Terminal, mut os: Os) needs { Cpu } {
+    if t.waiting == 0 { return }
+    let .Some(a) = os.cable.stack.take(t.waiting) else { return }
+    t.waiting = 0
+    os.redraw = true
+    if a.body.len() == 0 || !a.ok { t.print("${if a.ok { shell.PLAIN } else { shell.RED }}${a.note}${shell.PLAIN}"); return }
+    if t.into != "" {
+        try {
+            os.files.fs.write(t.into, a.body, unix_time())?
+            os.files.sync()
+            t.print("${t.into}  ${shell.size_text(a.body.len())}")
+        } catch { vein.Refused { why } => t.print("${shell.RED}$why${shell.PLAIN}") }
+        return
+    }
+    if a.body.contains(0) { t.print("${shell.size_text(a.body.len())} of something that is not text. to keep it: fetch address file"); return }
+    a.body.retain({ b => b >= 32 || b == 10 })
+    t.print(std.text.from_utf8_lossy(a.body))
 }
 
 priv fn Terminal.prompt(t: Terminal) -> str { "${shell.RED}${t.shell.folder} ▸${shell.PLAIN} " }
@@ -45,7 +69,7 @@ priv fn facts() -> shell.Facts needs { Cpu } {
     shell.Facts {
         now: unix_time(), date: "${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}:${two(t.minute)}:${two(t.second)}",
         uptime: span_text(now_ms()), processor: cpu_name(), screen: "${screen.w}x${screen.h}",
-        memory: "${m.live / 1048576} MiB held of ${m.total / 1048576} MiB", tools,
+        memory: "${m.live / 1048576} MiB held of ${m.total / 1048576} MiB", tools, network: "",
     }
 }
 
@@ -53,6 +77,7 @@ pub fn Terminal.on(mut t: Terminal, e: Event, mut c: draw.Canvas, mut os: Os) ne
     match e {
         .Draw => t.draw(mut c, mut os)
         .Tick => {
+            t.hear(mut os)
             let beat = os.now / 500
             if beat != t.blink { t.blink = beat; os.redraw = true }
         }
@@ -83,6 +108,7 @@ priv fn Terminal.type_key(mut t: Terminal, press: KeyPress, mut os: Os) needs { 
         .Char { c } => {
             if !press.ctrl { let one = ""; one.push_scalar(c); t.insert(one); return }
             if c == 'l' { t.lines.clear() }
+            if c == 'c' && t.waiting != 0 { os.cable.stack.drop_ask(t.waiting); t.waiting = 0 }
             if c == 'c' { t.print("${t.prompt()}${t.input}^C"); t.input = ""; t.at = 0 }
             if c == 'u' { t.input = t.input[t.at..].clone(); t.at = 0 }
             if c == 'a' { t.at = 0 }
@@ -107,10 +133,13 @@ priv fn Terminal.type_key(mut t: Terminal, press: KeyPress, mut os: Os) needs { 
 }
 
 priv fn Terminal.enter(mut t: Terminal, mut os: Os) needs { Cpu } {
+    if t.waiting != 0 { return }
     let line = std.mem.replace(mut t.input, "")
     t.at = 0
     t.print("${t.prompt()}$line")
-    let reply = t.shell.run(line, mut os.files.fs, facts())
+    let facts = facts()
+    facts.network = os.cable.about()
+    let reply = t.shell.run(line, mut os.files.fs, facts)
     os.files.sync()
     t.recall = t.shell.history.len()
     t.print(reply.text)
@@ -121,6 +150,13 @@ priv fn Terminal.enter(mut t: Terminal, mut os: Os) needs { Cpu } {
         .Open { tool } => { for known in TOOLS { if known.name() == tool { os.requests.push(.Open { tool: known, path: "" }) } } }
         .Edit { path } => os.requests.push(.Open { tool: .Editor, path: path.clone() })
         .Say { text } => os.requests.push(.Say { text: text.clone() })
+        .Fetch { address, path } => {
+            t.into = path.clone()
+            try { t.asked(os.cable.stack.fetch(address)?) } catch { net.Refused { why } => t.print("${shell.RED}$why${shell.PLAIN}") }
+        }
+        .Ping { host } => {
+            try { t.asked(os.cable.stack.ping(host)?) } catch { net.Refused { why } => t.print("${shell.RED}$why${shell.PLAIN}") }
+        }
         .Reboot => Cpu.reset()
         .PowerOff => os.requests.push(.PowerOff)
         .Crash => { let _ = t.lines[t.lines.len()].len() }
@@ -159,7 +195,7 @@ priv fn Terminal.draw(mut t: Terminal, mut c: draw.Canvas, mut os: Os) {
     c.fill(c.bounds(), INK)
     let cell = cell_width(os)
     let cols = std.num.max((c.w - 24) * 32 / cell, 8).to_u64()
-    let prompt = t.prompt()
+    let prompt = if t.waiting == 0 { t.prompt() } else { "${shell.DIM}waiting, ${shell.size_text(os.cable.stack.progress(t.waiting))} so far. ctrl+c gives up${shell.PLAIN} " }
     let total: i64 = 0
     for line in t.lines { total += rows_of(line, cols) }
     let live = "$prompt${t.input}"

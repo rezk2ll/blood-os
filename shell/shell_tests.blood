@@ -1,6 +1,6 @@
 namespace shell
 
-priv fn facts() -> Facts { Facts { now: 0, date: "today", uptime: "1s", processor: "p", memory: "m", screen: "s", tools: ["about"] } }
+priv fn facts() -> Facts { Facts { now: 0, date: "today", uptime: "1s", processor: "p", memory: "m", screen: "s", tools: ["about"], network: "none" } }
 
 priv fn on(lines: Vec<str>) -> str {
     let s = Shell.new()
@@ -26,6 +26,7 @@ test "files" {
     assert on(["mkdir d", "cd d", "echo hi > f", "cp f g", "mv g ..", "cat ../g"]) == "hi\n"
     assert on(["mkdir d", "cd d", "rm ../d", "pwd"]) == "/\n"
     assert on(["cat nope"]) == "/home/nope: no such file\n"
+    assert on(["fetch a.b > x"]) == "fetch: cannot be piped. to keep a page: fetch address file\n"
     assert on(["nope"]) == "nope: no such command. help lists them\n"
 }
 
