@@ -1,0 +1,94 @@
+namespace kernel
+
+/// The living wallpaper: slow dark ink seen through a dither, with ripples where you click.
+pub struct Ink {
+    canvas: draw.Canvas
+    ripples: Vec<Ripple>
+}
+
+@derive(Copy)
+pub struct Ripple { x: f32, y: f32, born: u64 }
+
+const CELL: i64 = 2
+
+/// Drops the oldest item.
+pub fn forget_first<T>(mut v: Vec<T>) {
+    try { let _ = v.remove(0)? } catch { std.NotFound { .. } => {} }
+}
+
+pub fn Ink.new(w: i64, h: i64) -> Ink { Ink { canvas: draw.Canvas.new(w, h, INK), ripples: [] } }
+
+pub fn Ink.splash(mut ink: Ink, x: i64, y: i64, now: u64) {
+    if ink.ripples.len() > 5 { forget_first(mut ink.ripples) }
+    ink.ripples.push(Ripple { x: x.to_f32(), y: y.to_f32(), born: now })
+}
+
+// A parabola through sine's zeros and peaks, for angles measured in turns, down to 64 below zero.
+@inline
+priv fn wave(turns: simd<f32, 8>) -> simd<f32, 8> {
+    let half = std.simd.f32x8.splat(0.5)
+    let up = turns + std.simd.f32x8.splat(64.0)
+    let t = up - std.simd.i32x8.to_f32(std.simd.f32x8.to_i32(up)) - half
+    t * (half - std.simd.f32x8.abs(t)) * std.simd.f32x8.splat(-16.0)
+}
+
+const BAYER: [f32; 64] = [
+    0.0, 32.0, 8.0, 40.0, 2.0, 34.0, 10.0, 42.0, 48.0, 16.0, 56.0, 24.0, 50.0, 18.0, 58.0, 26.0,
+    12.0, 44.0, 4.0, 36.0, 14.0, 46.0, 6.0, 38.0, 60.0, 28.0, 52.0, 20.0, 62.0, 30.0, 54.0, 22.0,
+    3.0, 35.0, 11.0, 43.0, 1.0, 33.0, 9.0, 41.0, 51.0, 19.0, 59.0, 27.0, 49.0, 17.0, 57.0, 25.0,
+    15.0, 47.0, 7.0, 39.0, 13.0, 45.0, 5.0, 37.0, 63.0, 31.0, 55.0, 23.0, 61.0, 29.0, 53.0, 21.0,
+]
+
+@overflow(wrap)
+pub fn Ink.flow(mut ink: Ink, now: u64) {
+    let w = ink.canvas.w / CELL
+    let h = ink.canvas.h / CELL
+    let time = (now % 4000000).to_f32() * 0.001
+    while ink.ripples.len() > 0 && now - ink.ripples[0].born > 5000 { forget_first(mut ink.ripples) }
+    let lanes = std.simd.f32x8.from_array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
+    let line: Vec<u32> = Vec.filled((ink.canvas.w + 32).to_u64(), INK)
+    let base = std.simd.u32x8.splat(INK)
+    let deep = std.simd.u32x8.splat(0x2a0a10)
+    let bright = std.simd.u32x8.splat(0x5c101e)
+    let hot = std.simd.u32x8.splat(BLOOD)
+    let drift = std.simd.f32x8.splat(time * 0.011)
+    let drift2 = std.simd.f32x8.splat(time * 0.017)
+    for y in 0..h {
+        let fy = std.simd.f32x8.splat(y.to_f32())
+        let row = ((y & 7) * 8).to_u64()
+        let threshold = std.simd.f32x8.load_slice(BAYER[0..64], row) * std.simd.f32x8.splat(0.015625)
+        let x: i64 = 0
+        while x < w {
+            let fx = std.simd.f32x8.splat(x.to_f32()) + lanes
+            let warp = wave(fy * std.simd.f32x8.splat(0.0031) + drift) + wave(fx * std.simd.f32x8.splat(0.0023) - drift2)
+            let bend = std.simd.f32x8.splat(0.17)
+            let a = wave(fx * std.simd.f32x8.splat(0.0037) + warp * bend + drift)
+            let b = wave(fy * std.simd.f32x8.splat(0.0053) + a * bend - drift2)
+            let c = wave((fx + fy) * std.simd.f32x8.splat(0.0019) + b * std.simd.f32x8.splat(0.31))
+            let level = (a + b + c) * std.simd.f32x8.splat(0.23) - std.simd.f32x8.splat(0.12)
+            for r in ink.ripples {
+                let dx = fx * std.simd.f32x8.splat(2.0) - std.simd.f32x8.splat(r.x)
+                let dy = fy * std.simd.f32x8.splat(2.0) - std.simd.f32x8.splat(r.y)
+                let age = (now - r.born).to_f32() * 0.001
+                let from_ring = std.simd.f32x8.sqrt(dx * dx + dy * dy) - std.simd.f32x8.splat(age * 260.0)
+                let near = std.simd.f32x8.max(std.simd.f32x8.splat(1.0) - std.simd.f32x8.abs(from_ring) * std.simd.f32x8.splat(0.02), std.simd.f32x8.splat(0.0))
+                level = level + near * wave(from_ring * std.simd.f32x8.splat(0.028)) * std.simd.f32x8.splat(1.3 * (1.0 - age * 0.2))
+            }
+            let color = std.simd.u32x8.select(level > threshold, deep, base)
+            color = std.simd.u32x8.select(level > threshold + std.simd.f32x8.splat(0.32), bright, color)
+            color = std.simd.u32x8.select(level > threshold + std.simd.f32x8.splat(0.85), hot, color)
+            let cells = std.simd.u32x8.to_array(color)
+            for i in 0..8u64 {
+                let at = x.to_u64() * 2 + i * 2
+                line[at] = cells[i]
+                line[at + 1] = cells[i]
+            }
+            x += 8
+        }
+        let n = ink.canvas.w.to_u64()
+        for k in 0..CELL {
+            let at = (y * CELL + k).to_u64() * n
+            let _ = std.slice.copy_from(mut ink.canvas.px.slice_mut(at, at + n), line.view_of()[0..n])
+        }
+    }
+}

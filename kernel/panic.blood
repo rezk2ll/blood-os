@@ -1,0 +1,7 @@
+namespace kernel
+
+@export("kpanic")
+pub fn kpanic() -> u64 {
+    provide { Cpu } { log("panic: vector ${peek64(FAULT)} at ${peek64(FAULT + 16)}") }
+    1
+}

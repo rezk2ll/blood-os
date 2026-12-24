@@ -1,0 +1,85 @@
+namespace kernel
+
+/// The instructions and raw memory accesses that `forge/stubs.blood` provides.
+extern service Cpu {
+    fn out8(port: u16, v: u8) = "cpu_out8";
+    fn out16(port: u16, v: u16) = "cpu_out16";
+    fn out32(port: u16, v: u32) = "cpu_out32";
+    fn in8(port: u16) -> u8 = "cpu_in8";
+    fn in16(port: u16) -> u16 = "cpu_in16";
+    fn in32(port: u16) -> u32 = "cpu_in32";
+    fn peek8(at: u64) -> u8 = "cpu_peek8";
+    fn peek32(at: u64) -> u32 = "cpu_peek32";
+    fn poke32(at: u64, v: u32) = "cpu_poke32";
+    fn copy_out(to: u64, @ptr from: [u8], n: u64) = "cpu_copy";
+    fn copy_in(@ptr mut to: [u8], from: u64, n: u64) = "cpu_copy";
+    fn show(to: u64, @ptr from: [u32], n: u64) = "cpu_copy";
+    fn disk_in(port: u16, @ptr mut to: [u8], words: u64) = "cpu_ins16";
+    fn disk_out(port: u16, @ptr from: [u8], words: u64) = "cpu_outs16";
+    fn wait() = "cpu_wait";
+    fn sti() = "cpu_sti";
+    fn cli() = "cpu_cli";
+    fn tsc() -> u64 = "cpu_tsc";
+    fn id(leaf: u32, @ptr mut to: [u32]) = "cpu_id";
+    fn reset() = "cpu_reset";
+}
+
+// Fixed addresses, shared with `forge/layout.blood`.
+const BOOT_INFO: u64 = 0x5000
+const CPU_DATA: u64 = 0x40000
+const KEY_RING: u64 = 0x41000
+const MOUSE_RING: u64 = 0x42000
+const PRINT_LOG: u64 = 0x50000
+const BUNDLE_AT: u64 = 0x800000
+
+const TICKS: u64 = 0x40000
+const KEY_HEAD: u64 = 0x40008
+const MOUSE_HEAD: u64 = 0x4000c
+const LOG_LEN: u64 = 0x40028
+const HEAP_NEXT: u64 = 0x40040
+const HEAP_END: u64 = 0x40048
+const HEAP_LIVE: u64 = 0x40050
+const FAULT: u64 = 0x40800
+
+const COM1: u16 = 0x3f8
+
+pub fn peek64(at: u64) -> u64 needs { Cpu } { Cpu.peek32(at).to_u64() | (Cpu.peek32(at + 4).to_u64() << 32) }
+
+/// One line on the serial port.
+pub fn log(s: str) needs { Cpu } {
+    for i in 0..s.len() { Cpu.out8(COM1, s.byte(i)) }
+    Cpu.out8(COM1, 10)
+}
+
+/// Remaps the interrupt controllers past the CPU's own vectors and ticks at 1000 Hz.
+pub fn clock_start() needs { Cpu } {
+    for step in [(0x20u16, 0x11u8), (0xa0, 0x11), (0x21, 0x20), (0xa1, 0x28), (0x21, 4), (0xa1, 2), (0x21, 1), (0xa1, 1), (0x21, 0xf8), (0xa1, 0xef), (0x43, 0x34), (0x40, 0xa9), (0x40, 0x04)] {
+        Cpu.out8(step.0, step.1)
+    }
+}
+
+/// Milliseconds since the clock started.
+pub fn now_ms() -> u64 needs { Cpu } { peek64(TICKS) }
+
+pub struct Usage { live: u64, total: u64 }
+
+pub fn memory_usage() -> Usage needs { Cpu } { Usage { live: peek64(HEAP_LIVE), total: peek64(HEAP_END) } }
+
+/// A file that forge packed next to the kernel; empty when there is none by that name.
+pub fn asset(name: str) -> Vec<u8> needs { Cpu } {
+    for i in 0..peek64(BUNDLE_AT) {
+        let entry = BUNDLE_AT + 8 + i * 64
+        let same = for k in 0..48u64 {
+            let c = Cpu.peek8(entry + k)
+            if k == name.len() { break c == 0 }
+            if c != name.byte(k) { break false }
+        } else { false }
+        if same {
+            let size = peek64(entry + 56)
+            let data: Vec<u8> = Vec.filled(size, 0u8)
+            Cpu.copy_in(mut data.slice_mut(0, size), BUNDLE_AT + peek64(entry + 48), size)
+            return data
+        }
+    }
+    []
+}

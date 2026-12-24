@@ -1,0 +1,56 @@
+namespace kernel
+
+pub struct Desk {
+    running: bool
+    screen: Screen
+    frame_: draw.Canvas
+    type_: draw.Type
+    ink: Ink
+    pointer: Pointer
+    next_frame: u64
+    now: u64
+    fps: u64
+    frames: u64
+    second: u64
+}
+
+pub fn Desk.new(move screen: Screen) -> Desk needs { Cpu } {
+    let w = screen.w
+    let h = screen.h
+    Desk {
+        running: true, frame_: draw.Canvas.new(w, h, INK), type_: load_type(), ink: Ink.new(w, h), screen,
+        pointer: Pointer { x: w / 2, y: h / 2, left: false, right: false, wheel: 0 },
+        next_frame: 0, now: 0, fps: 0, frames: 0, second: 0,
+    }
+}
+
+pub fn Desk.key(mut d: Desk, press: KeyPress) needs { Cpu } {
+    if press.down && press.key is .Char { c } { log("key $c") }
+}
+
+pub fn Desk.pointer_moved(mut d: Desk, dx: i64, dy: i64, left: bool, right: bool, wheel: i64) {
+    let x = std.num.clamp(d.pointer.x + dx, 0, d.screen.w - 1)
+    let y = std.num.clamp(d.pointer.y + dy, 0, d.screen.h - 1)
+    if left && !d.pointer.left { d.ink.splash(x, y, d.now) }
+    d.pointer = Pointer { x, y, left, right, wheel }
+}
+
+/// Draws the next frame when it is due; false means there is time to sleep.
+pub fn Desk.frame(mut d: Desk) -> bool needs { Cpu } {
+    d.now = now_ms()
+    if d.now < d.next_frame { return false }
+    d.next_frame = d.now + 16
+    d.frames += 1
+    if d.now - d.second >= 1000 {
+        d.fps = d.frames
+        d.frames = 0
+        d.second = d.now
+    }
+    d.ink.flow(d.now)
+    d.frame_.blit(0, 0, d.ink.canvas, 256)
+    let _ = d.type_.text(mut d.frame_, HEAVY, 180, 80, 80, "BLOOD", BLOOD)
+    let _ = d.type_.text(mut d.frame_, MONO, 16, 90, 380, "an operating system. ${d.fps} fps", BONE)
+    d.frame_.drop(d.pointer.x.to_f32(), d.pointer.y.to_f32() + 14.0, 7.0, BLOOD, 256)
+    d.screen.present(d.frame_)
+    true
+}

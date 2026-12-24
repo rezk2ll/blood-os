@@ -1,0 +1,27 @@
+namespace kernel
+
+const INK: u32 = 0x090909
+const PANEL: u32 = 0x141414
+const RAISED: u32 = 0x1c1c1c
+const EDGE: u32 = 0x2b2b2b
+const BLOOD: u32 = 0xdc1f3a
+const WET: u32 = 0xf46876
+const DRIED: u32 = 0x5a0f1a
+const BONE: u32 = 0xf0f0f0
+const TEXT: u32 = 0xd8d8d8
+const MUTED: u32 = 0x7c7c7c
+
+const MONO: u64 = 0
+const BOLD: u64 = 1
+const HEAVY: u64 = 2
+
+pub fn load_type() -> draw.Type needs { Cpu } {
+    let t = draw.Type.new()
+    for name in ["fonts/openmono.ttf", "fonts/openmono-bold.ttf", "fonts/anton.ttf"] {
+        let font = try { draw.Font.parse(asset(name))? } catch {
+            draw.BadFont { table } => { log("$name: no $table"); continue }
+        }
+        let _ = t.add(move font)
+    }
+    t
+}

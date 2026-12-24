@@ -1,0 +1,138 @@
+namespace kernel
+
+@derive(Copy, Eq)
+pub enum Key {
+    Char { c: u32 }
+    Enter, Backspace, Tab, Escape, Delete
+    Up, Down, Left, Right, Home, End, PageUp, PageDown
+    F { n: u64 }
+    Super
+    Other
+}
+
+@derive(Copy)
+pub struct KeyPress { key: Key, down: bool, shift: bool, ctrl: bool, alt: bool }
+
+@derive(Copy)
+pub struct Pointer { x: i64, y: i64, left: bool, right: bool, wheel: i64 }
+
+/// Turns PS/2 bytes from the interrupt rings into key presses and pointer moves.
+pub struct Input {
+    key_tail: u32
+    mouse_tail: u32
+    extended: bool
+    shift: bool
+    ctrl: bool
+    alt: bool
+    caps: bool
+    packet: Vec<u8>
+    packet_size: u64
+}
+
+const PLAIN: str = "\0\0001234567890-=\0\0qwertyuiop[]\0\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 "
+const SHIFTED: str = "\0\0!@#$%^&*()_+\0\0QWERTYUIOP{}\0\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 "
+
+priv fn settle(full: bool) needs { Cpu } {
+    for _ in 0..100000u64 {
+        let status = Cpu.in8(0x64)
+        if full && status & 1 != 0 || !full && status & 2 == 0 { return }
+    }
+}
+
+priv fn controller(command: u8) needs { Cpu } { settle(false); Cpu.out8(0x64, command) }
+priv fn send(v: u8) needs { Cpu } { settle(false); Cpu.out8(0x60, v) }
+priv fn receive() -> u8 needs { Cpu } { settle(true); Cpu.in8(0x60) }
+
+priv fn mouse(v: u8) -> u8 needs { Cpu } {
+    controller(0xd4)
+    send(v)
+    receive()
+}
+
+pub fn Input.start() -> Input needs { Cpu } {
+    Cpu.cli()
+    controller(0xad)
+    controller(0xa7)
+    for _ in 0..16u64 { if Cpu.in8(0x64) & 1 != 0 { let _ = Cpu.in8(0x60) } }
+    controller(0x20)
+    let config = (receive() | 0x43) & 0xcf
+    controller(0x60)
+    send(config)
+    controller(0xa8)
+    controller(0xae)
+    let _ = mouse(0xf6)
+    // Three sample rates in a row ask the mouse to report its wheel.
+    for rate in [200u8, 100, 80] { let _ = mouse(0xf3); let _ = mouse(rate) }
+    let _ = mouse(0xf2)
+    let wheel = receive() == 3
+    let _ = mouse(0xf4)
+    Cpu.sti()
+    Input {
+        key_tail: Cpu.peek32(KEY_HEAD), mouse_tail: Cpu.peek32(MOUSE_HEAD),
+        extended: false, shift: false, ctrl: false, alt: false, caps: false,
+        packet: [], packet_size: if wheel { 4 } else { 3 },
+    }
+}
+
+pub fn Input.poll(mut in_: Input, mut desk: Desk) needs { Cpu } {
+    let head = Cpu.peek32(KEY_HEAD)
+    while in_.key_tail != head {
+        let code = Cpu.peek8(KEY_RING + (in_.key_tail & 0xfff).to_u64())
+        in_.key_tail = in_.key_tail.wrapping_add(1)
+        if in_.decode(code) is .Some(press) { desk.key(press) }
+    }
+    let mouse_head = Cpu.peek32(MOUSE_HEAD)
+    while in_.mouse_tail != mouse_head {
+        let v = Cpu.peek8(MOUSE_RING + (in_.mouse_tail & 0xfff).to_u64())
+        in_.mouse_tail = in_.mouse_tail.wrapping_add(1)
+        // Bit 3 marks the first byte, which brings a broken stream back in step.
+        if in_.packet.len() == 0 && v & 8 == 0 { continue }
+        in_.packet.push(v)
+        if in_.packet.len() == in_.packet_size {
+            let flags = in_.packet[0]
+            let dx = in_.packet[1].to_i64() - if flags & 0x10 != 0 { 256 } else { 0 }
+            let dy = in_.packet[2].to_i64() - if flags & 0x20 != 0 { 256 } else { 0 }
+            let wheel: i64 = 0
+            if in_.packet_size == 4 {
+                let z = in_.packet[3] & 0xf
+                wheel = if z >= 8 { 1 } else if z > 0 { -1 } else { 0 }
+            }
+            in_.packet.clear()
+            desk.pointer_moved(dx, 0 - dy, flags & 1 != 0, flags & 2 != 0, wheel)
+        }
+    }
+}
+
+priv fn Input.decode(mut in_: Input, code: u8) -> Option<KeyPress> {
+    if code == 0xe0 { in_.extended = true; return .None }
+    let extended = in_.extended
+    in_.extended = false
+    let down = code & 0x80 == 0
+    let k = code & 0x7f
+    if k == 0x2a || k == 0x36 {
+        if !extended { in_.shift = down }
+        return .None
+    }
+    if k == 0x1d { in_.ctrl = down; return .None }
+    if k == 0x38 { in_.alt = down; return .None }
+    if k == 0x3a { if down { in_.caps = !in_.caps }; return .None }
+    let key: Key = match k {
+        0x1c => .Enter, 0x0e => .Backspace, 0x0f => .Tab, 0x01 => .Escape,
+        0x48 => .Up, 0x50 => .Down, 0x4b => .Left, 0x4d => .Right,
+        0x47 => .Home, 0x4f => .End, 0x49 => .PageUp, 0x51 => .PageDown, 0x53 => .Delete,
+        0x5b | 0x5c => .Super,
+        0x57 => .F { n: 11 }, 0x58 => .F { n: 12 },
+        _ => in_.character(k),
+    }
+    .Some(KeyPress { key, down, shift: in_.shift, ctrl: in_.ctrl, alt: in_.alt })
+}
+
+priv fn Input.character(in_: Input, k: u8) -> Key {
+    let at = k.to_u64()
+    if k >= 0x3b && k <= 0x44 { return .F { n: at - 0x3a } }
+    if at >= PLAIN.len() { return .Other }
+    let c = PLAIN.byte(at)
+    let letter = c >= 'a' && c <= 'z'
+    if in_.shift != (in_.caps && letter) { c = SHIFTED.byte(at) }
+    if c == 0 { .Other } else { .Char { c: c.to_u32() } }
+}

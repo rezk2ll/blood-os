@@ -1,4 +1,5 @@
 Package {
     name: "kernel"
+    deps: [Dep { name: "draw" }]
     ffi: Ffi { symbols: ["cpu_*", "kmain", "kpanic"] }
 }
