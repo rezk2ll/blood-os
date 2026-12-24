@@ -1,0 +1,486 @@
+namespace forge
+
+/// General registers, numbered as the CPU encodes them.
+@derive(Copy, Eq)
+pub enum Reg { Ax, Cx, Dx, Bx, Sp, Bp, Si, Di, R8, R9, R10, R11, R12, R13, R14, R15 }
+
+@derive(Copy, Eq)
+pub enum Seg { Es, Cs, Ss, Ds, Fs, Gs }
+
+@derive(Copy, Eq)
+pub enum Alu { Add, Or, Adc, Sbb, And, Sub, Xor, Cmp }
+
+@derive(Copy, Eq)
+pub enum Cond { O, No, B, Ae, E, Ne, Be, A, S, Ns, P, Np, L, Ge, Le, G }
+
+/// A memory operand: `[base + disp]`, or `[disp]` without a base.
+@derive(Copy)
+pub struct Mem {
+    base: Option<Reg>
+    disp: i64 = 0
+}
+
+@derive(Copy, Eq)
+priv enum FixKind { Rel8, Rel32, Rel16, Abs16, Abs32 }
+
+priv struct Fix {
+    at: u64
+    label: str
+    kind: FixKind
+}
+
+/// A call to a symbol another object defines, left for the linker.
+pub struct Extern {
+    at: u64
+    symbol: str
+}
+
+pub struct Asm {
+    out: std.bytes.Bytes
+    bits: u64
+    org: u64
+    labels: Map<str, u64>
+    names: Vec<str>
+    fixes: Vec<Fix>
+    externs: Vec<Extern>
+}
+
+pub struct UndefinedLabel { name: str }
+
+pub fn Reg.code(r: Reg) -> u64 {
+    match r {
+        .Ax => 0, .Cx => 1, .Dx => 2, .Bx => 3, .Sp => 4, .Bp => 5, .Si => 6, .Di => 7,
+        .R8 => 8, .R9 => 9, .R10 => 10, .R11 => 11, .R12 => 12, .R13 => 13, .R14 => 14, .R15 => 15,
+    }
+}
+
+priv fn seg_code(s: Seg) -> u64 {
+    match s { .Es => 0, .Cs => 1, .Ss => 2, .Ds => 3, .Fs => 4, .Gs => 5 }
+}
+
+priv fn alu_code(op: Alu) -> u64 {
+    match op { .Add => 0, .Or => 1, .Adc => 2, .Sbb => 3, .And => 4, .Sub => 5, .Xor => 6, .Cmp => 7 }
+}
+
+priv fn cond_code(c: Cond) -> u64 {
+    match c {
+        .O => 0, .No => 1, .B => 2, .Ae => 3, .E => 4, .Ne => 5, .Be => 6, .A => 7,
+        .S => 8, .Ns => 9, .P => 10, .Np => 11, .L => 12, .Ge => 13, .Le => 14, .G => 15,
+    }
+}
+
+pub fn at(base: Reg, disp: i64) -> Mem { Mem { base: .Some(base), disp } }
+pub fn abs(addr: u64) -> Mem { Mem { base: .None, disp: addr.to_i64() } }
+
+pub fn Asm.new(bits: u64, org: u64) -> Asm {
+    Asm { out: std.bytes.Bytes.new(), bits, org, labels: Map.new(), names: [], fixes: [], externs: [] }
+}
+
+pub fn Asm.here(a: Asm) -> u64 { a.out.len() }
+
+pub fn Asm.byte(mut a: Asm, v: u64) { a.out.push_byte((v & 0xff).to_u8()) }
+
+pub fn Asm.bytes(mut a: Asm, v: [u8]) { a.out.push_bytes(v) }
+
+pub fn Asm.word(mut a: Asm, v: u64) { a.out.push_u16_le((v & 0xffff).to_u16()) }
+pub fn Asm.dword(mut a: Asm, v: u64) { a.out.push_u32_le((v & 0xffff_ffff).to_u32()) }
+pub fn Asm.qword(mut a: Asm, v: u64) { a.out.push_u64_le(v) }
+
+pub fn Asm.text(mut a: Asm, s: str) {
+    a.out.push_str(s)
+    a.byte(0)
+}
+
+pub fn Asm.label(mut a: Asm, name: str) {
+    let pos = a.out.len()
+    a.labels.insert(name.clone(), pos)
+    a.names.push(name.clone())
+}
+
+pub fn Asm.pad_to(mut a: Asm, size: u64) {
+    while a.out.len() < size { a.byte(0) }
+}
+
+pub fn Asm.align(mut a: Asm, n: u64) {
+    while a.out.len() % n != 0 { a.byte(0) }
+}
+
+priv fn want(mut a: Asm, label: str, kind: FixKind) {
+    let pos = a.out.len()
+    a.fixes.push(Fix { at: pos, label: label.clone(), kind })
+    match kind {
+        .Rel8 => a.byte(0)
+        .Rel16 | .Abs16 => a.word(0)
+        .Rel32 | .Abs32 => a.dword(0)
+    }
+}
+
+/// The 16-bit or 32-bit address of a label, as data.
+pub fn Asm.addr16(mut a: Asm, label: str) { want(mut a, label, .Abs16) }
+pub fn Asm.addr32(mut a: Asm, label: str) { want(mut a, label, .Abs32) }
+
+// Operand size prefix, then REX, for an instruction of width `w`.
+priv fn prefix(mut a: Asm, w: u64, reg: u64, rm: u64) {
+    if (a.bits == 16 && w == 32) || (a.bits != 16 && w == 16) { a.byte(0x66) }
+    if a.bits != 64 { return }
+    let rex: u64 = 0
+    if w == 64 { rex |= 8 }
+    if reg > 7 { rex |= 4 }
+    if rm > 7 { rex |= 1 }
+    let low_byte = w == 8 && ((reg >= 4 && reg < 8) || (rm >= 4 && rm < 8))
+    if rex != 0 || low_byte { a.byte(0x40 | rex) }
+}
+
+priv fn rm_reg(mut a: Asm, reg: u64, rm: u64) { a.byte(0xc0 | ((reg & 7) << 3) | (rm & 7)) }
+
+priv fn rm_mem(mut a: Asm, reg: u64, m: Mem) {
+    let field = (reg & 7) << 3
+    let disp = m.disp.to_u64()
+    let .Some(base) = m.base else {
+        match a.bits {
+            16 => { a.byte(field | 6); a.word(disp) }
+            32 => { a.byte(field | 5); a.dword(disp) }
+            _ => { a.byte(field | 4); a.byte(0x25); a.dword(disp) }
+        }
+        return
+    }
+    if a.bits == 16 {
+        let rm: u64 = match base { .Si => 4, .Di => 5, .Bp => 6, _ => 7 }
+        a.byte(0x80 | field | rm)
+        a.word(disp)
+        return
+    }
+    a.byte(0x80 | field | (base.code() & 7))
+    if base.code() & 7 == 4 { a.byte(0x24) }
+    a.dword(disp)
+}
+
+priv fn mem_code(m: Mem) -> u64 { if m.base is .Some(b) { b.code() } else { 0 } }
+
+priv fn wide(w: u64) -> u64 { if w == 8 { 0 } else { 1 } }
+
+priv fn imm(mut a: Asm, w: u64, v: u64) {
+    match w { 8 => a.byte(v), 16 => a.word(v), _ => a.dword(v) }
+}
+
+pub fn Asm.mov(mut a: Asm, w: u64, dst: Reg, src: Reg) {
+    prefix(mut a, w, src.code(), dst.code())
+    a.byte(0x88 | wide(w))
+    rm_reg(mut a, src.code(), dst.code())
+}
+
+/// `mov dst, value`. A 64-bit move picks the zero-extending 32-bit form when the value fits.
+pub fn Asm.set(mut a: Asm, w: u64, dst: Reg, value: u64) {
+    let size: u64 = if w == 64 && value <= 0xffff_ffff { 32 } else { w }
+    prefix(mut a, size, 0, dst.code())
+    a.byte((if size == 8 { 0xb0 } else { 0xb8 }) | (dst.code() & 7))
+    if size == 64 { a.qword(value) } else { imm(mut a, size, value) }
+}
+
+/// `mov dst, label`: the label's address, for code whose origin is known.
+pub fn Asm.set_label(mut a: Asm, dst: Reg, label: str) {
+    a.byte(0xb8 | dst.code())
+    want(mut a, label, if a.bits == 16 { .Abs16 } else { .Abs32 })
+}
+
+pub fn Asm.load(mut a: Asm, w: u64, dst: Reg, m: Mem) {
+    prefix(mut a, w, dst.code(), mem_code(m))
+    a.byte(0x8a | wide(w))
+    rm_mem(mut a, dst.code(), m)
+}
+
+pub fn Asm.store(mut a: Asm, w: u64, m: Mem, src: Reg) {
+    prefix(mut a, w, src.code(), mem_code(m))
+    a.byte(0x88 | wide(w))
+    rm_mem(mut a, src.code(), m)
+}
+
+pub fn Asm.store_imm(mut a: Asm, w: u64, m: Mem, value: u64) {
+    prefix(mut a, w, 0, mem_code(m))
+    a.byte(0xc6 | wide(w))
+    rm_mem(mut a, 0, m)
+    imm(mut a, w, value)
+}
+
+/// `movzx dst, src` from an 8 or 16-bit value into 32 bits.
+pub fn Asm.zext(mut a: Asm, from: u64, dst: Reg, src: Reg) {
+    let w: u64 = if from == 8 && src.code() >= 4 && src.code() < 8 && a.bits == 64 { 64 } else { 32 }
+    prefix(mut a, w, dst.code(), src.code())
+    a.byte(0x0f)
+    a.byte(if from == 8 { 0xb6 } else { 0xb7 })
+    rm_reg(mut a, dst.code(), src.code())
+}
+
+pub fn Asm.load_zext(mut a: Asm, from: u64, dst: Reg, m: Mem) {
+    prefix(mut a, 32, dst.code(), mem_code(m))
+    a.byte(0x0f)
+    a.byte(if from == 8 { 0xb6 } else { 0xb7 })
+    rm_mem(mut a, dst.code(), m)
+}
+
+pub fn Asm.lea(mut a: Asm, dst: Reg, m: Mem) {
+    prefix(mut a, a.bits, dst.code(), mem_code(m))
+    a.byte(0x8d)
+    rm_mem(mut a, dst.code(), m)
+}
+
+/// `lea dst, [rip + label]`.
+pub fn Asm.lea_label(mut a: Asm, dst: Reg, label: str) {
+    prefix(mut a, 64, dst.code(), 0)
+    a.byte(0x8d)
+    a.byte(((dst.code() & 7) << 3) | 5)
+    want(mut a, label, .Rel32)
+}
+
+pub fn Asm.alu(mut a: Asm, op: Alu, w: u64, dst: Reg, src: Reg) {
+    prefix(mut a, w, src.code(), dst.code())
+    a.byte((alu_code(op) << 3) | wide(w))
+    rm_reg(mut a, src.code(), dst.code())
+}
+
+pub fn Asm.alu_imm(mut a: Asm, op: Alu, w: u64, dst: Reg, value: u64) {
+    prefix(mut a, w, 0, dst.code())
+    a.byte(0x80 | wide(w))
+    rm_reg(mut a, alu_code(op), dst.code())
+    imm(mut a, w, value)
+}
+
+pub fn Asm.alu_load(mut a: Asm, op: Alu, w: u64, dst: Reg, m: Mem) {
+    prefix(mut a, w, dst.code(), mem_code(m))
+    a.byte((alu_code(op) << 3) | 2 | wide(w))
+    rm_mem(mut a, dst.code(), m)
+}
+
+pub fn Asm.alu_store(mut a: Asm, op: Alu, w: u64, m: Mem, src: Reg) {
+    prefix(mut a, w, src.code(), mem_code(m))
+    a.byte((alu_code(op) << 3) | wide(w))
+    rm_mem(mut a, src.code(), m)
+}
+
+pub fn Asm.alu_mem(mut a: Asm, op: Alu, w: u64, m: Mem, value: u64) {
+    prefix(mut a, w, 0, mem_code(m))
+    a.byte(0x80 | wide(w))
+    rm_mem(mut a, alu_code(op), m)
+    imm(mut a, w, value)
+}
+
+pub fn Asm.test(mut a: Asm, w: u64, x: Reg, y: Reg) {
+    prefix(mut a, w, y.code(), x.code())
+    a.byte(0x84 | wide(w))
+    rm_reg(mut a, y.code(), x.code())
+}
+
+pub fn Asm.shl(mut a: Asm, w: u64, dst: Reg, n: u64) { shift(mut a, w, dst, 4, n) }
+pub fn Asm.shr(mut a: Asm, w: u64, dst: Reg, n: u64) { shift(mut a, w, dst, 5, n) }
+
+priv fn shift(mut a: Asm, w: u64, dst: Reg, op: u64, n: u64) {
+    prefix(mut a, w, 0, dst.code())
+    a.byte(0xc0 | wide(w))
+    rm_reg(mut a, op, dst.code())
+    a.byte(n)
+}
+
+/// `shl dst, cl`.
+pub fn Asm.shl_cl(mut a: Asm, w: u64, dst: Reg) {
+    prefix(mut a, w, 0, dst.code())
+    a.byte(0xd3)
+    rm_reg(mut a, 4, dst.code())
+}
+
+/// `bsr dst, src`: the index of the highest set bit.
+pub fn Asm.bsr(mut a: Asm, dst: Reg, src: Reg) {
+    prefix(mut a, 64, dst.code(), src.code())
+    a.byte(0x0f)
+    a.byte(0xbd)
+    rm_reg(mut a, dst.code(), src.code())
+}
+
+pub fn Asm.push(mut a: Asm, r: Reg) {
+    if r.code() > 7 { a.byte(0x41) }
+    a.byte(0x50 | (r.code() & 7))
+}
+
+pub fn Asm.pop(mut a: Asm, r: Reg) {
+    if r.code() > 7 { a.byte(0x41) }
+    a.byte(0x58 | (r.code() & 7))
+}
+
+pub fn Asm.jump(mut a: Asm, label: str) {
+    a.byte(0xe9)
+    want(mut a, label, if a.bits == 16 { .Rel16 } else { .Rel32 })
+}
+
+pub fn Asm.jump_if(mut a: Asm, c: Cond, label: str) {
+    a.byte(0x0f)
+    a.byte(0x80 | cond_code(c))
+    want(mut a, label, if a.bits == 16 { .Rel16 } else { .Rel32 })
+}
+
+pub fn Asm.call(mut a: Asm, label: str) {
+    a.byte(0xe8)
+    want(mut a, label, if a.bits == 16 { .Rel16 } else { .Rel32 })
+}
+
+pub fn Asm.call_extern(mut a: Asm, symbol: str) {
+    a.byte(0xe8)
+    let pos = a.out.len()
+    a.externs.push(Extern { at: pos, symbol: symbol.clone() })
+    a.dword(0)
+}
+
+pub fn Asm.call_reg(mut a: Asm, r: Reg) {
+    prefix(mut a, 32, 0, r.code())
+    a.byte(0xff)
+    rm_reg(mut a, 2, r.code())
+}
+
+pub fn Asm.jump_reg(mut a: Asm, r: Reg) {
+    prefix(mut a, 32, 0, r.code())
+    a.byte(0xff)
+    rm_reg(mut a, 4, r.code())
+}
+
+/// `jmp selector:label`, which reloads the code segment.
+pub fn Asm.jump_far(mut a: Asm, selector: u64, label: str, wide_offset: bool) {
+    if a.bits == 16 && wide_offset { a.byte(0x66) }
+    a.byte(0xea)
+    want(mut a, label, if wide_offset { .Abs32 } else { .Abs16 })
+    a.word(selector)
+}
+
+pub fn Asm.int(mut a: Asm, n: u64) { a.byte(0xcd); a.byte(n) }
+pub fn Asm.ret(mut a: Asm) { a.byte(0xc3) }
+pub fn Asm.iretq(mut a: Asm) { a.byte(0x48); a.byte(0xcf) }
+pub fn Asm.cli(mut a: Asm) { a.byte(0xfa) }
+pub fn Asm.sti(mut a: Asm) { a.byte(0xfb) }
+pub fn Asm.cld(mut a: Asm) { a.byte(0xfc) }
+pub fn Asm.hlt(mut a: Asm) { a.byte(0xf4) }
+pub fn Asm.cpuid(mut a: Asm) { a.byte(0x0f); a.byte(0xa2) }
+pub fn Asm.rdmsr(mut a: Asm) { a.byte(0x0f); a.byte(0x32) }
+pub fn Asm.wrmsr(mut a: Asm) { a.byte(0x0f); a.byte(0x30) }
+pub fn Asm.rdtsc(mut a: Asm) { a.byte(0x0f); a.byte(0x31) }
+pub fn Asm.xsetbv(mut a: Asm) { a.bytes(b"\x0f\x01\xd1") }
+pub fn Asm.fninit(mut a: Asm) { a.byte(0xdb); a.byte(0xe3) }
+
+/// `in al/ax/eax, dx` and `out dx, al/ax/eax`.
+pub fn Asm.input(mut a: Asm, w: u64) {
+    if a.bits != 16 && w == 16 || a.bits == 16 && w == 32 { a.byte(0x66) }
+    a.byte(0xec | wide(w))
+}
+
+pub fn Asm.output(mut a: Asm, w: u64) {
+    if a.bits != 16 && w == 16 || a.bits == 16 && w == 32 { a.byte(0x66) }
+    a.byte(0xee | wide(w))
+}
+
+/// `rep insw` and `rep outsw`, for disk sectors.
+pub fn Asm.rep_ins16(mut a: Asm) { a.bytes(b"\xf3\x66\x6d") }
+pub fn Asm.rep_outs16(mut a: Asm) { a.bytes(b"\xf3\x66\x6f") }
+
+pub fn Asm.rep_movs(mut a: Asm, w: u64) { string_op(mut a, w, 0xa4) }
+pub fn Asm.rep_stos(mut a: Asm, w: u64) { string_op(mut a, w, 0xaa) }
+
+priv fn string_op(mut a: Asm, w: u64, op: u64) {
+    a.byte(0xf3)
+    prefix(mut a, w, 0, 0)
+    a.byte(op | wide(w))
+}
+
+/// In real mode, makes the next string instruction use 32-bit addresses and counts.
+pub fn Asm.addr32_prefix(mut a: Asm) { a.byte(0x67) }
+
+pub fn Asm.lodsb(mut a: Asm) { a.byte(0xac) }
+
+pub fn Asm.load_seg(mut a: Asm, s: Seg, r: Reg) {
+    a.byte(0x8e)
+    rm_reg(mut a, seg_code(s), r.code())
+}
+
+pub fn Asm.push_seg(mut a: Asm, s: Seg) { a.byte(match s { .Es => 0x06, .Ds => 0x1e, _ => 0x16 }) }
+pub fn Asm.pop_seg(mut a: Asm, s: Seg) { a.byte(match s { .Es => 0x07, .Ds => 0x1f, _ => 0x17 }) }
+
+/// `mov eax/rax, crN` and back.
+pub fn Asm.read_cr(mut a: Asm, n: u64, r: Reg) { a.byte(0x0f); a.byte(0x20); rm_reg(mut a, n, r.code()) }
+pub fn Asm.write_cr(mut a: Asm, n: u64, r: Reg) { a.byte(0x0f); a.byte(0x22); rm_reg(mut a, n, r.code()) }
+
+pub fn Asm.lgdt(mut a: Asm, m: Mem) { a.byte(0x0f); a.byte(0x01); rm_mem(mut a, 2, m) }
+pub fn Asm.lidt(mut a: Asm, m: Mem) { a.byte(0x0f); a.byte(0x01); rm_mem(mut a, 3, m) }
+
+/// `lgdt [label]` in real mode.
+pub fn Asm.lgdt_label(mut a: Asm, label: str) {
+    a.byte(0x0f)
+    a.byte(0x01)
+    a.byte(0x16)
+    want(mut a, label, .Abs16)
+}
+
+pub fn Asm.ltr(mut a: Asm, r: Reg) { a.byte(0x0f); a.byte(0x00); rm_reg(mut a, 3, r.code()) }
+
+/// Loads a 16-bit label operand in real mode: `mov dst, [label]`.
+pub fn Asm.load_at(mut a: Asm, w: u64, dst: Reg, label: str) {
+    prefix(mut a, w, 0, 0)
+    a.byte(0x8a | wide(w))
+    a.byte((dst.code() << 3) | 6)
+    want(mut a, label, .Abs16)
+}
+
+pub fn Asm.store_at(mut a: Asm, w: u64, label: str, src: Reg) {
+    prefix(mut a, w, 0, 0)
+    a.byte(0x88 | wide(w))
+    a.byte((src.code() << 3) | 6)
+    want(mut a, label, .Abs16)
+}
+
+priv fn patch(mut out: std.bytes.Bytes, pos: u64, size: u64, value: u64) {
+    let span = out.slice_mut(pos, pos + size)
+    for i in 0..size { span[i] = ((value >> (i * 8)) & 0xff).to_u8() }
+}
+
+/// Resolves every label reference and returns the machine code.
+pub fn Asm.finish(mut a: Asm) -> Vec<u8> fails { UndefinedLabel } {
+    for i in 0..a.fixes.len() {
+        let pos = a.fixes[i].at
+        let kind = a.fixes[i].kind
+        let .Some(target) = a.labels.lookup(a.fixes[i].label) else {
+            fail UndefinedLabel { name: a.fixes[i].label.clone() }
+        }
+        let size: u64 = match kind { .Rel8 => 1, .Rel16 | .Abs16 => 2, .Rel32 | .Abs32 => 4 }
+        let value = match kind {
+            .Abs16 | .Abs32 => a.org + target
+            _ => std.u64.wrapping_sub(target, pos + size)
+        }
+        patch(mut a.out, pos, size, value)
+    }
+    a.fixes.clear()
+    a.out.view_of().to_vec()
+}
+
+/// `in al, port` and `out port, al` for ports below 256.
+pub fn Asm.input_port(mut a: Asm, port: u64) { a.byte(0xe4); a.byte(port) }
+pub fn Asm.output_port(mut a: Asm, port: u64) { a.byte(0xe6); a.byte(port) }
+
+/// `mul src`: rdx:rax = rax * src, and `div src`: rax = rdx:rax / src, rdx = remainder.
+pub fn Asm.mul(mut a: Asm, r: Reg) { prefix(mut a, 64, 0, r.code()); a.byte(0xf7); rm_reg(mut a, 4, r.code()) }
+pub fn Asm.div(mut a: Asm, r: Reg) { prefix(mut a, 64, 0, r.code()); a.byte(0xf7); rm_reg(mut a, 6, r.code()) }
+
+/// `neg dst`.
+pub fn Asm.neg(mut a: Asm, dst: Reg) { prefix(mut a, 64, 0, dst.code()); a.byte(0xf7); rm_reg(mut a, 3, dst.code()) }
+
+/// `shl/shr dst, cl` on 64 bits, and the arithmetic `sar dst, n`.
+pub fn Asm.shr_cl(mut a: Asm, dst: Reg) { prefix(mut a, 64, 0, dst.code()); a.byte(0xd3); rm_reg(mut a, 5, dst.code()) }
+pub fn Asm.sar(mut a: Asm, w: u64, dst: Reg, n: u64) { shift(mut a, w, dst, 7, n) }
+
+/// `push imm32`, sign-extended.
+pub fn Asm.push_imm(mut a: Asm, v: u64) { a.byte(0x68); a.dword(v) }
+
+/// `movdqu xmm, [mem]` and back, for registers xmm0 to xmm7.
+pub fn Asm.load_xmm(mut a: Asm, x: u64, m: Mem) { xmm(mut a, 0x6f, x, m) }
+pub fn Asm.store_xmm(mut a: Asm, m: Mem, x: u64) { xmm(mut a, 0x7f, x, m) }
+
+priv fn xmm(mut a: Asm, op: u64, x: u64, m: Mem) {
+    a.byte(0xf3)
+    prefix(mut a, 32, x, mem_code(m))
+    a.byte(0x0f)
+    a.byte(op)
+    rm_mem(mut a, x, m)
+}
