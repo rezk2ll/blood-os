@@ -1,0 +1,185 @@
+namespace kernel
+
+pub struct Terminal {
+    shell: shell.Shell
+    /// Printed lines, with the shell's color bytes still in them.
+    lines: Vec<str>
+    input: str
+    at: u64
+    recall: u64
+    /// Rows scrolled up from the bottom.
+    back: i64
+    blink: u64
+}
+
+const LINES_KEPT: u64 = 3000
+
+pub fn Terminal.new() -> Terminal {
+    Terminal {
+        shell: shell.Shell.new(), lines: ["${shell.RED}blood os${shell.PLAIN}  type ${shell.RED}help${shell.PLAIN} to see what it knows", ""],
+        input: "", at: 0, recall: 0, back: 0, blink: 0,
+    }
+}
+
+priv fn Terminal.prompt(t: Terminal) -> str { "${shell.RED}${t.shell.folder} ▸${shell.PLAIN} " }
+
+priv fn Terminal.print(mut t: Terminal, text: str) {
+    if text.len() == 0 { return }
+    let parts = std.text.split(text, "\n")
+    if parts[parts.len() - 1] == "" { parts.truncate(parts.len() - 1) }
+    for p in parts { t.lines.push(p.clone()) }
+    if t.lines.len() > LINES_KEPT { t.lines.drop_front(t.lines.len() - LINES_KEPT) }
+}
+
+priv fn span_text(ms: u64) -> str {
+    let s = ms / 1000
+    if s < 60 { "$s s" } else if s < 3600 { "${s / 60} min ${s % 60} s" } else { "${s / 3600} h ${s / 60 % 60} min" }
+}
+
+priv fn facts() -> shell.Facts needs { Cpu } {
+    let t = today()
+    let m = memory_usage()
+    let screen = Screen.find()
+    let tools: Vec<str> = []
+    for tool in TOOLS { tools.push(tool.name()) }
+    shell.Facts {
+        now: unix_time(), date: "${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}:${two(t.minute)}:${two(t.second)}",
+        uptime: span_text(now_ms()), processor: cpu_name(), screen: "${screen.w}x${screen.h}",
+        memory: "${m.live / 1048576} MiB held of ${m.total / 1048576} MiB", tools,
+    }
+}
+
+pub fn Terminal.on(mut t: Terminal, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
+    match e {
+        .Draw => t.draw(mut c, mut os)
+        .Tick => {
+            let beat = os.now / 500
+            if beat != t.blink { t.blink = beat; os.redraw = true }
+        }
+        .Wheel { by } => { t.back = std.num.max(t.back + by * 3, 0); os.redraw = true }
+        .Type { press } => { if press.down { t.type_key(press, mut os); os.redraw = true } }
+        _ => {}
+    }
+}
+
+priv fn Terminal.recall_line(mut t: Terminal, at: u64) {
+    t.recall = at
+    t.input = if at < t.shell.history.len() { t.shell.history[at].clone() } else { "" }
+    t.at = t.input.len()
+}
+
+priv fn Terminal.insert(mut t: Terminal, text: str) {
+    t.input = "${t.input[..t.at]}$text${t.input[t.at..]}"
+    t.at += text.len()
+}
+
+priv fn Terminal.type_key(mut t: Terminal, press: KeyPress, mut os: Os) needs { Cpu } {
+    match press.key {
+        .PageUp => { t.back += 10; return }
+        .PageDown => { t.back = std.num.max(t.back - 10, 0); return }
+        _ => t.back = 0
+    }
+    match press.key {
+        .Char { c } => {
+            if !press.ctrl { let one = ""; one.push_scalar(c); t.insert(one); return }
+            if c == 'l' { t.lines.clear() }
+            if c == 'c' { t.print("${t.prompt()}${t.input}^C"); t.input = ""; t.at = 0 }
+            if c == 'u' { t.input = t.input[t.at..].clone(); t.at = 0 }
+            if c == 'a' { t.at = 0 }
+            if c == 'e' { t.at = t.input.len() }
+            if c == 'v' { t.insert(os.clip) }
+        }
+        .Backspace => { if t.at > 0 { t.input = "${t.input[..t.at - 1]}${t.input[t.at..]}"; t.at -= 1 } }
+        .Delete => { if t.at < t.input.len() { t.input = "${t.input[..t.at]}${t.input[t.at + 1..]}" } }
+        .Left => { if t.at > 0 { t.at -= 1 } }
+        .Right => { if t.at < t.input.len() { t.at += 1 } }
+        .Home => t.at = 0
+        .End => t.at = t.input.len()
+        .Up => { if t.recall > 0 { t.recall_line(t.recall - 1) } }
+        .Down => { if t.recall < t.shell.history.len() { t.recall_line(t.recall + 1) } }
+        .Tab => {
+            let more = t.shell.complete(t.input[..t.at], os.files.fs)
+            t.insert(more)
+        }
+        .Enter => t.enter(mut os)
+        _ => {}
+    }
+}
+
+priv fn Terminal.enter(mut t: Terminal, mut os: Os) needs { Cpu } {
+    let line = std.mem.replace(mut t.input, "")
+    t.at = 0
+    t.print("${t.prompt()}$line")
+    let reply = t.shell.run(line, mut os.files.fs, facts())
+    os.files.sync()
+    t.recall = t.shell.history.len()
+    t.print(reply.text)
+    match reply.act {
+        .Nothing => {}
+        .Clear => t.lines.clear()
+        .Close => os.requests.push(.CloseMe)
+        .Open { tool } => { for known in TOOLS { if known.name() == tool { os.requests.push(.Open { tool: known, path: "" }) } } }
+        .Edit { path } => os.requests.push(.Open { tool: .Editor, path: path.clone() })
+        .Say { text } => os.requests.push(.Say { text: text.clone() })
+        .Reboot => Cpu.reset()
+        .PowerOff => os.requests.push(.PowerOff)
+    }
+}
+
+/// Draws one line wrapped at `cols`, bottom-up callers having counted its rows with `rows_of`.
+priv fn draw_line(line: str, x: i64, y: i64, cols: u64, cell: i64, mut c: draw.Canvas, mut os: Os) {
+    let color = TEXT
+    let run = ""
+    let start: u64 = 0
+    let col: u64 = 0
+    let row: i64 = 0
+    for ch in line.chars() {
+        if ch < 4 || col == cols {
+            if run != "" { let _ = os.type_.text(mut c, MONO, 14, x + start.to_i64() * cell / 32, y + row * ROW, run, color) }
+            run = ""
+            if col == cols { col = 0; row += 1 }
+            start = col
+            if ch < 4 { color = if ch == 1 { BLOOD } else if ch == 2 { MUTED } else { TEXT }; continue }
+        }
+        run.push_scalar(ch)
+        col += 1
+    }
+    if run != "" { let _ = os.type_.text(mut c, MONO, 14, x + start.to_i64() * cell / 32, y + row * ROW, run, color) }
+}
+
+priv fn rows_of(line: str, cols: u64) -> i64 {
+    let n: u64 = 0
+    for ch in line.chars() { if ch > 3 { n += 1 } }
+    std.num.max((n + cols - 1) / cols, 1).to_i64()
+}
+
+priv fn Terminal.draw(mut t: Terminal, mut c: draw.Canvas, mut os: Os) {
+    c.fill(c.bounds(), INK)
+    let cell = cell_width(os)
+    let cols = std.num.max((c.w - 24) * 32 / cell, 8).to_u64()
+    let prompt = t.prompt()
+    let total: i64 = 0
+    for line in t.lines { total += rows_of(line, cols) }
+    let live = "$prompt${t.input}"
+    total += rows_of("$live ", cols)
+    let shown = (c.h - 16) / ROW
+    t.back = std.num.clamp(t.back, 0, std.num.max(total - shown, 0))
+    let y = 8 + (std.num.min(shown, total) + t.back) * ROW - rows_of("$live ", cols) * ROW
+    draw_line(live, 12, y, cols, cell, mut c, mut os)
+    if t.blink % 2 == 0 {
+        let col = visible(prompt) + t.at
+        c.shade(draw.rect(12 + (col % cols).to_i64() * cell / 32, y + (col / cols).to_i64() * ROW, cell / 32 + 1, ROW - 2), BLOOD, 190)
+    }
+    let i = t.lines.len()
+    while i > 0 && y > 0 - ROW {
+        i -= 1
+        y -= rows_of(t.lines[i], cols) * ROW
+        if y < c.h { draw_line(t.lines[i], 12, y, cols, cell, mut c, mut os) }
+    }
+}
+
+priv fn visible(s: str) -> u64 {
+    let n: u64 = 0
+    for ch in s.chars() { if ch > 3 { n += 1 } }
+    n
+}

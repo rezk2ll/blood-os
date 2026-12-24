@@ -13,7 +13,7 @@ priv fn run() needs { Cpu } {
     let screen = Screen.find()
     log("screen ${screen.w}x${screen.h}")
     let desk = Desk.new(screen)
-    desk.open(.Editor, "")
+    desk.open(.Terminal, "")
     log("desktop up after ${now_ms()} ms")
     while desk.running {
         input.poll(mut desk)
