@@ -36,7 +36,7 @@ pub fn Desk.new(move screen: Screen) -> Desk needs { Cpu } {
     let h = screen.h
     Desk {
         running: true, canvas: draw.Canvas.new(w, h, INK), ink: Ink.new(w, h), drips: Drips.new(), screen,
-        os: Os { type_: load_type(), now: now_ms(), fps: 0, redraw: false, requests: [] },
+        os: Os { type_: load_type(), files: Files.mount(), clip: "", now: now_ms(), fps: 0, redraw: false, requests: [] },
         windows: [], next_id: 1, focused: 0, grab: .Nothing, drawer: Drawer.new(),
         pointer: Pointer { x: w / 2, y: h / 2, left: false, right: false, wheel: 0 },
         notice: "", notice_at: 0, title_click: 0, born: now_ms(), next_frame: 0, frames: 0, second: 0,
@@ -57,14 +57,15 @@ pub fn Desk.find(d: Desk, id: u64) -> Option<u64> {
     .None
 }
 
-pub fn Desk.open(mut d: Desk, tool: Tool) needs { Cpu } {
+/// Starts a tool, on a file if `path` names one.
+pub fn Desk.open(mut d: Desk, tool: Tool, path: str) needs { Cpu } {
     let size = tool.size()
     let w = std.num.min(size.0, d.screen.w - 20)
     let h = std.num.min(size.1, d.screen.h - BAR - 20)
     let step = (d.next_id % 7).to_i64() * 34
     let x = std.num.min((d.screen.w - w) / 2 - 90 + step, d.screen.w - w - 10)
     let y = std.num.min(BAR + (d.screen.h - BAR - h) / 2 - 60 + step, d.screen.h - h - 10)
-    let app = tool.launch(mut d.os)
+    let app = tool.launch(path, mut d.os)
     d.windows.push(Window.new(d.next_id, tool, move app, draw.rect(std.num.max(x, 10), std.num.max(y, BAR + 8), w, h), d.os.now))
     d.next_id += 1
 }
@@ -102,7 +103,7 @@ pub fn Desk.key(mut d: Desk, press: KeyPress) needs { Cpu } {
         return
     }
     if d.drawer.open && press.down {
-        if d.drawer.key(press, d.os.now) is .Some(tool) { d.open(tool) }
+        if d.drawer.key(press, d.os.now) is .Some(tool) { d.open(tool, "") }
         return
     }
     let .Some(top) = d.top() else { return }
@@ -137,7 +138,7 @@ pub fn Desk.pointer_moved(mut d: Desk, dx: i64, dy: i64, left: bool, right: bool
 priv fn Desk.pressed(mut d: Desk, x: i64, y: i64) needs { Cpu } {
     if y < BAR { d.bar_pressed(x); return }
     if d.drawer.open {
-        if d.drawer.hit(x, y) is .Some(tool) { d.open(tool) }
+        if d.drawer.hit(x, y) is .Some(tool) { d.open(tool, "") }
         d.drawer.toggle(d.os.now)
         return
     }
@@ -211,7 +212,7 @@ priv fn Desk.serve(mut d: Desk) needs { Cpu } {
         let request = std.mem.replace(mut d.os.requests[0], .CloseMe)
         forget_first(mut d.os.requests)
         match move request {
-            .Open { tool } => d.open(tool)
+            .Open { tool, path } => d.open(tool, path)
             .CloseMe => { if d.top() is .Some(top) { d.close(top) } }
             .Say { text } => { d.notice = text; d.notice_at = d.os.now }
             .PowerOff => d.running = false

@@ -1,0 +1,135 @@
+namespace kernel
+
+// Where the filesystem lives on the boot disk, past the kernel image.
+const FILES_LBA: u64 = 32768
+const FILES_SECTORS: u64 = 98304
+
+const ATA: u16 = 0x1f0
+
+/// The primary IDE disk, driven by programmed I/O. `present` turns false on the first error, and the
+/// files then live in memory only.
+pub struct Disk { present: bool }
+
+priv fn Disk.settle(mut d: Disk, want: u8) needs { Cpu } {
+    for _ in 0..4u64 { let _ = Cpu.in8(ATA + 0x206) }
+    let started = now_ms()
+    while d.present {
+        let status = Cpu.in8(ATA + 7)
+        if status & 0x80 == 0 && status & want == want { return }
+        if status == 0xff || status & 0x80 == 0 && status & 0x21 != 0 || now_ms() - started > 3000 { d.present = false }
+    }
+}
+
+priv fn Disk.command(mut d: Disk, lba: u64, count: u64, command: u8) needs { Cpu } {
+    d.settle(0)
+    Cpu.out8(ATA + 6, (0xe0 | (lba >> 24) & 0xf).to_u8())
+    Cpu.out8(ATA + 2, (count & 0xff).to_u8())
+    Cpu.out8(ATA + 3, (lba & 0xff).to_u8())
+    Cpu.out8(ATA + 4, (lba >> 8 & 0xff).to_u8())
+    Cpu.out8(ATA + 5, (lba >> 16 & 0xff).to_u8())
+    Cpu.out8(ATA + 7, command)
+}
+
+pub fn Disk.read(mut d: Disk, lba: u64, mut to: Vec<u8>) needs { Cpu } {
+    let done: u64 = 0
+    let all = to.len() / 512
+    while done < all && d.present {
+        let batch = std.num.min(all - done, 256)
+        d.command(lba + done, batch, 0x20)
+        for i in done..done + batch {
+            d.settle(8)
+            if d.present { Cpu.disk_in(ATA, mut to.slice_mut(i * 512, i * 512 + 512), 256) }
+        }
+        done += batch
+    }
+}
+
+pub fn Disk.write(mut d: Disk, lba: u64, from: Vec<u8>) needs { Cpu } {
+    let done: u64 = 0
+    let all = from.len() / 512
+    while done < all && d.present {
+        let batch = std.num.min(all - done, 256)
+        d.command(lba + done, batch, 0x30)
+        for i in done..done + batch {
+            d.settle(8)
+            if d.present { Cpu.disk_out(ATA, from.view_of()[i * 512..i * 512 + 512], 256) }
+        }
+        done += batch
+    }
+    // Flush after every record, because the log's order on the platter is what makes it safe.
+    if d.present { Cpu.out8(ATA + 7, 0xe7); d.settle(0) }
+}
+
+/// The filesystem and the disk under it.
+pub struct Files { fs: vein.Vein, disk: Disk }
+
+pub fn Files.mount() -> Files needs { Cpu } {
+    Cpu.out8(ATA + 0x206, 2)
+    let disk = Disk { present: true }
+    let first: Vec<u8> = Vec.filled(512, 0u8)
+    let second: Vec<u8> = Vec.filled(512, 0u8)
+    disk.read(FILES_LBA, mut first)
+    disk.read(FILES_LBA + FILES_SECTORS / 2, mut second)
+    let .Some(fs) = vein.Vein.open(FILES_SECTORS, first, second) else {
+        let files = Files { fs: vein.Vein.format(FILES_SECTORS), disk }
+        files.seed()
+        return files
+    }
+    while disk.present {
+        let .Some(at) = fs.next() else { break }
+        let head: Vec<u8> = Vec.filled(512, 0u8)
+        disk.read(FILES_LBA + at, mut head)
+        let .Some(size) = fs.expects(head) else { break }
+        let data: Vec<u8> = Vec.filled((size + 511) / 512 * 512, 0u8)
+        disk.read(FILES_LBA + at + 1, mut data)
+        if !fs.replay(head, data.view_of()[0..size]) { break }
+    }
+    Files { fs, disk }
+}
+
+/// Puts on the disk whatever the filesystem changed. Call it after every change.
+pub fn Files.sync(mut f: Files) needs { Cpu } {
+    for w in f.fs.writes { f.disk.write(FILES_LBA + w.at, w.bytes) }
+    f.fs.writes.clear()
+}
+
+/// Seconds since 1970, from the battery clock.
+pub fn unix_time() -> u64 needs { Cpu } {
+    let t = today()
+    // Counting years from March puts the leap day last.
+    let y = if t.month <= 2 { t.year - 1 } else { t.year }
+    let m = (t.month + 9) % 12
+    let days = y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + t.day - 1 - 719468
+    days * 86400 + t.hour * 3600 + t.minute * 60 + t.second
+}
+
+priv fn Files.seed(mut f: Files) needs { Cpu } {
+    let now = unix_time()
+    try {
+        f.fs.make_folder("/home", now)?
+        f.fs.make_folder("/home/notes", now)?
+        f.fs.write("/home/readme.md", WELCOME, now)?
+        f.fs.write("/home/notes/oath.txt", OATH, now)?
+    } catch { vein.Refused { why } => log("files: $why") }
+    f.sync()
+}
+
+const WELCOME: str = "# blood os
+
+everything here is written in blood: the boot sector, the
+assembler that made it, the kernel, the letters you read.
+
+- super opens the tools
+- alt+tab turns through windows, alt+f4 closes one
+- f11 fills the screen
+- the terminal knows `help`
+
+files you change stay changed. cut the power if you like.
+
+some things are not in this list.
+"
+
+const OATH: str = "no garbage collector.
+no borrowed runtime.
+nothing between you and the metal but blood.
+"

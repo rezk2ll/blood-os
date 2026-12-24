@@ -13,7 +13,7 @@ pub enum Event {
 
 /// What a running app may ask of the desktop.
 pub enum Request {
-    Open { tool: Tool }
+    Open { tool: Tool, path: str }
     CloseMe
     Say { text: str }
     PowerOff
@@ -22,6 +22,8 @@ pub enum Request {
 /// Everything apps share.
 pub struct Os {
     type_: draw.Type
+    files: Files
+    clip: str
     now: u64
     fps: u64
     redraw: bool
@@ -29,46 +31,52 @@ pub struct Os {
 }
 
 @derive(Copy, Eq)
-pub enum Tool { About, Vitals }
+pub enum Tool { Editor, Vitals, About }
 
-const TOOLS: [Tool; 2] = [.About, .Vitals]
+const TOOLS: [Tool; 3] = [.Editor, .Vitals, .About]
 
 pub fn Tool.name(t: Tool) -> str {
     match t {
-        .About => "about"
+        .Editor => "editor"
         .Vitals => "vitals"
+        .About => "about"
     }
 }
 
 pub fn Tool.blurb(t: Tool) -> str {
     match t {
-        .About => "what runs in these veins"
+        .Editor => "write it down"
         .Vitals => "memory, frames and pulse"
+        .About => "what runs in these veins"
     }
 }
 
 pub fn Tool.size(t: Tool) -> (i64, i64) {
     match t {
-        .About => (520, 380)
+        .Editor => (760, 520)
         .Vitals => (460, 330)
+        .About => (520, 380)
     }
 }
 
 pub enum App {
-    About(About)
+    Editor(Editor)
     Vitals(Vitals)
+    About(About)
 }
 
-pub fn Tool.launch(t: Tool, mut os: Os) -> App needs { Cpu } {
+pub fn Tool.launch(t: Tool, path: str, mut os: Os) -> App needs { Cpu } {
     match t {
-        .About => .About(About.new())
+        .Editor => .Editor(Editor.new(path, os))
         .Vitals => .Vitals(Vitals.new())
+        .About => .About(About.new())
     }
 }
 
 pub fn App.on(mut app: App, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
     match move app {
-        .About(a) => { a.on(e, mut c, mut os); app = .About(move a) }
+        .Editor(a) => { a.on(e, mut c, mut os); app = .Editor(move a) }
         .Vitals(a) => { a.on(e, mut c, mut os); app = .Vitals(move a) }
+        .About(a) => { a.on(e, mut c, mut os); app = .About(move a) }
     }
 }
