@@ -20,6 +20,7 @@ extern service Cpu {
     fn sti() = "cpu_sti";
     fn cli() = "cpu_cli";
     fn tsc() -> u64 = "cpu_tsc";
+    fn dice() -> u64 = "cpu_dice";
     fn id(leaf: u32, @ptr mut to: [u32]) = "cpu_id";
     fn reset() = "cpu_reset";
 }
@@ -60,6 +61,20 @@ pub fn clock_start() needs { Cpu } {
 
 /// Milliseconds since the clock started.
 pub fn now_ms() -> u64 needs { Cpu } { peek64(TICKS) }
+
+/// Sixty-four bytes nobody can guess, or nothing on a processor without a generator.
+pub fn randomness() -> Vec<u8> needs { Cpu } {
+    let words: Vec<u32> = Vec.filled(4, 0u32)
+    Cpu.id(1, mut words.slice_mut(0, 4))
+    let out: Vec<u8> = []
+    if words[2] & 0x40000000 == 0 { return out }
+    for _ in 0..8 {
+        let v = Cpu.dice()
+        if v == 0 { return [] }
+        for i in 0..8u64 { out.push((v >> (i * 8) & 255).to_u8()) }
+    }
+    out
+}
 
 pub struct Usage { live: u64, total: u64 }
 

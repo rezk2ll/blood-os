@@ -61,15 +61,23 @@ test "it gets an address" {
 }
 
 test "it reads addresses" {
-    let u = read_url("http://Blood-Lang.org:8080/a b?c#d") ?? Url { host: "", port: 0, path: "" }
+    let none = Url { secure: false, host: "", port: 0, path: "" }
+    let u = read_url("http://Blood-Lang.org:8080/a b?c#d") ?? none.clone()
     assert u.host == "blood-lang.org"
     assert u.port == 8080
     assert u.path == "/a%20b?c"
     assert u.join("x/y") == "http://blood-lang.org:8080/x/y"
     assert u.join("//z.org/") == "http://z.org/"
-    for bad in ["https://x.org", "", "a_b", "x:99999", "x\r\ny"] {
+    for pair in [("blood-lang.org", "https://blood-lang.org/"), ("10.0.2.2/x", "http://10.0.2.2/x"), ("desk:8000", "http://desk:8000/"), ("https://x.org:443/", "https://x.org/"), ("HTTP://x.org", "http://x.org/")] {
+        assert (read_url(pair.0) ?? none.clone()).show() == pair.1
+    }
+    for bad in ["", "a_b", "x:99999", "x\r\ny", "https://"] {
         assert (try { read_url(bad)?; false } catch { Refused { .. } => true })
     }
+    let search = read_url("https://a.org/l/?q=${encode("50% é&=x")}&rut=1") ?? none.clone()
+    assert search.value("q") == "50% é&=x"
+    assert search.value("rut") == "1"
+    assert search.value("no") == ""
     assert read_ip("1.2.3") is .None
     assert read_ip("1.2.3.4") is .Some(0x01020304)
 }
@@ -91,7 +99,7 @@ priv fn serve(mut s: Stack, mut p: Peer, seq: u32, flags: u32, body: str) {
     p.stack.job.url.port = at16(t, 0)
     p.stack.job.server = s.ip
     p.stack.job.next = seq
-    p.stack.job.expect = s.job.next.wrapping_add(if flags & SYN != 0 { 1 } else { s.job.request.len().to_u32() })
+    p.stack.job.expect = s.job.next.wrapping_add(if flags & SYN != 0 { 1 } else { s.job.unheard.len().to_u32() })
     let bytes: Vec<u8> = []
     bytes.push_str(body)
     p.stack.send_tcp(flags, bytes)
@@ -104,7 +112,7 @@ test "it fetches a page" {
     s.tick(20)
     serve(mut s, mut p, 0xfffffff0, SYN | ACK, "")
     let asked = std.text.from_utf8_lossy(part(last_body(s), 20, 2000))
-    assert asked.starts_with("GET /hi HTTP/1.0\r\nHost: 10.0.2.2\r\n")
+    assert asked.starts_with("GET /hi HTTP/1.1\r\nHost: 10.0.2.2\r\n")
     serve(mut s, mut p, 0xfffffff1, ACK, "HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n\r\nbl")
     // A lost piece: the next one is out of order and must not be taken.
     let next = s.job.expect

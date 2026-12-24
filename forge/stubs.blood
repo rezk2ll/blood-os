@@ -177,6 +177,17 @@ priv fn ports(mut a: Asm) {
     a.shl(64, .Dx, 32)
     a.alu(.Or, 64, .Ax, .Dx)
     a.ret()
+    // 0 when the generator stays empty, so 0 is never a value to trust.
+    entry(mut a, "cpu_dice")
+    a.set(32, .Cx, 100)
+    a.label("dice_again")
+    a.rdrand_ax()
+    a.jump_if(.B, "dice_done")
+    a.alu_imm(.Sub, 32, .Cx, 1)
+    a.jump_if(.Ne, "dice_again")
+    a.alu(.Xor, 32, .Ax, .Ax)
+    a.label("dice_done")
+    a.ret()
     // (leaf, destination): eax, ebx, ecx, edx as four words
     entry(mut a, "cpu_id")
     a.push(.Bx)

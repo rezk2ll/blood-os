@@ -58,7 +58,7 @@ pub fn Tool.blurb(t: Tool) -> str {
         .Terminal => "speak to it directly"
         .Files => "what the disk remembers"
         .Editor => "write it down"
-        .Browser => "what is left of plain http"
+        .Browser => "the web, down to its words"
         .Drums => "sixteen steps, seven wounds"
         .Bath => "pour, and watch it settle"
         .Leech => "thirsty, and it only grows"

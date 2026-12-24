@@ -29,7 +29,7 @@ Files you save inside Blood OS live in the image and survive a rebuild. Delete t
 - A filesystem that keeps your files when the power is cut in the middle of a write.
 - An editor, a file browser and a drum machine.
 - Two ways to waste time: `bath`, a tank to pour blood into, and `leech`, a snake that drinks.
-- A network stack (ARP, DHCP, DNS, TCP, HTTP) and a web browser on top of it.
+- A network stack (ARP, DHCP, DNS, TCP, TLS, HTTP) and a web browser on top of it. Type words instead of an address and it asks [DuckDuckGo](https://duckduckgo.com).
 - A moon that rises when you leave the desk alone, in tonight's phase.
 - A crash screen that says what went wrong. Type `crash` to see it.
 
@@ -81,9 +81,10 @@ Everything runs in one address space on one core, with no user mode. Blood check
 
 ## What it does not do
 
-- `https`. The browser only reads plain `http`. If you type words instead of an address, it sends them to [FrogFind](http://frogfind.com), unencrypted.
+- Secrets. `https` comes from Blood's own `tls` package, which nobody has audited yet. It checks certificates, but do not trust it with a password. It speaks TLS 1.3 only, so some older sites refuse it.
+- Scripts, styles and pictures in the browser. It reads the text of a page and its links.
 - Real hardware. It has only ever run in QEMU, with a legacy BIOS, an IDE disk, a PS/2 keyboard, an AC97 sound card and an Intel e1000 network card.
 
 ## License
 
-[MIT](LICENSE). The fonts in `assets/fonts`, Anton and OpenMono, are under the SIL Open Font License.
+[MIT](LICENSE). The fonts in `assets/fonts`, Anton and OpenMono, are under the SIL Open Font License. The certificates in `assets/certs` come from Mozilla's list, under the [MPL 2.0](https://www.mozilla.org/en-US/MPL/2.0/).

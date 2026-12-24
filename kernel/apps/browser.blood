@@ -3,7 +3,7 @@ namespace kernel
 /// A run of words placed on the page, in page coordinates.
 priv struct Placed { x: i64, y: i64, w: i64, size: u64, font: u64, color: u32, text: str, link: str }
 
-/// Reads pages over http, or files from the disk when the address starts with a slash.
+/// Reads pages from the web, or files from the disk when the address starts with a slash.
 pub struct Browser {
     address: str
     typing: bool
@@ -20,7 +20,7 @@ pub struct Browser {
     note: str
 }
 
-const HOME: str = "<title>home</title><h1>OPEN A VEIN</h1><p>Type an address, or words to look for. This reads plain http, and the web still has some.</p><ul><li><a href='http://info.cern.ch/hypertext/WWW/TheProject.html'>the first web page</a><li><a href='http://frogfind.com/'>frogfind</a>, search made simple<li><a href='http://neverssl.com/'>neverssl</a><li><a href='/home/readme.md'>your readme</a></ul>"
+const HOME: str = "<title>home</title><h1>OPEN A VEIN</h1><p>Type an address, or words to look for.</p><ul><li><a href='https://blood-lang.org/'>the language</a> all of this is written in<li><a href='https://en.wikipedia.org/wiki/Special:Random'>something you did not know</a><li><a href='https://news.ycombinator.com/'>hacker news</a><li><a href='http://info.cern.ch/hypertext/WWW/TheProject.html'>the first web page</a><li><a href='/home/readme.md'>your readme</a></ul>"
 const TOP: i64 = 40
 
 pub fn Browser.new(path: str, mut os: Os) -> Browser {
@@ -45,7 +45,7 @@ priv fn Browser.go(mut b: Browser, to: str, mut os: Os) {
         return
     }
     if !place.contains("://") && (place.contains(" ") || !place.contains(".") && !place.contains(":")) {
-        place = "http://frogfind.com/?q=${std.text.replace(place, " ", "+")}"
+        place = "https://lite.duckduckgo.com/lite/?q=${net.encode(place)}"
     }
     try { b.waiting = os.cable.stack.fetch(place)? } catch { net.Refused { why } => b.note = why }
 }
@@ -111,7 +111,11 @@ priv fn Browser.follow(mut b: Browser, link: str, mut os: Os) {
     }
     if link.contains(":") && !link.contains("/") { b.note = "that link is not a page"; return }
     let u = try { net.read_url(b.url)? } catch { net.Refused { why } => { b.note = why; return } }
-    b.go(u.join(link), mut os)
+    let to = u.join(link)
+    // Results of a search lead through a page that only a script gets past.
+    let through = net.read_url(to) ?? u.clone()
+    let past = if through.host == "duckduckgo.com" { through.value("uddg") } else { "" }
+    b.go(if past != "" { past } else { to }, mut os)
 }
 
 // Cuts the last character, whatever number of bytes it takes.

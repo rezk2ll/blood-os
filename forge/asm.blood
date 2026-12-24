@@ -359,6 +359,8 @@ pub fn Asm.cpuid(mut a: Asm) { a.byte(0x0f); a.byte(0xa2) }
 pub fn Asm.rdmsr(mut a: Asm) { a.byte(0x0f); a.byte(0x32) }
 pub fn Asm.wrmsr(mut a: Asm) { a.byte(0x0f); a.byte(0x30) }
 pub fn Asm.rdtsc(mut a: Asm) { a.byte(0x0f); a.byte(0x31) }
+/// Fills rax from the hardware generator; the carry flag says whether it had something to give.
+pub fn Asm.rdrand_ax(mut a: Asm) { a.bytes(b"\x48\x0f\xc7\xf0") }
 pub fn Asm.xsetbv(mut a: Asm) { a.bytes(b"\x0f\x01\xd1") }
 pub fn Asm.fninit(mut a: Asm) { a.byte(0xdb); a.byte(0xe3) }
 

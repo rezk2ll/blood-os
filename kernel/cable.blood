@@ -43,7 +43,12 @@ pub fn Cable.plug() -> Cable needs { Cpu } {
     for r in [(0x2800u64, RX_RING.to_u32()), (0x2804, 0), (0x2808, RX_COUNT * 16), (0x2810, 0), (0x2818, RX_COUNT - 1), (0x3800, TX_RING.to_u32()), (0x3804, 0), (0x3808, TX_COUNT * 16), (0x3810, 0), (0x3818, 0), (0x410, 0x60200a), (0x400, 0x4010a), (0x100, 0x4008002)] {
         Cpu.poke32(regs + r.0, r.1)
     }
-    Cable { stack: net.Stack.new(mac, seed), regs, rx: 0, tx: 0 }
+    let c = Cable { stack: net.Stack.new(mac, seed), regs, rx: 0, tx: 0 }
+    let dice = randomness()
+    if dice.len() > 0 { c.stack.stir(dice) }
+    c.stack.believe(asset("certs/roots.crt"))
+    c.stack.epoch = unix_time() - now_ms() / 1000
+    c
 }
 
 /// Moves frames between the card and the stack. Call it often.

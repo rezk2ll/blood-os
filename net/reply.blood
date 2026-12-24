@@ -1,0 +1,91 @@
+namespace net
+
+/// A complete HTTP answer, taken out of its chunks and unzipped.
+pub struct Reply { status: str, kind: str, moved: str, body: Vec<u8> }
+
+priv struct Head { status: str, kind: str, moved: str, size: Option<u64>, chunked: bool, zipped: bool, body_at: u64 }
+
+priv enum Heard {
+    /// Nothing to say before this many bytes are here.
+    Need { bytes: u64 }
+    Whole { reply: Reply }
+}
+
+const HEAD_MOST: u64 = 65536
+
+/// Reads what a server said so far. `ended` says it will not say more.
+priv fn read_reply(data: [u8], ended: bool) -> Heard fails { Refused } {
+    let .Some(h) = read_head(data)? else {
+        if ended { fail Refused { why: "that was not a web server" } }
+        return .Need { bytes: data.len + 1 }
+    }
+    let body: Vec<u8> = []
+    if h.chunked {
+        let at = h.body_at
+        loop {
+            let line = at
+            while line + 1 < data.len && at16(data, line) != 0x0d0a { line += 1 }
+            if line + 1 >= data.len { return cut_short(ended, data.len + 1)? }
+            let size = read_size(data[at..line])?
+            let from = line + 2
+            if size == 0 { break }
+            if from + size + 2 > data.len { return cut_short(ended, from + size + 2)? }
+            body.push_bytes(data[from..from + size])
+            at = from + size + 2
+        }
+    } else if h.size is .Some(size) {
+        if size > MOST { fail Refused { why: "that is more than fits" } }
+        if h.body_at + size > data.len { return cut_short(ended, h.body_at + size)? }
+        body = part(data, h.body_at, h.body_at + size)
+    } else {
+        if !ended { return .Need { bytes: MOST + 1 } }
+        body = part(data, h.body_at, data.len)
+    }
+    if h.zipped && body.len() > 0 {
+        body = try { std.compress.gzip.decompress(body, MOST * 4)? } catch { _ => fail Refused { why: "the answer came damaged" } }
+    }
+    .Whole { reply: Reply { status: h.status.clone(), kind: h.kind.clone(), moved: h.moved.clone(), body: move body } }
+}
+
+priv fn cut_short(ended: bool, bytes: u64) -> Heard fails { Refused } {
+    if ended { fail Refused { why: "the answer was cut short" } }
+    if bytes > MOST { fail Refused { why: "that is more than fits" } }
+    .Need { bytes }
+}
+
+// The hexadecimal size in front of a chunk, up to any extension.
+priv fn read_size(line: [u8]) -> u64 fails { Refused } {
+    let n: u64 = 0
+    let digits: u64 = 0
+    for c in line {
+        let v = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { break }
+        n = n * 16 + v.to_u64()
+        digits += 1
+        if digits > 7 { break }
+    }
+    if digits == 0 || digits > 7 { fail Refused { why: "the answer came damaged" } }
+    n
+}
+
+priv fn read_head(data: [u8]) -> Option<Head> fails { Refused } {
+    let end: u64 = 0
+    while end + 3 < data.len && end < HEAD_MOST && at32(data, end) != 0x0d0a0d0a { end += 1 }
+    if data.len >= 5 && at32(data, 0) != 0x48545450 || end == HEAD_MOST { fail Refused { why: "that was not a web server" } }
+    if end + 3 >= data.len { return .None }
+    let h = Head { status: "", kind: "", moved: "", size: .None, chunked: false, zipped: false, body_at: end + 4 }
+    for line in std.text.split(std.text.from_utf8_lossy(data[..end]), "\r\n") {
+        if h.status == "" { h.status = if line.len() > 9 { line[9..].clone() } else { "?" }; continue }
+        let colon = line.find(":") ?? continue
+        let value = line[colon + 1..].trim().clone()
+        match line[..colon].lower() {
+            "content-type" => h.kind = value.lower()
+            "location" => h.moved = move value
+            "content-length" => h.size = try { .Some(value.parse_u64()?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
+            "transfer-encoding" => h.chunked = value.lower().contains("chunked")
+            "content-encoding" => h.zipped = value.lower().contains("gzip")
+            _ => {}
+        }
+    }
+    if h.status.starts_with("204") || h.status.starts_with("304") { h.size = .Some(0); h.chunked = false }
+    .Some(h)
+}

@@ -21,13 +21,25 @@ priv struct Job {
     /// Also the query id and the echo id.
     port: u32
     first: u32
+    /// The first byte the server has not confirmed, which is where `unheard` starts.
     next: u32
-    request: Vec<u8>
+    unheard: Vec<u8>
     expect: u32
+    request: Vec<u8>
+    /// The answer so far, and how much of it is worth reading again.
     data: Vec<u8>
+    need: u64
+    /// For https: the handle of the conversation, records not opened yet, whether the server
+    /// said goodbye, and what went wrong.
+    talk: u64
+    sealed: std.bytes.Bytes
+    goodbye: bool
+    trouble: str
 }
 
 const MOST: u64 = 8388608
+const PIECE: u64 = 1400
+const PATIENCE: u64 = 15000
 const FIN: u32 = 1
 const SYN: u32 = 2
 const RST: u32 = 4
@@ -35,7 +47,10 @@ const PSH: u32 = 8
 const ACK: u32 = 16
 
 pub fn Job.none() -> Job {
-    Job { id: 0, stage: .Idle, ping: false, url: Url { host: "", port: 80, path: "/" }, server: 0, since: 0, tries: 0, hops: 0, port: 0, first: 0, next: 0, request: [], expect: 0, data: [] }
+    Job {
+        id: 0, stage: .Idle, ping: false, url: Url { secure: false, host: "", port: 80, path: "/" }, server: 0, since: 0, tries: 0, hops: 0, port: 0,
+        first: 0, next: 0, unheard: [], expect: 0, request: [], data: [], need: 0, talk: 0, sealed: std.bytes.Bytes.new(), goodbye: false, trouble: "",
+    }
 }
 
 /// Asks for a page. The answer turns up in `take` under the id this returns.
@@ -62,7 +77,7 @@ pub fn Stack.drop_ask(mut s: Stack, id: u64) {
     s.answers.retain({ a => a.id != id })
     if s.job.id == id && s.job.stage != .Idle {
         if s.job.stage == .Read { s.send_tcp(RST | ACK, []) }
-        s.job = Job.none()
+        s.clear_job()
     }
 }
 
@@ -71,7 +86,13 @@ pub fn Stack.progress(s: Stack, id: u64) -> u64 { if s.job.id == id { s.job.data
 
 pub fn Stack.finish(mut s: Stack, ok: bool, note: str, kind: str, move body: Vec<u8>) {
     s.answers.push(Answer { id: s.job.id, ok, note: note.clone(), url: s.job.url.show(), kind: kind.clone(), body: move body })
-    s.job = Job.none()
+    s.clear_job()
+}
+
+/// Ends a request that has a server on the line.
+pub fn Stack.hang_up_with(mut s: Stack, why: str) {
+    s.send_tcp(RST | ACK, [])
+    s.finish(false, why, "", [])
 }
 
 pub fn Stack.work(mut s: Stack) {
@@ -88,16 +109,16 @@ pub fn Stack.work(mut s: Stack) {
             return
         }
         let .Some(a) = s.queue.try_remove(0) else { return }
-        s.job = Job.none()
+        s.clear_job()
         s.job.id = a.id
         s.job.ping = a.ping
         s.job.url = move a.url
         s.look_up()
         return
     }
-    let patience: u64 = if s.job.stage == .Read && s.job.data.len() > 0 { 10000 } else { 1000 << s.job.tries }
-    if s.now - s.job.since < patience { return }
-    if s.job.tries == 3 || patience == 10000 {
+    let listening = s.job.stage == .Read && s.job.unheard.len() == 0
+    if s.now - s.job.since < (if listening { PATIENCE } else { 1000 << s.job.tries }) { return }
+    if s.job.tries == 3 || listening {
         let host = s.job.url.host.clone()
         let why = match s.job.stage {
             .Resolve => "nobody knows $host"
@@ -123,7 +144,7 @@ pub fn Stack.again(mut s: Stack) {
         .Resolve => s.send_query()
         .Echo => s.send_echo(s.job.server, s.job.port)
         .Connect => s.send_tcp(SYN, [])
-        .Read => { let request = s.job.request.clone(); s.send_tcp(PSH | ACK, request) }
+        .Read => s.send_from(0)
         .Idle => {}
     }
 }
@@ -137,13 +158,11 @@ pub fn Stack.found(mut s: Stack, ip: u32) {
     s.job.server = ip
     if s.job.ping { s.enter(.Echo); return }
     let u = s.job.url.clone()
+    let place = if u.port == u.usual_port() { u.host.clone() } else { "${u.host}:${u.port}" }
     s.job.request.clear()
-    let place = if u.port == 80 { u.host.clone() } else { "${u.host}:${u.port}" }
-    // 1.0 keeps the server from sending the body in chunks.
-    s.job.request.push_str("GET ${u.path} HTTP/1.0\r\nHost: $place\r\nUser-Agent: blood-os\r\nAccept: */*\r\nConnection: close\r\n\r\n")
+    s.job.request.push_str("GET ${u.path} HTTP/1.1\r\nHost: $place\r\nUser-Agent: blood-os\r\nAccept: */*\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n")
     s.job.first = s.random()
     s.job.next = s.job.first
-    s.job.data.clear()
     s.enter(.Connect)
 }
 
@@ -194,11 +213,31 @@ pub fn Stack.echoed(mut s: Stack, from: u32, id: u32) {
     s.finish(true, "${show_ip(from)} is alive, ${if took == 0 { "under 1" } else { "$took" }} ms away", "", [])
 }
 
-pub fn Stack.send_tcp(mut s: Stack, flags: u32, body: [u8]) {
+/// Sends bytes to the server, and again until it confirms them.
+pub fn Stack.say(mut s: Stack, bytes: [u8]) {
+    let from = s.job.unheard.len()
+    s.job.unheard.push_bytes(bytes)
+    s.job.since = s.now
+    s.job.tries = 0
+    s.send_from(from)
+}
+
+pub fn Stack.send_from(mut s: Stack, from: u64) {
+    let at = from
+    while at < s.job.unheard.len() {
+        let piece = part(s.job.unheard, at, at + PIECE)
+        s.send_at(PSH | ACK, s.job.next.wrapping_add(at.to_u32()), piece)
+        at += piece.len()
+    }
+}
+
+pub fn Stack.send_tcp(mut s: Stack, flags: u32, body: [u8]) { s.send_at(flags, s.job.next.wrapping_add(s.job.unheard.len().to_u32()), body) }
+
+pub fn Stack.send_at(mut s: Stack, flags: u32, seq: u32, body: [u8]) {
     let t: Vec<u8> = []
     put16(mut t, s.job.port)
     put16(mut t, s.job.url.port)
-    put32(mut t, s.job.next)
+    put32(mut t, seq)
     put32(mut t, if flags & ACK != 0 { s.job.expect } else { 0 })
     put16(mut t, (if flags & SYN != 0 { 0x6000 } else { 0x5000 }) | flags)
     put16(mut t, 64000)
@@ -223,49 +262,65 @@ pub fn Stack.segment(mut s: Stack, from: u32, t: Vec<u8>) {
         s.job.next = ack
         s.job.expect = seq.wrapping_add(1)
         s.enter(.Read)
+        if s.job.url.secure { s.greet() } else { let request = s.job.request.clone(); s.say(request) }
         return
     }
     if s.job.stage != .Read { return }
-    let sent = s.job.first.wrapping_add(1).wrapping_add(s.job.request.len().to_u32())
     if seq != s.job.expect { if flags & RST == 0 { s.send_tcp(ACK, []) }; return }
     if flags & RST != 0 { s.finish(false, "$host hung up", "", []); return }
+    let heard = ack.wrapping_sub(s.job.next).to_u64()
+    if flags & ACK != 0 && heard > 0 && heard <= s.job.unheard.len() {
+        s.job.unheard = part(s.job.unheard, heard, s.job.unheard.len())
+        s.job.next = ack
+        s.job.since = s.now
+        s.job.tries = 0
+    }
     let body = part(t, (at16(t, 12) >> 12).to_u64() * 4, t.len())
-    if flags & ACK != 0 && ack == sent { s.job.next = sent }
-    if body.len() == 0 && flags & FIN == 0 { return }
+    let over = flags & FIN != 0
+    if body.len() == 0 && !over { return }
     s.job.since = s.now
     s.job.expect = seq.wrapping_add(body.len().to_u32())
-    s.job.data.push_bytes(body)
-    if s.job.data.len() > MOST { s.send_tcp(RST | ACK, []); s.finish(false, "that is more than fits", "", []); return }
-    if flags & FIN != 0 {
-        s.job.expect = s.job.expect.wrapping_add(1)
-        s.send_tcp(FIN | ACK, [])
-        s.answered()
-        return
+    if over { s.job.expect = s.job.expect.wrapping_add(1) }
+    s.send_tcp(if over { FIN | ACK } else { ACK }, [])
+    if s.job.url.secure {
+        s.job.sealed.push_bytes(body)
+        s.unseal()
+        // A broken conversation has already been answered for.
+        if s.job.stage != .Read { return }
+    } else {
+        s.job.data.push_bytes(body)
     }
-    s.send_tcp(ACK, [])
+    s.answered(over)
 }
 
-pub fn Stack.answered(mut s: Stack) {
-    let data = std.mem.replace(mut s.job.data, [])
-    let end: u64 = 0
-    while end < data.len() && at32(data, end) != 0x0d0a0d0a { end += 1 }
-    let head = std.text.from_utf8_lossy(part(data, 0, end))
-    if !head.starts_with("HTTP/1.") || end == data.len() { s.finish(false, "that was not a web server", "", []); return }
-    let (status, kind, moved) = ("", "", "")
-    for line in std.text.split(head, "\r\n") {
-        if status == "" { status = if line.len() > 9 { line[9..].clone() } else { "?" }; continue }
-        let colon = line.find(":") ?? continue
-        let name = line[..colon].lower()
-        if name == "content-type" { kind = line[colon + 1..].trim().lower() }
-        if name == "location" { moved = line[colon + 1..].trim().clone() }
+pub fn Stack.answered(mut s: Stack, over: bool) {
+    // Over https the end only counts when the server signed it: anyone can cut a wire.
+    let ended = if s.job.url.secure { s.job.goodbye } else { over }
+    if !over && !ended && s.job.data.len() < s.job.need { return }
+    let heard = try { read_reply(s.job.data, ended)? } catch { Refused { why } => { s.hang_up_with(why); return } }
+    match move heard {
+        .Need { bytes } => {
+            s.job.need = bytes
+            if s.job.data.len() > MOST { s.hang_up_with("that is more than fits"); return }
+            if over || s.job.trouble != "" { s.hang_up_with(if s.job.trouble != "" { s.job.trouble.clone() } else { "the answer was cut short" }) }
+        }
+        .Whole { reply } => {
+            if !over { s.send_tcp(RST | ACK, []) }
+            if reply.status.starts_with("3") && reply.moved != "" && s.job.hops < 5 {
+                s.follow(reply.moved)
+                return
+            }
+            s.finish(reply.status.starts_with("2"), reply.status, reply.kind, move reply.body)
+        }
     }
-    if status.starts_with("3") && moved != "" && s.job.hops < 5 {
-        let to = try { read_url(s.job.url.join(moved))? } catch { Refused { why } => { s.finish(false, why, "", []); return } }
-        s.job.url = move to
-        s.job.hops += 1
-        s.look_up()
-        return
-    }
-    let body = part(data, end + 4, data.len())
-    s.finish(status.starts_with("2"), status, kind, move body)
+}
+
+priv fn Stack.follow(mut s: Stack, link: str) {
+    let to = try { read_url(s.job.url.join(link))? } catch { Refused { why } => { s.finish(false, why, "", []); return } }
+    let (id, hops) = (s.job.id, s.job.hops)
+    s.clear_job()
+    s.job.id = id
+    s.job.hops = hops + 1
+    s.job.url = move to
+    s.look_up()
 }
