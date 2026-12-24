@@ -1,0 +1,80 @@
+namespace kernel
+
+/// The launcher: a bordered grid of tools that slides out from under the bar.
+pub struct Drawer { open: bool, since: u64, picked: u64, filter: str }
+
+const CELL_W: i64 = 268
+const CELL_H: i64 = 58
+const DRAWER_AT: i64 = 14
+
+pub fn Drawer.new() -> Drawer { Drawer { open: false, since: 0, picked: 0, filter: "" } }
+
+pub fn Drawer.toggle(mut d: Drawer, now: u64) {
+    d.open = !d.open
+    d.since = now
+    if d.open { d.picked = 0; d.filter = "" }
+}
+
+priv fn Drawer.shown(d: Drawer) -> Vec<Tool> {
+    let out: Vec<Tool> = []
+    for t in TOOLS { if d.filter.len() == 0 || t.name().contains(d.filter) { out.push(t) } }
+    out
+}
+
+pub fn Drawer.key(mut d: Drawer, press: KeyPress, now: u64) -> Option<Tool> {
+    let shown = d.shown()
+    let count = shown.len()
+    match press.key {
+        .Escape => d.toggle(now)
+        .Right => { if d.picked + 1 < count { d.picked += 1 } }
+        .Left => { if d.picked > 0 { d.picked -= 1 } }
+        .Down => { if d.picked + 2 < count { d.picked += 2 } }
+        .Up => { if d.picked >= 2 { d.picked -= 2 } }
+        .Backspace => { d.filter = ""; d.picked = 0 }
+        .Char { c } => { d.filter.push_char(std.text.Char(c)); d.picked = 0 }
+        .Enter => {
+            if d.picked < count {
+                d.toggle(now)
+                return .Some(shown[d.picked])
+            }
+        }
+        _ => {}
+    }
+    .None
+}
+
+priv fn cell(i: u64) -> draw.Rect {
+    draw.rect(DRAWER_AT + (i % 2).to_i64() * CELL_W, BAR + 34 + (i / 2).to_i64() * CELL_H, CELL_W, CELL_H)
+}
+
+pub fn Drawer.hit(d: Drawer, x: i64, y: i64) -> Option<Tool> {
+    let shown = d.shown()
+    for i in 0..shown.len() { if cell(i).contains(x, y) { return .Some(shown[i]) } }
+    .None
+}
+
+pub fn Drawer.show(d: Drawer, mut c: draw.Canvas, mut os: Os) {
+    let t = std.num.min((os.now - d.since).to_f32() / 200.0, 1.0)
+    if !d.open && (t >= 1.0 || d.since == 0) { return }
+    let shown = d.shown()
+    let rows = ((TOOLS.len() + 1) / 2).to_i64()
+    let whole = draw.rect(DRAWER_AT, BAR, CELL_W * 2 + 1, 34 + rows * CELL_H + 30)
+    let part = ease_out(if d.open { t } else { 1.0 - t })
+    c.clip_to(draw.rect(whole.x, whole.y, whole.w, (whole.h.to_f32() * part).to_i64()))
+    c.fill(whole, PANEL)
+    c.brush(draw.rect(whole.x + 14, whole.y + 8, 78, 19), BLOOD, 41)
+    let _ = os.type_.text(mut c, BOLD, 14, whole.x + 20, whole.y + 8, "tools", INK)
+    let _ = os.type_.text(mut c, MONO, 14, whole.x + 108, whole.y + 8, if d.filter.len() == 0 { "type to search" } else { d.filter }, MUTED)
+    for i in 0..shown.len() {
+        let r = cell(i)
+        let picked = i == d.picked
+        if picked { c.fill(r, RAISED) }
+        c.frame(draw.rect(r.x, r.y, r.w + 1, r.h + 1), EDGE)
+        let _ = os.type_.text(mut c, MONO, 14, r.x + 12, r.y + 9, "\u{25b8}", BLOOD)
+        let _ = os.type_.text(mut c, BOLD, 15, r.x + 32, r.y + 8, shown[i].name(), if picked { BLOOD } else { BONE })
+        let _ = os.type_.text(mut c, MONO, 12, r.x + 32, r.y + 32, shown[i].blurb(), MUTED)
+    }
+    let _ = os.type_.text(mut c, MONO, 12, whole.x + 14, whole.bottom() - 23, "super opens this. alt+tab turns the wheel.", MUTED)
+    c.frame(whole, BLOOD)
+    c.unclip()
+}
