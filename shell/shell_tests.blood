@@ -45,6 +45,26 @@ test "every action of a line counts" {
     assert s.run("ping a; ping b", mut fs, facts()).acts.len() == 1
 }
 
+test "open finds the tool for the thing" {
+    let known = facts()
+    known.tools = ["about", "browser", "editor", "files"]
+    let s = Shell.new()
+    let fs = vein.Vein.format(4096)
+    fs.make_folder("/home", 0)?
+    let _ = s.run("echo a > a.md; echo b > b.html; echo c > c", mut fs, known)
+    for (line, tool, path) in [
+        ("open about", "about", ""), ("open a.md", "editor", "/home/a.md"), ("open c", "editor", "/home/c"), ("open b.html", "browser", "/home/b.html"),
+        ("open /home", "files", "/home"), ("open a.org/b", "browser", "a.org/b"), ("open browser a.md", "browser", "/home/a.md"),
+        ("open browser two words", "browser", "two words"), ("open editor new.txt", "editor", "/home/new.txt"), ("edit new.txt", "editor", "/home/new.txt"),
+    ] {
+        let acts = s.run(line, mut fs, known).acts
+        assert acts.len() == 1
+        let same = match acts[0] { .Open { tool: t, path: p } => t == tool && p == path, _ => false }
+        assert same
+    }
+    assert s.run("open nothing", mut fs, known).acts.len() == 0
+}
+
 test "text filters" {
     assert on(["echo héllo | rev"]) == "olléh\n"
     assert on(["echo one two | wc"]) == "1 lines, 2 words, 8 bytes\n"

@@ -5,13 +5,15 @@ pub struct Finder { folder: str, picked: u64, top: u64, clicked: u64, naming: Op
 
 const PEEK: i64 = 250
 
-pub fn Finder.new() -> Finder { Finder { folder: "/home", picked: 0, top: 0, clicked: 0, naming: .None } }
+pub fn Finder.new(path: str) -> Finder { Finder { folder: if path == "" { "/home" } else { path.clone() }, picked: 0, top: 0, clicked: 0, naming: .None } }
 
 priv fn Finder.enter(mut f: Finder, mut os: Os) {
     let all = os.files.fs.list(f.folder)
     if f.picked >= all.len() { return }
     let path = vein.resolve(f.folder, all[f.picked].name)
-    if all[f.picked].folder { f.folder = path; f.picked = 0; f.top = 0 } else { os.requests.push(.Open { tool: .Editor, path }) }
+    if all[f.picked].folder { f.folder = path; f.picked = 0; f.top = 0; return }
+    let name = shell.tool_for(path, os.files.fs)
+    for known in TOOLS { if known.name() == name { os.requests.push(.Open { tool: known, path: path.clone() }) } }
 }
 
 priv fn Finder.up(mut f: Finder) { f.folder = vein.parent(f.folder); f.picked = 0; f.top = 0 }

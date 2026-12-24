@@ -151,8 +151,7 @@ priv fn Terminal.act(mut t: Terminal, act: shell.Act, mut os: Os) needs { Cpu } 
         .Nothing => {}
         .Clear => t.lines.clear()
         .Close => os.requests.push(.CloseMe)
-        .Open { tool } => { for known in TOOLS { if known.name() == tool { os.requests.push(.Open { tool: known, path: "" }) } } }
-        .Edit { path } => os.requests.push(.Open { tool: .Editor, path: path.clone() })
+        .Open { tool, path } => { for known in TOOLS { if known.name() == tool { os.requests.push(.Open { tool: known, path: path.clone() }) } } }
         .Say { text } => os.requests.push(.Say { text: text.clone() })
         .Fetch { address, path } => {
             t.into = path.clone()

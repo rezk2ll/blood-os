@@ -9,9 +9,14 @@ pub const COMMANDS: [(str, str); 43] = [
     ("upper", "make loud"), ("lower", "make quiet"), ("hex", "bytes of a file"), ("seq", "count"),
     ("calc", "do sums"), ("date", "day and time"), ("uptime", "since the last boot"), ("mem", "memory"),
     ("df", "disk space"), ("pulse", "the machine at a glance"), ("history", "what you typed"), ("clear", "wipe the screen"),
-    ("open", "start a tool"), ("edit", "edit a file"), ("say", "show a notice"), ("exit", "close the terminal"), ("reboot", "start again"), ("shutdown", "stop the heart"),
+    ("open", "a tool, a file or an address"), ("edit", "edit a file"), ("say", "show a notice"), ("exit", "close the terminal"), ("reboot", "start again"), ("shutdown", "stop the heart"),
     ("run", "the lines of a file, one by one"), ("net", "address and traffic"), ("ping", "is a machine alive"), ("fetch", "get a page or a file"), ("crash", "see how it dies"),
 ]
+
+/// The tool that shows what is at this path.
+pub fn tool_for(path: str, fs: vein.Vein) -> str {
+    if fs.is_folder(path) { "files" } else if std.text.lower(path).ends_with(".html") { "browser" } else { "editor" }
+}
 
 priv fn say(text: str) -> Reply { Reply { text: text.clone(), act: .Nothing } }
 
@@ -188,9 +193,16 @@ pub fn Shell.command(mut s: Shell, words: Vec<str>, input: str, piped: bool, mut
     if name == "shutdown" { return Reply { text: "", act: .PowerOff } }
     if name == "say" { return Reply { text: "", act: .Say { text: if piped { input.trim() } else { join(words, 1, " ") } } } }
     if name == "open" {
-        need(words, 1, "open tool")?
-        if !facts.tools.contains(words[1]) { fail vein.Refused { why: "${words[1]}: no such tool. there are ${join(facts.tools, 0, ", ")}" } }
-        return Reply { text: "", act: .Open { tool: words[1].clone() } }
+        need(words, 1, "open tool, file or address")?
+        let known = facts.tools.contains(words[1])
+        if known && words.len() == 2 { return Reply { text: "", act: .Open { tool: words[1].clone(), path: "" } } }
+        let what = join(words, if known { 2 } else { 1 }, " ")
+        let path = vein.resolve(s.folder, what)
+        let tool = if known { words[1].clone() } else if fs.exists(path) { tool_for(path, fs) } else if what.contains(".") { "browser" } else {
+            fail vein.Refused { why: "$what: no such tool or file. the tools are ${join(facts.tools, 0, ", ")}" }
+        }
+        let on = if tool == "browser" && !fs.exists(path) { what } else { path }
+        return Reply { text: "", act: .Open { tool, path: on } }
     }
     if name == "run" { fail vein.Refused { why: "run: cannot be piped" } }
     if name == "net" { return say("${facts.network}\n") }
@@ -208,7 +220,7 @@ pub fn Shell.command(mut s: Shell, words: Vec<str>, input: str, piped: bool, mut
         need(words, 1, "edit file")?
         let path = vein.resolve(s.folder, words[1])
         if fs.is_folder(path) { fail vein.Refused { why: "$path: is a folder" } }
-        return Reply { text: "", act: .Edit { path } }
+        return Reply { text: "", act: .Open { tool: "editor", path } }
     }
     if std.text.lower(join(words, 0, " ")) == "blood for the blood god" { return Reply { text: "", act: .Rite } }
     if name == "blood" { return say("${RED}it is already in you.$PLAIN\n") }
