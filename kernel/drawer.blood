@@ -150,6 +150,7 @@ pub fn Drawer.show(mut d: Drawer, mut c: draw.Canvas, glass: draw.Glass, mut os:
     for i in 0..d.tools.len() { d.show_tool(i, mut c, mut os, pointer) }
     d.show_rows(mut c, mut os)
     c.frame(whole, 0x4a4a4a)
+    c.rim(whole, glass, 256)
     c.unclip()
 }
 

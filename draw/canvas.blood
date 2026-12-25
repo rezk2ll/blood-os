@@ -217,6 +217,38 @@ pub fn Canvas.blit_glass(mut c: Canvas, r: Rect, src: Canvas, glass: Glass, alph
     }
 }
 
+/// The edge of a sheet of glass at `r`, which gathers what light there is behind it. It comes from
+/// above, so the lower half gets less.
+pub fn Canvas.rim(mut c: Canvas, r: Rect, glass: Glass, alpha: u32) {
+    for deep in 0..2i64 {
+        let e = r.inset(deep)
+        let most = if deep == 0 { alpha * 5 } else { alpha * 3 / 2 }
+        for x in e.x..e.right() {
+            c.gather(x, e.y, glass, most)
+            c.gather(x, e.bottom() - 1, glass, most / 3)
+        }
+        for y in e.y + 1..e.bottom() - 1 {
+            let part = most - most * 2 / 3 * (y - e.y).to_u32() / e.h.to_u32()
+            c.gather(e.x, y, glass, part)
+            c.gather(e.right() - 1, y, glass, part)
+        }
+    }
+}
+
+// Adds what is behind the glass to a pixel, `much` parts in 256.
+@inline
+priv fn Canvas.gather(mut c: Canvas, x: i64, y: i64, glass: Glass, much: u32) {
+    if !c.clip.contains(x, y) { return }
+    let at = (y * c.w + x).to_u64()
+    let (p, light) = (c.px[at], glass.pane.px[at])
+    let out: u32 = 0
+    for shift in [0u32, 8, 16] {
+        // Without the grey of the glass itself, or every edge would be equally pale.
+        out |= std.num.min((p >> shift & 255) + (light >> shift & 255).saturating_sub(18) * much / 256, 255) << shift
+    }
+    c.px[at] = out
+}
+
 /// How far a shadow reaches, how far below its thing it lies, and how dark it is where it starts.
 const REACH: i64 = 44
 const DROP: i64 = 14

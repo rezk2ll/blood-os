@@ -126,4 +126,5 @@ pub fn Window.show(w: Window, mut c: draw.Canvas, glass: draw.Glass, tab: draw.R
     }
     c.shadow(at, alpha)
     c.blit_glass(at, w.surface, glass, alpha)
+    c.rim(at, glass, alpha)
 }
