@@ -1,7 +1,7 @@
 namespace kernel
 
 /// A month on the left, and what the chosen day asks for on the right.
-pub struct Agenda { day: u64, picked: u64, typed: str, seen: str }
+pub struct Agenda { day: u64, picked: u64, typed: Entry, seen: str }
 
 const MONTH_WIDE: i64 = 316
 const DAY_CELL: i64 = 41
@@ -11,7 +11,7 @@ const CHORE_ROW: i64 = 30
 
 priv fn day_now() -> u64 needs { Cpu } { shell.seconds_of(today()) / 86400 }
 
-pub fn Agenda.new() -> Agenda needs { Cpu } { Agenda { day: day_now(), picked: 0, typed: "", seen: "" } }
+pub fn Agenda.new() -> Agenda needs { Cpu } { Agenda { day: day_now(), picked: 0, typed: Entry.new("", 1), seen: "" } }
 
 priv fn planner_text(os: Os) -> str { try { std.text.from_utf8_lossy(os.files.fs.read(shell.PLANNER_AT)?) } catch { vein.Refused { .. } => "" } }
 
@@ -74,6 +74,7 @@ priv fn Agenda.press(mut a: Agenda, x: i64, y: i64, mut os: Os) needs { Cpu } {
         a.go(a.corner().0.to_i64() + row * 7 + col - a.day.to_i64())
         return
     }
+    if a.typed.place.contains(x, y) { a.typed.press(x, y, os.now); return }
     if y < CHORE_TOP { return }
     let count = shell.load_planner(os.files.fs).on_day(a.day, day_now()).len()
     let at = ((y - CHORE_TOP) / CHORE_ROW).to_u64()
@@ -83,6 +84,10 @@ priv fn Agenda.press(mut a: Agenda, x: i64, y: i64, mut os: Os) needs { Cpu } {
 }
 
 priv fn Agenda.key(mut a: Agenda, press: KeyPress, mut os: Os) needs { Cpu } {
+    // While nothing is typed, the keys that would move the caret move through the days.
+    if !a.typed.is_empty() || press.key is .Char { .. } {
+        if a.typed.key(press, mut os) { return }
+    }
     match press.key {
         .Left => a.go(-1)
         .Right => a.go(1)
@@ -95,8 +100,7 @@ priv fn Agenda.key(mut a: Agenda, press: KeyPress, mut os: Os) needs { Cpu } {
             let count = shell.load_planner(os.files.fs).on_day(a.day, day_now()).len()
             a.picked = if a.picked + 1 >= count { 0 } else { a.picked + 1 }
         }
-        .Escape => a.typed = ""
-        .Backspace => a.typed = a.typed[..shell.left_of(a.typed, a.typed.len())].clone()
+        .Escape => a.typed.set("")
         .Delete => {
             let p = shell.load_planner(os.files.fs)
             let all = p.on_day(a.day, day_now())
@@ -106,13 +110,10 @@ priv fn Agenda.key(mut a: Agenda, press: KeyPress, mut os: Os) needs { Cpu } {
             keep_planner(p, mut os)
         }
         .Enter => {
-            if a.typed.trim() == "" { a.toggle(mut os); return }
+            let typed = a.typed.string()
+            if typed.trim() == "" { a.toggle(mut os); return }
             let p = shell.load_planner(os.files.fs)
-            if p.add(a.day, a.typed) { a.typed = ""; keep_planner(p, mut os) }
-        }
-        .Char { c } => {
-            if press.ctrl { if c == 'v' { a.typed.push(os.clip_line()) }; return }
-            a.typed.push_scalar(c)
+            if p.add(a.day, typed) { a.typed.set(""); keep_planner(p, mut os) }
         }
         _ => {}
     }
@@ -146,17 +147,7 @@ priv fn Agenda.draw(mut a: Agenda, mut c: draw.Canvas, mut os: Os) needs { Cpu }
     if all.len() == 0 { let _ = os.type_.text(mut c, MONO, 14, left + 20, CHORE_TOP, "nothing planned", MUTED) }
     c.unclip()
     c.fill(draw.rect(left + 1, c.h - 62, c.w, 62), INK)
-    if a.typed == "" {
-        c.fill(draw.rect(left + 18, c.h - 52, 2, 18), BLOOD)
-        let _ = os.type_.text(mut c, MONO, 14, left + 26, c.h - 51, "9:30 call home", MUTED)
-    } else {
-        // A long line shows its end, where the typing happens.
-        let over = std.num.max(os.type_.width(MONO, 14, a.typed) - (c.w - left - 44), 0)
-        c.clip_to(draw.rect(left + 14, c.h - 62, c.w - left - 24, 36))
-        let stop = os.type_.text(mut c, MONO, 14, left + 18 - over, c.h - 51, a.typed, BONE)
-        c.fill(draw.rect(stop + 1, c.h - 52, 2, 18), BLOOD)
-        c.unclip()
-    }
+    a.typed.draw(mut c, mut os, draw.rect(left + 18, c.h - 56, c.w - left - 32, 28), 14, "9:30 call home", true, false)
     let _ = hints(mut c, mut os, left + 18, c.h - 24, [("enter", "add or tick"), ("tab", "next"), ("del", "remove")])
 }
 

@@ -6,8 +6,9 @@ pub struct Finder {
     picked: u64
     top: u64
     clicked: u64
-    naming: Option<str>
-    /// The file getting another name, or nothing when `naming` is for a new one.
+    naming: bool
+    name: Entry
+    /// The file getting another name, or nothing when `name` is for a new one.
     renamed: str
     /// Where the last things thrown away were, and where they are now.
     thrown: Vec<(str, str)>
@@ -85,7 +86,7 @@ priv fn side_wide(window: i64) -> i64 { std.num.clamp(window * 2 / 5, 264, 480) 
 const TRASH: str = "/trash"
 
 pub fn Finder.new(path: str) -> Finder {
-    Finder { folder: if path == "" { "/home" } else { path.clone() }, picked: 0, top: 0, clicked: 0, naming: .None, renamed: "", thrown: [], peek: Peek.none() }
+    Finder { folder: if path == "" { "/home" } else { path.clone() }, picked: 0, top: 0, clicked: 0, naming: false, name: Entry.new("", 1), renamed: "", thrown: [], peek: Peek.none() }
 }
 
 /// The path of the file under the cursor, or nothing in an empty folder.
@@ -168,6 +169,8 @@ pub fn Finder.on(mut f: Finder, e: Event, mut c: draw.Canvas, mut os: Os) needs 
         .Tick => { if f.look(side_wide(c.w), os) { os.redraw = true }; return }
         .Wheel { by } => f.top = std.num.clamp(f.top.to_i64() - by, 0, std.num.max(count.to_i64() - rows.to_i64(), 0)).to_u64()
         .Press { x, y } => {
+            if f.naming && y >= c.h - 28 { f.name.press(x, y, os.now); os.redraw = true; return }
+            f.naming = false
             if y < 40 { f.up() } else if x < c.w - side_wide(c.w) {
                 let at = f.top + ((y - 44) / FILE_HIGH).to_u64()
                 if at < count {
@@ -179,7 +182,7 @@ pub fn Finder.on(mut f: Finder, e: Event, mut c: draw.Canvas, mut os: Os) needs 
         }
         .Type { press } => {
             if !press.down { return }
-            if f.naming is .Some(name) { f.name_key(name.clone(), press, mut os) } else { f.key(press, count, mut os) }
+            if f.naming { f.name_key(press, mut os) } else { f.key(press, count, mut os) }
             if f.picked < f.top { f.top = f.picked }
             if f.picked >= f.top + rows { f.top = f.picked + 1 - rows }
         }
@@ -205,8 +208,19 @@ priv fn Finder.key(mut f: Finder, press: KeyPress, count: u64, mut os: Os) needs
         .Enter | .Right => f.enter(mut os)
         .Backspace | .Left => f.up()
         .Char { c } => {
-            if c == 'n' { f.naming = .Some(""); f.renamed = "" }
-            if c == 'r' && here != "" { f.naming = .Some(vein.base_name(here)); f.renamed = here }
+            if c == 'n' { f.naming = true; f.name.set(""); f.renamed = "" }
+            if c == 'r' && here != "" {
+                f.naming = true
+                f.name.set(vein.base_name(here))
+                f.renamed = here
+                // What comes after the dot mostly stays.
+                let dot = f.name.string().rfind(".") ?? 0
+                if dot > 0 {
+                    let col = pen.runes(f.name.string()[..dot].clone()).len()
+                    f.name.text.go(pen.Spot { row: 0, col: 0 }, false)
+                    f.name.text.go(pen.Spot { row: 0, col }, true)
+                } else { f.name.text.pick_all() }
+            }
         }
         .Delete => {
             if here == "" { return }
@@ -217,13 +231,13 @@ priv fn Finder.key(mut f: Finder, press: KeyPress, count: u64, mut os: Os) needs
     }
 }
 
-priv fn Finder.name_key(mut f: Finder, name: str, press: KeyPress, mut os: Os) needs { Cpu } {
+priv fn Finder.name_key(mut f: Finder, press: KeyPress, mut os: Os) needs { Cpu } {
+    if f.name.key(press, mut os) { return }
     match press.key {
-        .Char { c } => { let longer = name.clone(); longer.push_scalar(c); f.naming = .Some(longer) }
-        .Backspace => f.naming = .Some(name[..shell.left_of(name, name.len())].clone())
-        .Escape => f.naming = .None
+        .Escape => f.naming = false
         .Enter => {
-            f.naming = .None
+            f.naming = false
+            let name = f.name.string()
             if name == "" { return }
             try { f.settle_name(name, mut os)? } catch { vein.Refused { why } => os.requests.push(.Say { text: why }) }
             os.files.sync()
@@ -232,7 +246,7 @@ priv fn Finder.name_key(mut f: Finder, name: str, press: KeyPress, mut os: Os) n
     }
 }
 
-priv fn Finder.draw(f: Finder, rows: u64, mut c: draw.Canvas, mut os: Os) {
+priv fn Finder.draw(mut f: Finder, rows: u64, mut c: draw.Canvas, mut os: Os) {
     c.fill(c.bounds(), PANEL)
     let _ = os.type_.text(mut c, MONO, 14, 16, 10, "◂", BLOOD)
     let _ = os.type_.text(mut c, BOLD, 14, 36, 10, f.folder, BONE)
@@ -287,10 +301,12 @@ priv fn Finder.draw(f: Finder, rows: u64, mut c: draw.Canvas, mut os: Os) {
     }
     c.unclip()
     c.fill(draw.rect(0, c.h - 28, c.w, 28), INK)
-    if f.naming is .Some(name) {
-        let end = os.type_.text(mut c, MONO, 14, 14, c.h - 23, "name: $name", BONE)
-        c.fill(draw.rect(end + 1, c.h - 22, 2, 16), BLOOD)
-        if f.renamed == "" { let _ = os.type_.text(mut c, MONO, 12, c.w - 200, c.h - 22, "end with / for a folder", MUTED) }
+    if f.naming {
+        let from = os.type_.text(mut c, BOLD, 12, 14, c.h - 21, "name", BLOOD) + 12
+        let tip = if f.renamed == "" { "end with / for a folder" } else { "" }
+        let right = c.w - 14 - os.type_.width(MONO, 12, tip)
+        let _ = os.type_.text(mut c, MONO, 12, right, c.h - 21, tip, MUTED)
+        f.name.draw(mut c, mut os, draw.rect(from, c.h - 25, right - from - 12, 22), 14, "", true, false)
     } else {
         let _ = hints(mut c, mut os, 14, c.h - 23, [("enter", "open"), ("n", "new"), ("r", "rename"), ("del", "trash"), ("ctrl c x v", "copy, cut, paste"), ("ctrl z", "undo")])
     }

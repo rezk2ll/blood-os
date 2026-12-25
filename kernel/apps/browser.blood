@@ -17,10 +17,13 @@ priv struct Shot { url: str, picture: Option<eye.Picture>, ready: draw.Canvas, y
 
 /// Reads pages from the web, or files from the disk when the address starts with a slash.
 pub struct Browser {
-    address: str
+    address: Entry
     typing: bool
-    /// What is looked for on the page, while it is typed.
-    finding: Option<str>
+    /// Whether the line at the top takes `word`, which is looked for on the page.
+    finding: bool
+    word: Entry
+    /// Whether the button went down on that line.
+    held_line: bool
     /// The placed run that was found, or -1.
     found: i64
     url: str
@@ -50,7 +53,7 @@ const PICTURES_MOST: u64 = 100000000
 
 pub fn Browser.new(path: str, mut os: Os) -> Browser {
     let b = Browser {
-        address: "", typing: true, finding: .None, found: -1, url: "", past: [], ahead: [], page: page.read(home(os)), placed: [], shots: [],
+        address: Entry.new("", 1), typing: true, finding: false, word: Entry.new("", 1), held_line: false, found: -1, url: "", past: [], ahead: [], page: page.read(home(os)), placed: [], shots: [],
         wide: 0, tall: 0, scroll: 0.0, target: 0, waiting: 0, loading: 0, loads: 0, held: 0, note: "",
     }
     if path != "" { b.go(path, mut os) }
@@ -108,7 +111,7 @@ priv fn Browser.go(mut b: Browser, to: str, mut os: Os) {
         return
     }
     b.typing = false
-    b.address = place.clone()
+    b.address.set(place)
     if place.starts_with("/") {
         try {
             let data = os.files.fs.read(place)?
@@ -129,11 +132,12 @@ priv fn Browser.show(mut b: Browser, url: str, move p: page.Page, mut os: Os) {
     b.loading = 0
     b.held = 0
     b.url = url.clone()
-    b.address = url.clone()
+    // Someone may be typing the next address already.
+    if !b.typing || url == "" { b.address.set(url) }
     b.page = move p
     b.placed.clear()
     b.shots.clear()
-    b.finding = .None
+    b.finding = false
     b.found = -1
     b.wide = 0
     b.scroll = 0.0
@@ -167,7 +171,7 @@ priv fn Browser.hear(mut b: Browser, mut os: Os) needs { Cpu } {
     if a.kind.starts_with("text/html") || a.kind.starts_with("application/xhtml") || a.kind == "" { b.show(a.url, page.read(a.body), mut os) }
     else if a.kind.starts_with("image/") { b.show_picture(a.url, a.body, mut os) }
     else if a.kind.starts_with("text/") || a.kind.contains("json") { b.show(a.url, page.plain(std.text.from_utf8_lossy(a.body)), mut os) }
-    else { b.address = b.url.clone(); b.keep(a.url, a.body, mut os) }
+    else { b.address.set(b.url); b.keep(a.url, a.body, mut os) }
 }
 
 // What it cannot show goes to the disk.
@@ -248,7 +252,8 @@ pub fn Browser.on(mut b: Browser, e: Event, mut c: draw.Canvas, mut os: Os) need
         }
         .Wheel { by } => b.target -= by * 90
         .Press { x, y } => {
-            if y < TOP { if x < 36 { b.back(mut os) } else { b.typing = true; b.finding = .None } } else {
+            b.held_line = y < TOP && x >= 36
+            if y < TOP { if x < 36 { b.back(mut os) } else { b.press_line(x, y, os.now) } } else {
                 b.typing = false
                 let at = y - TOP + b.scroll.to_i64()
                 let link = ""
@@ -256,11 +261,24 @@ pub fn Browser.on(mut b: Browser, e: Event, mut c: draw.Canvas, mut os: Os) need
                 if link != "" { b.follow(link, mut os) }
             }
         }
+        .Drag { x, y } => {
+            if !b.held_line { return }
+            if b.finding { b.word.drag(x, y) } else { b.address.drag(x, y) }
+        }
         .Type { press } => { if !press.down { return }; b.key(press, view, mut os) }
         _ => return
     }
     b.target = std.num.clamp(b.target, 0, std.num.max(b.tall - view, 0))
     os.redraw = true
+}
+
+// The first press picks the whole address, since most often another one takes its place.
+priv fn Browser.press_line(mut b: Browser, x: i64, y: i64, now: u64) {
+    if b.finding { b.word.press(x, y, now); return }
+    if b.typing { b.address.press(x, y, now); return }
+    b.typing = true
+    b.address.clicked = 0
+    b.address.text.pick_all()
 }
 
 // The whole address of something the page names.
@@ -283,34 +301,22 @@ priv fn Browser.follow(mut b: Browser, link: str, mut os: Os) {
     b.go(if past != "" { past } else { to }, mut os)
 }
 
-// Cuts the last character, whatever number of bytes it takes.
-priv fn drop_last(s: str) -> str {
-    let end = s.len()
-    while end > 0 {
-        end -= 1
-        if s.byte(end) & 0xc0 != 0x80 { break }
-    }
-    s[..end].clone()
-}
-
 priv fn Browser.key(mut b: Browser, press: KeyPress, view: i64, mut os: Os) needs { Cpu } {
     if press.ctrl && press.key is .Char { c } {
         match c {
-            'l' => { b.typing = true; b.finding = .None; b.address = ""; return }
-            'f' => { b.typing = false; b.finding = .Some(""); b.found = -1; return }
+            'l' => { b.typing = true; b.finding = false; b.address.text.pick_all(); return }
+            'f' => { b.typing = false; b.finding = true; b.word.text.pick_all(); return }
             'd' => { b.bookmark(mut os); return }
             'r' => { let to = b.url.clone(); b.go(to, mut os); return }
             _ => {}
         }
     }
-    let word: Option<str> = if b.finding is .Some(w) { .Some(w.clone()) } else { .None }
-    if word is .Some(w) { b.find_key(w, press, view, os); return }
+    if b.finding { b.find_key(press, view, mut os); return }
     if b.typing {
+        if b.address.key(press, mut os) { return }
         match press.key {
-            .Char { c } => { if press.ctrl { if c == 'v' { b.address.push(os.clip_line()) } } else { b.address.push_scalar(c) } }
-            .Backspace => b.address = drop_last(b.address)
-            .Escape => { b.typing = false; b.address = b.url.clone() }
-            .Enter => { let to = b.address.clone(); b.ahead.clear(); b.go(to, mut os) }
+            .Escape => { b.typing = false; b.address.set(b.url) }
+            .Enter => { let to = b.address.string(); b.ahead.clear(); b.go(to, mut os) }
             _ => {}
         }
         return
@@ -328,23 +334,25 @@ priv fn Browser.key(mut b: Browser, press: KeyPress, view: i64, mut os: Os) need
     }
 }
 
-priv fn Browser.find_key(mut b: Browser, word: str, press: KeyPress, view: i64, os: Os) {
+priv fn Browser.find_key(mut b: Browser, press: KeyPress, view: i64, mut os: Os) {
     let from = std.num.max(b.found, 0).to_u64()
-    let next = word.clone()
-    match press.key {
-        .Escape => { b.finding = .None; b.found = -1; return }
-        .Enter | .Down => if b.found >= 0 { from += 1 }
-        .Char { c } => { if press.ctrl { if c == 'v' { next.push(os.clip_line()) } } else { next.push_scalar(c) } }
-        .Backspace => next = drop_last(next)
-        _ => return
-    }
-    b.finding = .Some(next.clone())
-    b.found = -1
-    if next == "" { return }
-    let low = next.lower()
     let count = b.placed.len()
+    let back = press.key is .Up || press.key is .Enter && press.shift
+    let was = b.word.string()
+    if b.word.key(press, mut os) {
+        if b.word.string() == was { return }
+    } else {
+        match press.key {
+            .Escape => { b.finding = false; b.found = -1; return }
+            .Enter | .Down | .Up => if b.found >= 0 { from += if back { count - 1 } else { 1 } }
+            _ => return
+        }
+    }
+    b.found = -1
+    let low = b.word.string().lower()
+    if low == "" { return }
     for k in 0..count {
-        let i = (from + k) % count
+        let i = (from + if back { count - k } else { k }) % count
         if !b.placed[i].text.lower().contains(low) { continue }
         b.found = i.to_i64()
         b.target = b.placed[i].y - view / 3
@@ -509,20 +517,23 @@ priv fn Browser.draw(mut b: Browser, mut c: draw.Canvas, mut os: Os) {
     c.unclip()
     c.fill(draw.rect(0, 0, c.w, TOP - 1), PANEL)
     let _ = os.type_.text(mut c, MONO, 14, 14, 11, "◂", if b.past.len() > 0 { BLOOD } else { EDGE })
-    let (shown, faint, caret) = (b.address.clone(), false, b.typing)
-    if shown == "" { shown = "address or search"; faint = true }
-    if b.finding is .Some(word) { shown = "find: $word"; faint = false; caret = true }
-    c.clip_to(draw.rect(36, 0, c.w - 46, TOP))
-    let end = os.type_.text(mut c, MONO, 14, 36, 11, shown, if faint { MUTED } else { BONE })
-    if caret { c.fill(draw.rect(if faint { 36 } else { end + 1 }, 11, 2, 18), BLOOD) }
+    let right = c.w - 14
     if b.note != "" {
-        let w = os.type_.width(BOLD, 13, b.note) + 20
-        let _ = os.type_.text(mut c, BOLD, 13, c.w - w - 4, 12, b.note, WET)
-    } else if b.waiting == 0 && b.page.title != "" {
+        right -= os.type_.width(BOLD, 13, b.note)
+        let _ = os.type_.text(mut c, BOLD, 13, right, 12, b.note, WET)
+        right -= 16
+    } else if b.waiting == 0 && !b.typing && b.page.title != "" {
         let w = os.type_.width(MONO, 12, b.page.title)
-        if end + w + 40 < c.w { let _ = os.type_.text(mut c, MONO, 12, c.w - w - 14, 13, b.page.title, MUTED) }
+        if 36 + os.type_.width(MONO, 14, b.address.string()) + w + 40 < c.w {
+            right -= w
+            let _ = os.type_.text(mut c, MONO, 12, right, 13, b.page.title, MUTED)
+            right -= 16
+        }
     }
-    c.unclip()
+    if b.finding {
+        let from = os.type_.text(mut c, BOLD, 14, 36, 11, "find", BLOOD) + 12
+        b.word.draw(mut c, mut os, draw.rect(from, 6, right - from, 28), 14, "", true, false)
+    } else { b.address.draw(mut c, mut os, draw.rect(36, 6, right - 36, 28), 14, "address or search", b.typing, false) }
     c.fill(draw.rect(0, TOP - 1, c.w, 1), EDGE)
     if b.waiting != 0 {
         let k = (os.now % 1200).to_i64()

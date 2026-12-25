@@ -6,7 +6,7 @@ pub struct Drawer {
     since: u64
     /// Counts through the tools, then the answer, then the files.
     picked: u64
-    filter: str
+    filter: Entry
     middle: i64
     tools: Vec<Tool>
     answer: str
@@ -27,18 +27,19 @@ const DRAWER_WIDE: i64 = 672
 const HIT_HIGH: i64 = 36
 const HITS_MOST: u64 = 6
 
-pub fn Drawer.new(wide: i64) -> Drawer { Drawer { open: false, since: 0, picked: 0, filter: "", middle: wide / 2, tools: TOOLS.to_vec(), answer: "", files: [] } }
+pub fn Drawer.new(wide: i64) -> Drawer { Drawer { open: false, since: 0, picked: 0, filter: Entry.new("", 1), middle: wide / 2, tools: TOOLS.to_vec(), answer: "", files: [] } }
 
 pub fn Drawer.toggle(mut d: Drawer, now: u64) {
     d.open = !d.open
     d.since = now
-    if d.open { d.picked = 0; d.filter = ""; d.tools = TOOLS.to_vec(); d.answer = ""; d.files = [] }
+    if d.open { d.picked = 0; d.filter.set(""); d.tools = TOOLS.to_vec(); d.answer = ""; d.files = [] }
 }
 
 // Tools whose name starts with what was typed come before those that only contain it.
 priv fn Drawer.sift(mut d: Drawer, fs: vein.Vein) {
     d.picked = 0
-    let low = std.text.lower(d.filter)
+    let typed = d.filter.string()
+    let low = typed.lower()
     d.tools = []
     for t in TOOLS { if t.name().starts_with(low) { d.tools.push(t) } }
     for t in TOOLS { if !t.name().starts_with(low) && (t.name().contains(low) || (low.len() > 2 && t.blurb().contains(low))) { d.tools.push(t) } }
@@ -46,8 +47,8 @@ priv fn Drawer.sift(mut d: Drawer, fs: vein.Vein) {
     d.answer = ""
     // A number by itself is not a question.
     let asks = false
-    for sign in ["+", "-", "*", "/", "%", "^"] { if d.filter[std.num.min(1, d.filter.len())..].contains(sign) { asks = true } }
-    if asks { d.answer = try { shell.calculate(d.filter)? } catch { _ => "" } }
+    for sign in ["+", "-", "*", "/", "%", "^"] { if (typed.rfind(sign) ?? 0) > 0 { asks = true } }
+    if asks { d.answer = try { shell.calculate(typed)? } catch { _ => "" } }
 }
 
 priv fn Drawer.rows(d: Drawer) -> u64 { d.files.len() + if d.answer == "" { 0 } else { 1 } }
@@ -63,9 +64,21 @@ priv fn Drawer.choice(d: Drawer, i: u64, fs: vein.Vein) -> Option<Choice> {
     .Some(.Open { tool: tool_of(d.files[row], fs), path: d.files[row].clone() })
 }
 
-pub fn Drawer.key(mut d: Drawer, press: KeyPress, now: u64, fs: vein.Vein) -> Option<Choice> {
+pub fn Drawer.key(mut d: Drawer, press: KeyPress, mut os: Os) -> Option<Choice> {
+    let now = os.now
     let tools = d.tools.len()
     let count = tools + d.rows()
+    // Plain arrows walk over the tiles; with shift or ctrl they belong to the line.
+    if !(press.key is .Left | .Right) || press.shift || press.ctrl {
+        let blank = press.key is .Char { c: ' ' } && d.filter.is_empty()
+        if !blank && !press.alt {
+            let was = d.filter.string()
+            if d.filter.key(press, mut os) {
+                if d.filter.string() != was { d.sift(os.files.fs) }
+                return .None
+            }
+        }
+    }
     match press.key {
         .Escape => d.toggle(now)
         .Right | .Tab => { if d.picked + 1 < count { d.picked += 1 } }
@@ -74,12 +87,10 @@ pub fn Drawer.key(mut d: Drawer, press: KeyPress, now: u64, fs: vein.Vein) -> Op
             if d.picked + ACROSS < tools { d.picked += ACROSS } else if d.picked >= tools { if d.picked + 1 < count { d.picked += 1 } } else if count > tools { d.picked = tools } else if tools > 0 { d.picked = tools - 1 }
         }
         .Up => { if d.picked >= tools { if d.picked > 0 { d.picked -= 1 } } else if d.picked >= ACROSS { d.picked -= ACROSS } }
-        .Backspace => { d.filter = d.filter[..shell.left_of(d.filter, d.filter.len())].clone(); d.sift(fs) }
-        .Char { c } => { if press.ctrl || press.alt { return .None }; if c > 32 || d.filter != "" { d.filter.push_scalar(c); d.sift(fs) } }
         .Enter => {
             if d.picked < count {
                 d.toggle(now)
-                return d.choice(d.picked, fs)
+                return d.choice(d.picked, os.files.fs)
             }
         }
         _ => {}
@@ -112,7 +123,10 @@ pub fn Drawer.point(mut d: Drawer, x: i64, y: i64) {
     for i in 0..d.tools.len() + d.rows() { if d.cell(i).contains(x, y) { d.picked = i } }
 }
 
-pub fn Drawer.show(d: Drawer, mut c: draw.Canvas, glass: draw.Glass, mut os: Os, pointer: Pointer) {
+/// The line itself, where a press puts the caret.
+pub fn Drawer.line(d: Drawer) -> draw.Rect { let w = d.whole(); draw.rect(w.x, w.y, w.w, LINE_HIGH) }
+
+pub fn Drawer.show(mut d: Drawer, mut c: draw.Canvas, glass: draw.Glass, mut os: Os, pointer: Pointer) {
     let t = std.num.min((os.now - d.since).to_f32() / 150.0, 1.0)
     if !d.open && (t >= 1.0 || d.since == 0) { return }
     let part = ease_out(if d.open { t } else { 1.0 - t })
@@ -122,9 +136,8 @@ pub fn Drawer.show(d: Drawer, mut c: draw.Canvas, glass: draw.Glass, mut os: Os,
     c.clip_to(whole)
     c.blit_part(whole.x, whole.y, glass.pane, whole, 256)
     c.bead(whole.x.to_f32() + 30.0, whole.y.to_f32() + 32.0, 7.0)
-    let empty = d.filter.len() == 0
-    let end = os.type_.text(mut c, MONO, 18, whole.x + 54, whole.y + 17, if empty { "Search tools and files, or type a sum" } else { d.filter }, if empty { MUTED } else { BONE })
-    if (os.now - d.since) % 1000 < 550 { c.fill(draw.rect(if empty { whole.x + 51 } else { end + 1 }, whole.y + 17, 2, 24), BLOOD) }
+    let empty = d.filter.is_empty()
+    d.filter.draw(mut c, mut os, draw.rect(whole.x + 54, whole.y + 15, if empty { whole.w - 78 } else { whole.w - 330 }, 27), 18, "Search tools and files, or type a sum", true, false)
     if d.tools.len() + d.rows() > 0 { c.fill(draw.rect(whole.x, whole.y + LINE_HIGH - 1, whole.w, 1), EDGE) }
     if d.picked < d.tools.len() && !empty {
         let about = d.tools[d.picked].blurb()

@@ -15,7 +15,7 @@ pub struct Editor {
     top: u64
     left: u64
     ask: Ask
-    answer: str
+    answer: Entry
     /// The last thing looked for.
     sought: str
     /// The file is not text, so writing it back would ruin it.
@@ -28,7 +28,7 @@ pub fn Editor.new(path: str, os: Os) -> Editor {
     let data = try { os.files.fs.read(path)? } catch { vein.Refused { .. } => [] }
     let words = std.text.from_utf8_lossy(data)
     let foreign = data.contains(0) || words.len() != data.len()
-    Editor { path, text: pen.Text.new(words), top: 0, left: 0, ask: .Nothing, answer: "", sought: "", foreign, clicked: 0 }
+    Editor { path, text: pen.Text.new(words), top: 0, left: 0, ask: .Nothing, answer: Entry.new("", 1), sought: "", foreign, clicked: 0 }
 }
 
 pub fn Editor.unsaved(ed: Editor) -> bool { ed.text.dirty && !ed.foreign }
@@ -54,7 +54,7 @@ pub fn Editor.on(mut ed: Editor, e: Event, mut c: draw.Canvas, mut os: Os) needs
             ed.top = std.num.clamp(ed.top.to_i64() - by * 3, 0, last.to_i64()).to_u64()
         }
         .Press { x, y } => {
-            if y >= c.h - FOOTER { return }
+            if y >= c.h - FOOTER { ed.answer.press(x, y, os.now); os.redraw = true; return }
             ed.ask = .Nothing
             let to = ed.under(x, y, os)
             if os.now - ed.clicked < 350 && to.row == ed.text.at.row { ed.text.pick_word(to); ed.clicked = 0 } else { ed.text.go(to, false); ed.clicked = os.now }
@@ -115,23 +115,22 @@ priv fn Editor.find_again(mut ed: Editor, back: bool, onward: bool, mut os: Os) 
     if !ed.text.seek(ed.sought, back, onward) { os.requests.push(.Say { text: "${ed.sought}: not found" }) }
 }
 
-priv fn Editor.asks(mut ed: Editor, ask: Ask, start: str) { ed.ask = ask; ed.answer = start.clone() }
+priv fn Editor.asks(mut ed: Editor, ask: Ask, start: str) { ed.ask = ask; ed.answer.set(start); ed.answer.text.pick_all() }
 
 priv fn Editor.answer_key(mut ed: Editor, press: KeyPress, mut os: Os) needs { Cpu } {
-    match press.key {
-        .Char { c } => {
-            if press.ctrl {
-                if c == 'v' { ed.answer.push(os.clip) }
-                if c == 'u' { ed.answer = "" }
-                if c == 'f' { ed.find_again(false, true, mut os) }
-                return
-            }
-            ed.answer.push_scalar(c)
+    if ed.answer.key(press, mut os) {
+        let answer = ed.answer.string()
+        if ed.ask is .Find && answer != ed.sought {
+            ed.sought = answer
+            let _ = ed.text.seek(ed.sought, false, false)
         }
-        .Backspace => ed.answer = drop_last(ed.answer)
-        .Escape => { ed.ask = .Nothing; return }
+        return
+    }
+    match press.key {
+        .Char { c: 'f' } => ed.find_again(false, true, mut os)
+        .Escape => ed.ask = .Nothing
         .Enter | .F { n: 3 } => {
-            let answer = ed.answer.trim().clone()
+            let answer = ed.answer.string().trim().clone()
             match ed.ask {
                 .Find => { ed.find_again(press.shift, true, mut os); return }
                 .Name => {
@@ -148,13 +147,8 @@ priv fn Editor.answer_key(mut ed: Editor, press: KeyPress, mut os: Os) needs { C
                 }
                 .Nothing => {}
             }
-            return
         }
-        _ => return
-    }
-    if ed.ask is .Find {
-        ed.sought = ed.answer.clone()
-        let _ = ed.text.seek(ed.sought, false, false)
+        _ => {}
     }
 }
 
@@ -175,7 +169,7 @@ priv fn Editor.shortcut(mut ed: Editor, c: u32, mut os: Os) needs { Cpu } {
     match c {
         's' => { if ed.path == UNTITLED { ed.asks(.Name, ed.path.clone()) } else { ed.save(mut os) } }
         'S' => ed.asks(.Name, ed.path.clone())
-        'f' => { ed.asks(.Find, if some && p.0.row == p.1.row { ed.text.picked_string() } else { "" }); ed.sought = ed.answer.clone() }
+        'f' => { ed.asks(.Find, if some && p.0.row == p.1.row { ed.text.picked_string() } else { "" }); ed.sought = ed.answer.string() }
         'g' => ed.asks(.Line, "")
         'z' => ed.text.undo()
         'y' | 'Z' => ed.text.redo()
@@ -230,7 +224,7 @@ priv fn paint(line: Vec<u32>, path: str) -> Vec<(u64, u64, u32)> {
     out
 }
 
-priv fn Editor.draw(ed: Editor, rows: u64, cols: u64, mut c: draw.Canvas, mut os: Os) {
+priv fn Editor.draw(mut ed: Editor,rows: u64, cols: u64, mut c: draw.Canvas, mut os: Os) {
     c.fill(c.bounds(), PANEL)
     let cell = cell_width(os)
     let at = ed.text.at
@@ -264,7 +258,7 @@ priv fn Editor.draw(ed: Editor, rows: u64, cols: u64, mut c: draw.Canvas, mut os
     ed.draw_foot(mut c, mut os)
 }
 
-priv fn Editor.draw_foot(ed: Editor, mut c: draw.Canvas, mut os: Os) {
+priv fn Editor.draw_foot(mut ed: Editor,mut c: draw.Canvas, mut os: Os) {
     let y = c.h - FOOTER
     c.fill(draw.rect(0, y, c.w, FOOTER), INK)
     let (label, keys): (str, Vec<(str, str)>) = match ed.ask {
@@ -283,13 +277,12 @@ priv fn Editor.draw_foot(ed: Editor, mut c: draw.Canvas, mut os: Os) {
     }
     let wide = hints_wide(mut os, help)
     let name = "${ed.path}${if ed.text.dirty { "  *" } else { "" }}"
-    let shown = if label == "" { os.type_.width(MONO, 12, name) } else { os.type_.width(MONO, 12, ed.answer) }
-    if right - wide > shown + 120 { let _ = hints(mut c, mut os, right - wide, y + 4, help) }
+    let shown = if label == "" { os.type_.width(MONO, 12, name) } else { 200 }
+    if right - wide > shown + 120 { right -= wide; let _ = hints(mut c, mut os, right, y + 4, help) }
     if label == "" {
         let _ = os.type_.text(mut c, MONO, 12, 12, y + 5, name, if ed.text.dirty { WET } else { TEXT })
         return
     }
     let mid = os.type_.text(mut c, BOLD, 12, 12, y + 5, label, BLOOD)
-    let end = os.type_.text(mut c, MONO, 12, mid, y + 5, ed.answer, BONE)
-    c.fill(draw.rect(end + 1, y + 5, 2, 15), BLOOD)
+    ed.answer.draw(mut c, mut os, draw.rect(mid, y + 2, right - mid - 14, 22), 12, "", true, false)
 }

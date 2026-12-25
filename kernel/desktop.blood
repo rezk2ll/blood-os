@@ -206,7 +206,7 @@ pub fn Desk.key(mut d: Desk, press: KeyPress) needs { Cpu } {
         return
     }
     if d.drawer.open && press.down {
-        let choice = d.drawer.key(press, d.os.now, d.os.files.fs)
+        let choice = d.drawer.key(press, mut d.os)
         d.take(move choice)
         return
     }
@@ -260,6 +260,7 @@ priv fn Desk.pressed(mut d: Desk, x: i64, y: i64) needs { Cpu } {
     }
     if y < BAR { d.bar_pressed(x); return }
     if d.drawer.open {
+        if d.drawer.line().contains(x, y) { d.drawer.filter.press(x, y, d.os.now); return }
         let choice = d.drawer.hit(x, y, d.os.files.fs)
         d.take(move choice)
         d.drawer.toggle(d.os.now)

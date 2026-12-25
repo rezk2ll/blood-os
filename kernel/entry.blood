@@ -1,0 +1,115 @@
+namespace kernel
+
+/// A place to type a line, or several when it is made with `rows` above 1.
+pub struct Entry {
+    text: pen.Text
+    rows: u64
+    /// The first column and row that show.
+    left: u64
+    top: u64
+    /// Where it was drawn last and how wide a character was, in 32nds of a pixel.
+    place: draw.Rect
+    cell: i64
+    high: i64
+    clicked: u64
+}
+
+pub fn Entry.new(text: str, rows: u64) -> Entry {
+    let e = Entry { text: pen.Text.new(""), rows, left: 0, top: 0, place: draw.rect(0, 0, 0, 0), cell: 32, high: 1, clicked: 0 }
+    e.set(text)
+    e
+}
+
+pub fn Entry.string(e: Entry) -> str { e.text.string() }
+
+pub fn Entry.is_empty(e: Entry) -> bool { e.text.lines.len() == 1 && e.text.lines[0].len() == 0 }
+
+/// Puts other text in, with the caret behind it.
+pub fn Entry.set(mut e: Entry, text: str) {
+    e.text = pen.Text.new(if e.rows > 1 { text.clone() } else { std.text.replace(text, "\n", " ") })
+    let end = e.text.end()
+    e.text.go(end, false)
+    e.left = 0
+    e.top = 0
+}
+
+/// Types a key into it. False when the key means nothing here.
+pub fn Entry.key(mut e: Entry, press: KeyPress, mut os: Os) -> bool {
+    let p = e.text.picked()
+    let some = p.0 != p.1
+    let way: pen.Way = match press.key {
+        .Left => if press.ctrl { .WordLeft } else { .Left }
+        .Right => if press.ctrl { .WordRight } else { .Right }
+        .Home => if press.ctrl { .Start } else { .LineStart }
+        .End => if press.ctrl { .End } else { .LineEnd }
+        .Up => { if e.rows == 1 { return false }; .Up { by: 1 } }
+        .Down => { if e.rows == 1 { return false }; .Down { by: 1 } }
+        .Enter => { if e.rows == 1 { return false }; e.text.enter(); return true }
+        .Backspace => { e.text.erase(if press.ctrl { .WordLeft } else { .Left }); return true }
+        .Delete => { e.text.erase(if press.ctrl { .WordRight } else { .Right }); return true }
+        .Char { c } => {
+            if !press.ctrl { e.text.letter(c); return true }
+            match c {
+                'a' => e.text.pick_all()
+                'c' => { if some { os.clip = e.text.picked_string() } }
+                'x' => { if some { os.clip = e.text.picked_string(); e.text.erase(.Left) } }
+                'v' => { let more = if e.rows > 1 { os.clip.clone() } else { os.clip_line() }; e.text.put(more) }
+                'z' => e.text.undo()
+                'y' | 'Z' => e.text.redo()
+                'u' => { e.text.pick_all(); e.text.erase(.Left) }
+                _ => return false
+            }
+            return true
+        }
+        _ => return false
+    }
+    e.text.walk(way, press.shift)
+    true
+}
+
+priv fn Entry.under(e: Entry, x: i64, y: i64) -> pen.Spot {
+    let col = (std.num.max(x - e.place.x, 0) * 32 + e.cell / 2) / e.cell
+    let row = std.num.max(y - e.place.y, 0) / e.high
+    e.text.nearest(pen.Spot { row: e.top + row.to_u64(), col: e.left + col.to_u64() })
+}
+
+/// The button went down on it: a second time soon after picks the word.
+pub fn Entry.press(mut e: Entry, x: i64, y: i64, now: u64) {
+    let to = e.under(x, y)
+    if now - e.clicked < 350 { e.text.pick_word(to); e.clicked = 0 } else { e.text.go(to, false); e.clicked = now }
+}
+
+pub fn Entry.drag(mut e: Entry, x: i64, y: i64) { if e.clicked != 0 { let to = e.under(x, y); e.text.go(to, true) } }
+
+/// Draws the text in `r`, whose height is that of its rows. `live` when it takes the keys, `secret` when nobody may read along.
+pub fn Entry.draw(mut e: Entry, mut c: draw.Canvas, mut os: Os, r: draw.Rect, size: u64, hint: str, live: bool, secret: bool) {
+    e.place = r
+    e.cell = os.type_.width(MONO, size, "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM")
+    e.high = r.h / e.rows.to_i64()
+    let tall = size.to_i64() * 3 / 2
+    let nudge = (e.high - tall) / 2
+    if hint != "" && e.is_empty() {
+        let _ = os.type_.text(mut c, MONO, size, r.x + 6, r.y + nudge, hint, MUTED)
+    }
+    // One column is kept for the caret behind the last letter.
+    let cols = std.num.max((r.w - 3) * 32 / e.cell, 1).to_u64()
+    let at = e.text.at
+    e.left = if live { std.num.clamp(e.left, at.col.saturating_sub(cols), at.col) } else { 0 }
+    if live && e.text.lines[at.row].len() <= cols { e.left = 0 }
+    e.top = if live { std.num.clamp(e.top, (at.row + 1).saturating_sub(e.rows), at.row) } else { 0 }
+    let p = e.text.picked()
+    for n in 0..std.num.min(e.rows, e.text.lines.len() - e.top) {
+        let row = e.top + n
+        let y = r.y + n.to_i64() * e.high + nudge
+        let count = e.text.lines[row].len()
+        if live && p.0 != p.1 && row >= p.0.row && row <= p.1.row {
+            let from = std.num.clamp(if row == p.0.row { p.0.col } else { 0 }, e.left, e.left + cols) - e.left
+            let to = std.num.clamp(if row == p.1.row { p.1.col } else { count + 1 }, e.left, e.left + cols) - e.left
+            c.fill(draw.rect(r.x + from.to_i64() * e.cell / 32, y, (to - from).to_i64() * e.cell / 32, tall), DRIED)
+        }
+        let shown = ""
+        for i in std.num.min(e.left, count)..std.num.min(count, e.left + cols) { shown.push_scalar(if secret { 8226 } else { std.num.max(e.text.lines[row][i], 32) }) }
+        let _ = os.type_.text(mut c, MONO, size, r.x, y, shown, if live { BONE } else { TEXT })
+        if live && row == at.row { c.fill(draw.rect(r.x + (at.col - e.left).to_i64() * e.cell / 32, y, 2, tall), BLOOD) }
+    }
+}
