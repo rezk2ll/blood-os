@@ -44,6 +44,7 @@ test "what a page hides stays hidden" {
     assert show("a<div hidden>b<div>c</div>d</div>e") == "ae"
     assert show("a<span style='color:red; display: none'>b</span>c") == "ac"
     assert show("<div class='x-dropdown-content'>menu</div>text") == "text"
+    assert show("<div class='vector-page-toolbar'><div>Read</div>Edit</div>text<span class='noprint'>[edit]</span>") == "text"
     assert show("a <div hidden>never closed") == "a\nnever closed"
 }
 
@@ -51,6 +52,10 @@ test "where the content starts" {
     let p = read("<nav>home</nav><div>menu</div><main><h1>Blood</h1>is thick</main>")
     assert p.pieces[p.main].text == "Blood"
     assert read("just text").main == 0
+    let q = read("<h1>site</h1><main><ul><li>code<li>issues</ul><article><h1>Blood OS</h1>is fast</article></main>")
+    assert q.pieces[q.main].text == "Blood OS"
+    let s = read("<main><h1>News</h1><article><h2>one</h2></article><article><h1>two</h1></article></main>")
+    assert s.pieces[s.main].text == "News"
 }
 
 test "entities" {

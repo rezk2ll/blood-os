@@ -51,6 +51,9 @@ pub struct Reader {
     cell: bool
     /// The form that is open, or none.
     form: Option<u64>
+    /// Where the article that is open starts, and whether the page's big title went by.
+    article: Option<u64>
+    titled: bool
 }
 
 pub fn plain(text: str) -> Page {
@@ -63,7 +66,7 @@ pub fn plain(text: str) -> Page {
 }
 
 pub fn read(html: [u8]) -> Page {
-    let r = Reader { page: blank(), text: [], link: "", bold: false, mono: false, pre: false, head: 0, gap: 0, indent: 0, space: false, fresh: true, cell: false, form: .None }
+    let r = Reader { page: blank(), text: [], link: "", bold: false, mono: false, pre: false, head: 0, gap: 0, indent: 0, space: false, fresh: true, cell: false, form: .None, article: .None, titled: false }
     let i: u64 = 0
     while i < html.len() && r.page.pieces.len() < MOST_PIECES {
         let c = html[i]
@@ -187,7 +190,8 @@ priv fn conceals(rest: [u8]) -> bool {
     if find_attribute(rest, "hidden") is .Some(_) { return true }
     if std.text.replace(attribute(rest, "style").lower(), " ", "").contains("display:none") { return true }
     let class = attribute(rest, "class")
-    for word in ["dropdown-content", "sr-only", "visually-hidden", "editsection"] { if class.contains(word) { return true } }
+    // What a page leaves out on paper is buttons and menus. The last four are what Wikipedia puts around an article's title.
+    for word in ["dropdown-content", "sr-only", "visually-hidden", "editsection", "noprint", "vector-toc-landmark", "portlet-lang", "vector-page-toolbar", "vector-column-end"] { if class.contains(word) { return true } }
     false
 }
 
@@ -214,6 +218,13 @@ pub fn Reader.style(mut r: Reader, name: str, closing: bool, rest: [u8]) {
     if r.page.main == 0 && !closing && (name == "main" || name == "div" && attribute(rest, "role") == "main") {
         r.turn(2)
         r.page.main = r.page.pieces.len()
+        r.titled = false
+    }
+    if name == "article" { r.turn(1); r.article = if closing { .None } else { .Some(r.page.pieces.len()) } }
+    // An article that holds the title of the page is what the page is about, whatever stands above it.
+    if name == "h1" && !closing && !r.titled {
+        r.titled = true
+        if r.article is .Some(at) { r.page.main = at }
     }
     if name == "link" && r.page.feed == "" && attribute(rest, "type").lower() is "application/rss+xml" | "application/atom+xml" { r.page.feed = attribute(rest, "href") }
     if name == "form" { r.open_form(closing, rest) }
