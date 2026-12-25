@@ -1,23 +1,96 @@
 namespace kernel
 
-/// What the machine is doing: the cost of every frame, memory, disk and network.
-pub struct Vitals { last: u64 }
+/// What the machine is doing: the cost of every frame, memory, disk and network. The heart beats
+/// faster when a frame costs more.
+pub struct Vitals {
+    last: u64
+    heart: draw.Solid
+    studio: draw.Studio
+    /// How far the current beat is, from 0 to 1, and how many there are in a minute.
+    beat: f32
+    pace: f32
+    trace: Vec<f32>
+    yaw: f32
+    pitch: f32
+    held: Option<(i64, i64)>
+}
 
 // A frame has to be ready within one beat of the screen.
 const BEAT_MS: f32 = 16.0
+const HEART_W: i64 = 330
+const TRACED: u64 = 150
 
-pub fn Vitals.new() -> Vitals { Vitals { last: 0 } }
+pub fn Vitals.new() -> Vitals {
+    Vitals { last: 0, heart: draw.Solid.heart(), studio: draw.Studio.new(), beat: 0.0, pace: 60.0, trace: Vec.filled(TRACED, 0.0f32), yaw: 0.0, pitch: 0.1, held: .None }
+}
 
 pub fn Vitals.on(mut v: Vitals, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
     match e {
         .Tick => {
-            if os.now - v.last < 33 { return }
+            let passed = os.now - v.last
+            if passed < (if os.front { 15 } else { 60 }) { return }
             v.last = os.now
-            os.redraw = true
+            v.live(std.f32.min(passed.to_f32() / 1000.0, 0.1), os.gauge.sum().0)
         }
-        .Draw => draw_vitals(mut c, mut os)
-        _ => {}
+        .Draw => {
+            let left = if c.w > 700 { HEART_W } else { 0 }
+            c.fill(c.bounds(), PANEL)
+            if left > 0 { v.show_heart(mut c, mut os) }
+            draw_vitals(mut c, mut os, left)
+            return
+        }
+        .Press { x, y } => { if x < HEART_W && c.w > 700 { v.held = .Some((x, y)) } }
+        .Drag { x, y } => {
+            let .Some(from) = v.held else { return }
+            v.yaw += (x - from.0).to_f32() * 0.011
+            v.pitch = std.f32.clamp(v.pitch - (y - from.1).to_f32() * 0.011, -1.3, 1.3)
+            v.held = .Some((x, y))
+        }
+        .Release { .. } => v.held = .None
+        _ => return
     }
+    os.redraw = true
+}
+
+priv fn Vitals.live(mut v: Vitals, dt: f32, cost: f32) {
+    let aim = 54.0 + 110.0 * std.f32.min(cost / BEAT_MS, 1.0)
+    v.pace += (aim - v.pace) * std.f32.min(dt * 1.5, 1.0)
+    v.beat += dt * v.pace / 60.0
+    if v.beat >= 1.0 { v.beat -= 1.0 }
+    forget_first(mut v.trace)
+    v.trace.push(voltage(v.beat))
+}
+
+// What electrodes on the chest would read at this point of a beat.
+priv fn voltage(t: f32) -> f32 {
+    wave(t, 0.05, 0.022, 0.12) + wave(t, 0.128, 0.008, -0.14) + wave(t, 0.15, 0.011, 1.0) + wave(t, 0.175, 0.011, -0.28) + wave(t, 0.40, 0.045, 0.24)
+}
+
+priv fn wave(t: f32, at: f32, wide: f32, high: f32) -> f32 {
+    let d = (t - at) / wide
+    high * std.f32.exp(0.0 - d * d)
+}
+
+priv fn Vitals.show_heart(mut v: Vitals, mut c: draw.Canvas, mut os: Os) {
+    let bed = draw.rect(0, 0, HEART_W, c.h)
+    c.fill(bed, INK)
+    c.fill(draw.rect(HEART_W - 1, 0, 1, c.h), EDGE)
+    let size = std.f32.min(HEART_W.to_f32() * 0.60, (c.h - 110).to_f32() * 0.56)
+    let sway = std.f32.sin((os.now % 100000).to_f32() * 0.0007) * 0.22
+    let squeeze = draw.Squeeze.at(v.beat * 0.95)
+    let at = draw.Posture { x: HEART_W.to_f32() * 0.52, y: (c.h - 100).to_f32() * 0.5 + size * 0.14, size, yaw: v.yaw + sway, pitch: v.pitch }
+    v.studio.show(mut c, v.heart, at, |x, y, z| squeeze.moves(y))
+
+    let foot = (c.h - 34).to_f32()
+    let first = 116.0f32
+    let step = (HEART_W.to_f32() - 24.0 - first) / (TRACED - 1).to_f32()
+    for i in 1..TRACED {
+        let (x, k) = (first + step * i.to_f32(), i.to_f32() / TRACED.to_f32())
+        c.line(x - step, foot - v.trace[i - 1] * 44.0, x, foot - v.trace[i] * 44.0, 1.7, WET, (k * k * 256.0).to_u32())
+    }
+    c.disc(HEART_W.to_f32() - 24.0, foot - v.trace[TRACED - 1] * 44.0, 3.0, BONE, 256)
+    let end = os.type_.text(mut c, HEAVY, 40, 24, c.h - 82, "${(v.pace + 0.5).to_u64()}", BONE)
+    let _ = os.type_.text(mut c, MONO, 13, end + 6, c.h - 56, "bpm", MUTED)
 }
 
 /// One decimal.
@@ -32,20 +105,20 @@ priv fn figure(mut c: draw.Canvas, mut os: Os, x: i64, number: str, unit: str, l
     let _ = os.type_.text(mut c, MONO, 12, x, 62, label, MUTED)
 }
 
-priv fn level(mut c: draw.Canvas, mut os: Os, y: i64, label: str, part: f32, note: str) {
-    let _ = os.type_.text(mut c, MONO, 13, 24, y, label, TEXT)
-    c.tube(draw.rect(110, y + 3, c.w - 300, 12), part)
+priv fn level(mut c: draw.Canvas, mut os: Os, x: i64, y: i64, label: str, part: f32, note: str) {
+    let _ = os.type_.text(mut c, MONO, 13, x, y, label, TEXT)
+    c.tube(draw.rect(x + 86, y + 3, c.w - x - 276, 12), part)
     let _ = os.type_.text(mut c, MONO, 13, c.w - 24 - os.type_.width(MONO, 13, note), y, note, MUTED)
 }
 
-priv fn draw_vitals(mut c: draw.Canvas, mut os: Os) needs { Cpu } {
-    c.fill(c.bounds(), PANEL)
+priv fn draw_vitals(mut c: draw.Canvas, mut os: Os, from: i64) needs { Cpu } {
+    let left = from + 24
     let (usual, worst) = os.gauge.sum()
-    figure(mut c, mut os, 24, "${os.fps}", "fps", "frame rate")
-    figure(mut c, mut os, 180, tenths(usual), "ms", "to draw a frame")
-    figure(mut c, mut os, 336, tenths(worst), "ms", "slowest this second")
+    figure(mut c, mut os, left, "${os.fps}", "fps", "frame rate")
+    figure(mut c, mut os, left + 156, tenths(usual), "ms", "to draw a frame")
+    figure(mut c, mut os, left + 312, tenths(worst), "ms", "slowest this second")
 
-    let plot = draw.rect(24, 92, c.w - 48, c.h - 92 - 108)
+    let plot = draw.rect(left, 92, c.w - left - 24, c.h - 92 - 108)
     c.fill(plot, INK)
     let last = os.gauge.costs.len() - 1
     let height = (plot.h - 2).to_f32()
@@ -72,8 +145,8 @@ priv fn draw_vitals(mut c: draw.Canvas, mut os: Os) needs { Cpu } {
     let memory = memory_usage()
     let (free, room) = os.files.fs.space()
     let low = c.h - 96
-    level(mut c, mut os, low, "memory", memory.live.to_f32() / memory.total.to_f32(), "${memory.live / 1048576} of ${memory.total / 1048576} MB")
-    level(mut c, mut os, low + 28, "disk", 1.0 - free.to_f32() / room.to_f32(), "${shell.size_text(room - free)} of ${shell.size_text(room)}")
-    let _ = os.type_.text(mut c, MONO, 13, 24, low + 56, "network", TEXT)
-    let _ = os.type_.text(mut c, MONO, 13, 110, low + 56, if os.cable.regs == 0 { "no card" } else { "${shell.size_text(os.cable.stack.received)} in, ${shell.size_text(os.cable.stack.sent)} out" }, MUTED)
+    level(mut c, mut os, left, low, "memory", memory.live.to_f32() / memory.total.to_f32(), "${memory.live / 1048576} of ${memory.total / 1048576} MB")
+    level(mut c, mut os, left, low + 28, "disk", 1.0 - free.to_f32() / room.to_f32(), "${shell.size_text(room - free)} of ${shell.size_text(room)}")
+    let _ = os.type_.text(mut c, MONO, 13, left, low + 56, "network", TEXT)
+    let _ = os.type_.text(mut c, MONO, 13, left + 86, low + 56, if os.cable.regs == 0 { "no card" } else { "${shell.size_text(os.cable.stack.received)} in, ${shell.size_text(os.cable.stack.sent)} out" }, MUTED)
 }

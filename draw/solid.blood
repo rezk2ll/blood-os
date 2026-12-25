@@ -1,0 +1,279 @@
+namespace draw
+
+/// A closed surface made of triangles. It lives in a box from -1 to 1: x to the right, y down, z to the eye.
+pub struct Solid {
+    at: Vec<(f32, f32, f32)>
+    /// Which way the surface looks at each point.
+    facing: Vec<(f32, f32, f32)>
+    /// How much light reaches each point: 1 in the open, less in a fold.
+    open: Vec<f32>
+    /// How pale each point is, from 0 to 1.
+    pale: Vec<f32>
+    faces: Vec<(u32, u32, u32)>
+}
+
+/// How a solid is turned and where it stands on the canvas. `size` is half the box, in pixels.
+@derive(Copy)
+pub struct Posture { x: f32, y: f32, size: f32, yaw: f32, pitch: f32 }
+
+/// What the renderer keeps between frames.
+pub struct Studio { px: Vec<u32>, depth: Vec<f32>, spots: Vec<Spot>, light: Light }
+
+const STRIDE: u64 = 4
+
+priv fn unit(x: f32, y: f32, z: f32) -> (f32, f32, f32) {
+    let long = std.f32.max(std.f32.sqrt(x * x + y * y + z * z), 0.000001)
+    (x / long, y / long, z / long)
+}
+
+/// The surface where `far` is 0. It is the distance to the surface, below 0 inside, and may not
+/// claim to be further than it is. `n` is how fine the grid is, a multiple of four.
+pub fn Solid.carve(n: u64, far: |f32, f32, f32| -> f32) -> Solid {
+    let step = 2.0 / n.to_f32()
+    let side = n + 1
+    let field: Vec<f32> = Vec.filled(side * side * side, 1.0f32)
+    // Most of the box is far from the surface. One look per block says which blocks are.
+    let half = STRIDE.to_f32() * 0.5
+    let reach = step * STRIDE.to_f32() * 0.9
+    let blocks = n / STRIDE + 1
+    for k in 0..blocks {
+        for j in 0..blocks {
+            for i in 0..blocks {
+                let (x0, y0, z0) = (i * STRIDE, j * STRIDE, k * STRIDE)
+                let middle = far((x0.to_f32() + half) * step - 1.0, (y0.to_f32() + half) * step - 1.0, (z0.to_f32() + half) * step - 1.0)
+                let near = std.f32.abs(middle) < reach + step
+                for z in z0..std.num.min(z0 + STRIDE, side) {
+                    for y in y0..std.num.min(y0 + STRIDE, side) {
+                        for x in x0..std.num.min(x0 + STRIDE, side) {
+                            field[(z * side + y) * side + x] = if near {
+                                far(x.to_f32() * step - 1.0, y.to_f32() * step - 1.0, z.to_f32() * step - 1.0)
+                            } else { middle }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let s = Solid { at: [], facing: [], open: [], pale: [], faces: [] }
+    // One point per cell that the surface passes through, in the middle of where it crosses the edges.
+    let names: Vec<u32> = Vec.filled(n * n * n, 0u32)
+    for z in 0..n {
+        for y in 0..n {
+            for x in 0..n {
+                let from = (z * side + y) * side + x
+                let below: u32 = 0
+                for c in 0..8u64 {
+                    if field[from + (c & 1) + (c >> 1 & 1) * side + (c >> 2) * side * side] < 0.0 { below += 1 }
+                }
+                if below == 0 || below == 8 { continue }
+                let (sx, sy, sz, crossed) = (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+                for c in 0..8u64 {
+                    let a = field[from + (c & 1) + (c >> 1 & 1) * side + (c >> 2) * side * side]
+                    for axis in 0..3u64 {
+                        let bit: u64 = if axis == 0 { 1 } else if axis == 1 { 2 } else { 4 }
+                        if c & bit != 0 { continue }
+                        let d = c | bit
+                        let b = field[from + (d & 1) + (d >> 1 & 1) * side + (d >> 2) * side * side]
+                        if (a < 0.0) == (b < 0.0) { continue }
+                        let t = a / (a - b)
+                        sx += (c & 1).to_f32()
+                        sy += (c >> 1 & 1).to_f32()
+                        sz += (c >> 2).to_f32()
+                        if axis == 0 { sx += t } else if axis == 1 { sy += t } else { sz += t }
+                        crossed += 1.0
+                    }
+                }
+                let px = (x.to_f32() + sx / crossed) * step - 1.0
+                let py = (y.to_f32() + sy / crossed) * step - 1.0
+                let pz = (z.to_f32() + sz / crossed) * step - 1.0
+                let e = step * 0.5
+                let here = far(px, py, pz)
+                let (nx, ny, nz) = unit(far(px + e, py, pz) - here, far(px, py + e, pz) - here, far(px, py, pz + e) - here)
+                names[(z * n + y) * n + x] = s.at.len().to_u32()
+                s.at.push((px, py, pz))
+                s.facing.push((nx, ny, nz))
+                s.pale.push(0.0)
+                let close = far(px + nx * 0.05, py + ny * 0.05, pz + nz * 0.05) / 0.05
+                let wide = far(px + nx * 0.16, py + ny * 0.16, pz + nz * 0.16) / 0.16
+                s.open.push(std.f32.clamp(close * 0.4 + wide * 0.6, 0.0, 1.0))
+            }
+        }
+    }
+    // Every edge of the grid that crosses the surface joins the four cells around it.
+    for z in 1..n {
+        for y in 1..n {
+            for x in 1..n {
+                let from = (z * side + y) * side + x
+                let cell = (z * n + y) * n + x
+                let inside = field[from] < 0.0
+                for axis in 0..3u64 {
+                    let (along, p, q): (u64, u64, u64) = if axis == 0 { (1, n, n * n) } else if axis == 1 { (side, n * n, 1) } else { (side * side, 1, n) }
+                    if inside == (field[from + along] < 0.0) { continue }
+                    let (a, b, c, d) = (names[cell - p - q], names[cell - q], names[cell], names[cell - p])
+                    if inside {
+                        s.faces.push((a, b, c))
+                        s.faces.push((a, c, d))
+                    } else {
+                        s.faces.push((a, c, b))
+                        s.faces.push((a, d, c))
+                    }
+                }
+            }
+        }
+    }
+    s
+}
+
+/// Makes parts of a solid paler.
+pub fn Solid.paint(mut s: Solid, pale: |f32, f32, f32| -> f32) {
+    for i in 0..s.at.len() { s.pale[i] = pale(s.at[i].0, s.at[i].1, s.at[i].2) }
+}
+
+pub fn Studio.new() -> Studio { Studio { px: [], depth: [], spots: [], light: Light.new() } }
+
+// Every pixel is drawn as four, which keeps the outline clean.
+const QUARTERS: i64 = 2
+
+/// Draws a solid. `swell` moves each point out along the way it faces, so that a shape can breathe.
+pub fn Studio.show(mut t: Studio, mut c: Canvas, s: Solid, pose: Posture, swell: |f32, f32, f32| -> f32) {
+    let (cy, sy) = (std.f32.cos(pose.yaw), std.f32.sin(pose.yaw))
+    let (cp, sp) = (std.f32.cos(pose.pitch), std.f32.sin(pose.pitch))
+    let zoom = pose.size * QUARTERS.to_f32()
+    let (left, top, right, bottom) = (1.0e6f32, 1.0e6f32, -1.0e6f32, -1.0e6f32)
+    t.spots.clear()
+    for i in 0..s.at.len() {
+        let p = s.at[i]
+        let f = s.facing[i]
+        let more = swell(p.0, p.1, p.2)
+        let (x, y, z) = (p.0 + f.0 * more, p.1 + f.1 * more, p.2 + f.2 * more)
+        let (rx, rz) = (x * cy + z * sy, z * cy - x * sy)
+        let (ry, deep) = (y * cp - rz * sp, rz * cp + y * sp)
+        let near = 3.6 / (3.6 - deep)
+        let fz = f.2 * cy - f.0 * sy
+        let (sx, sy2) = (pose.x * QUARTERS.to_f32() + rx * near * zoom, pose.y * QUARTERS.to_f32() + ry * near * zoom)
+        left = std.f32.min(left, sx)
+        right = std.f32.max(right, sx)
+        top = std.f32.min(top, sy2)
+        bottom = std.f32.max(bottom, sy2)
+        t.spots.push(Spot {
+            x: sx, y: sy2, deep
+            nx: (f.0 * cy + f.2 * sy) * 127.0 + 128.0, ny: (f.1 * cp - fz * sp) * 127.0 + 128.0
+            open: s.open[i] * 255.0, pale: s.pale[i] * 127.0
+        })
+    }
+    let (x0, y0) = ((left * 0.5).to_i64() - 1, (top * 0.5).to_i64() - 1)
+    let box = c.clip.meet(rect(x0, y0, (right * 0.5).to_i64() + 2 - x0, (bottom * 0.5).to_i64() + 2 - y0))
+    if box.is_empty() { return }
+    let count = (box.w * box.h * QUARTERS * QUARTERS).to_u64()
+    if t.px.len() < count {
+        t.px = Vec.filled(count, 0u32)
+        t.depth = Vec.filled(count, -9.0f32)
+    }
+    for i in 0..count { t.px[i] = 0 }
+    for i in 0..count { t.depth[i] = -9.0 }
+
+    let away = ((box.x * QUARTERS).to_f32(), (box.y * QUARTERS).to_f32())
+    for i in 0..s.faces.len() {
+        let f = s.faces[i]
+        fill_face(mut t.px, mut t.depth, box.w * QUARTERS, box.h * QUARTERS, away, t.spots[f.0.to_u64()], t.spots[f.1.to_u64()], t.spots[f.2.to_u64()])
+    }
+    t.develop(mut c, box)
+}
+
+/// Where a point lands and what it looks like there, in the ranges that a quarter of a pixel keeps.
+@derive(Copy)
+priv struct Spot { x: f32, y: f32, deep: f32, nx: f32, ny: f32, open: f32, pale: f32 }
+
+// Writes down for every quarter which way the surface looks there. The light comes later, once per pixel.
+@overflow(wrap)
+priv fn fill_face(mut px: Vec<u32>, mut depth: Vec<f32>, w: i64, h: i64, away: (f32, f32), a: Spot, b: Spot, d: Spot) {
+    let (bx, by, dx, dy) = (b.x - a.x, b.y - a.y, d.x - a.x, d.y - a.y)
+    let area = bx * dy - by * dx
+    // The ones that look away are behind the others.
+    if area <= 0.0001 { return }
+    let (ax, ay) = (a.x - away.0, a.y - away.1)
+    let x0 = std.num.max((ax + std.f32.min(0.0, std.f32.min(bx, dx)) + 0.5).to_i64(), 0)
+    let x1 = std.num.min((ax + std.f32.max(0.0, std.f32.max(bx, dx)) + 0.5).to_i64(), w)
+    let y0 = std.num.max((ay + std.f32.min(0.0, std.f32.min(by, dy)) + 0.5).to_i64(), 0)
+    let y1 = std.num.min((ay + std.f32.max(0.0, std.f32.max(by, dy)) + 0.5).to_i64(), h)
+    let one = 1.0 / area
+    let (b_x, b_y, d_x, d_y) = (dy * one, 0.0 - dx * one, 0.0 - by * one, bx * one)
+    let u = x0.to_f32() + 0.5 - ax
+    for y in y0..y1 {
+        let v = y.to_f32() + 0.5 - ay
+        let wb = u * b_x + v * b_y
+        let wd = u * d_x + v * d_y
+        for x in x0..x1 {
+            let wa = 1.0 - wb - wd
+            if wa >= 0.0 && wb >= 0.0 && wd >= 0.0 {
+                let deep = a.deep * wa + b.deep * wb + d.deep * wd
+                let i = (y * w + x).to_u64()
+                if deep > depth[i] {
+                    depth[i] = deep
+                    let nx = (a.nx * wa + b.nx * wb + d.nx * wd).to_u32()
+                    let ny = (a.ny * wa + b.ny * wb + d.ny * wd).to_u32()
+                    let open = (a.open * wa + b.open * wb + d.open * wd).to_u32()
+                    let pale = (a.pale * wa + b.pale * wb + d.pale * wd).to_u32()
+                    px[i] = 0x80000000 | pale << 24 | open << 16 | ny << 8 | nx
+                }
+            }
+            wb += b_x
+            wd += d_x
+        }
+    }
+}
+
+// Four quarters make a pixel, and the pixel gets its light.
+@overflow(wrap)
+priv fn Studio.develop(t: Studio, mut c: Canvas, box: Rect) {
+    let w = (box.w * QUARTERS).to_u64()
+    for y in 0..box.h {
+        for x in 0..box.w {
+            let from = (y * QUARTERS).to_u64() * w + (x * QUARTERS).to_u64()
+            let down = from + w
+            let four = [t.px[from], t.px[from + 1], t.px[down], t.px[down + 1]]
+            if (four[0] | four[1] | four[2] | four[3]) == 0 { continue }
+            let (sx, sy, open, pale, n): (u32, u32, u32, u32, u32) = (0, 0, 0, 0, 0)
+            for i in 0..4u64 {
+                let q = four[i]
+                if q == 0 { continue }
+                sx += q & 255
+                sy += q >> 8 & 255
+                open += q >> 16 & 255
+                pale += q >> 24 & 127
+                n += 1
+            }
+            let share = 1.0 / n.to_f32()
+            let (nx, ny) = ((sx.to_f32() * share - 128.0) / 127.0, (sy.to_f32() * share - 128.0) / 127.0)
+            let nz = std.f32.sqrt(std.f32.max(1.0 - nx * nx - ny * ny, 0.0))
+            let lit = moist(t.light.at(nx, ny))
+            if pale > 0 { lit = mix(lit, 0xff6a64, pale / n * 7 / 8) }
+            // A soft lamp from the upper left gives the body its roundness.
+            let soft = std.f32.clamp(0.52 + 0.42 * nz - 0.42 * nx - 0.55 * ny, 0.25, 1.15)
+            let bright = (0.12 + open.to_f32() * share * 0.00373) * soft
+            c.plot(box.x + x, box.y + y, mix(0x140206, lit, (std.f32.clamp(bright, 0.0, 1.0) * 256.0).to_u32()), n * 64)
+        }
+    }
+}
+
+test "a carved ball is round and closed" {
+    let s = Solid.carve(24, |x, y, z| std.f32.sqrt(x * x + y * y + z * z) - 0.6)
+    assert s.at.len() > 200
+    for i in 0..s.at.len() {
+        let p = s.at[i]
+        let r = std.f32.sqrt(p.0 * p.0 + p.1 * p.1 + p.2 * p.2)
+        assert r > 0.57 && r < 0.63
+    }
+    // A closed surface without holes: points - edges + faces is 2, with three edges to every two faces.
+    assert s.at.len() * 2 == s.faces.len() + 4
+}
+
+test "a solid covers the middle of its box and not the corners" {
+    let s = Solid.carve(24, |x, y, z| std.f32.sqrt(x * x + y * y + z * z) - 0.6)
+    let c = Canvas.new(100, 100, 0)
+    let t = Studio.new()
+    t.show(mut c, s, Posture { x: 50.0, y: 50.0, size: 45.0, yaw: 0.4, pitch: 0.2 }, |x, y, z| 0.0)
+    assert c.get(50, 50) & 0xff0000 != 0
+    assert c.get(2, 2) & 0xffffff == 0
+}

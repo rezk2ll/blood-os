@@ -155,7 +155,7 @@ pub fn Tool.size(t: Tool) -> (i64, i64) {
         .Leech => (660, 460)
         .Dive => (800, 520)
         .Lua => (640, 440)
-        .Vitals => (560, 400)
+        .Vitals => (880, 460)
         .Settings => (600, 336)
         .About => (520, 380)
     }
