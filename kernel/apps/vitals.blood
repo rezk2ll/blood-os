@@ -20,6 +20,9 @@ const BEAT_MS: f32 = 16.0
 const HEART_W: i64 = 330
 const TRACED: u64 = 150
 
+// How much of the width is for the heart. A small window has none to spare.
+priv fn heart_room(w: i64) -> i64 { if w <= 700 { 0 } else if w < 1200 { HEART_W } else { w * 3 / 5 } }
+
 pub fn Vitals.new() -> Vitals {
     Vitals { last: 0, heart: draw.Solid.heart(72), studio: draw.Studio.new(), beat: 0.0, pace: 60.0, trace: Vec.filled(TRACED, 0.0f32), yaw: 0.0, pitch: 0.1, held: .None }
 }
@@ -33,7 +36,7 @@ pub fn Vitals.on(mut v: Vitals, e: Event, mut c: draw.Canvas, mut os: Os) needs 
             v.live(std.f32.min(passed.to_f32() / 1000.0, 0.1), os.gauge.sum().0)
         }
         .Draw => return
-        .Press { x, y } => { if x < HEART_W && c.w > 700 { v.held = .Some((x, y)) } }
+        .Press { x, y } => { if x < heart_room(c.w) { v.held = .Some((x, y)) } }
         .Drag { x, y } => {
             let .Some(from) = v.held else { return }
             v.yaw += (x - from.0).to_f32() * 0.011
@@ -47,7 +50,7 @@ pub fn Vitals.on(mut v: Vitals, e: Event, mut c: draw.Canvas, mut os: Os) needs 
 }
 
 pub fn Vitals.show(mut v: Vitals, mut c: draw.Canvas, mut os: Os) needs { Cpu, std.tasks.Tasks } {
-    let left = if c.w > 700 { HEART_W } else { 0 }
+    let left = heart_room(c.w)
     c.fill(c.bounds(), PANEL)
     if left > 0 { v.show_heart(mut c, mut os) }
     draw_vitals(mut c, mut os, left)
@@ -73,23 +76,25 @@ priv fn wave(t: f32, at: f32, wide: f32, high: f32) -> f32 {
 }
 
 priv fn Vitals.show_heart(mut v: Vitals, mut c: draw.Canvas, mut os: Os) needs { std.tasks.Tasks } {
-    let bed = draw.rect(0, 0, HEART_W, c.h)
-    c.fill(bed, INK)
-    c.fill(draw.rect(HEART_W - 1, 0, 1, c.h), EDGE)
-    let size = std.f32.min(HEART_W.to_f32() * 0.60, (c.h - 110).to_f32() * 0.56)
+    let room = heart_room(c.w)
+    let (w, large) = (room.to_f32(), room > HEART_W)
+    c.fill(draw.rect(0, 0, room, c.h), INK)
+    c.fill(draw.rect(room - 1, 0, 1, c.h), EDGE)
+    let size = std.f32.min(w * 0.60, (c.h - 110).to_f32() * (if large { 0.50f32 } else { 0.56f32 }))
     let sway = std.f32.sin((os.now % 100000).to_f32() * 0.0007) * 0.22
     let squeeze = draw.Squeeze.at(v.beat * 0.95)
-    let at = draw.Posture { x: HEART_W.to_f32() * 0.52, y: (c.h - 100).to_f32() * 0.5 + size * 0.14, size, yaw: v.yaw + sway, pitch: v.pitch }
+    let at = draw.Posture { x: w * 0.52, y: (c.h - 100).to_f32() * 0.5 + size * 0.14, size, yaw: v.yaw + sway, pitch: v.pitch }
     if os.wide { v.studio.show_wide(mut c, v.heart, at, |x, y, z| squeeze.moves(y)) } else { v.studio.show(mut c, v.heart, at, |x, y, z| squeeze.moves(y)) }
 
     let foot = (c.h - 34).to_f32()
     let first = 116.0f32
-    let step = (HEART_W.to_f32() - 24.0 - first) / (TRACED - 1).to_f32()
+    let high = if large { 84.0f32 } else { 44.0f32 }
+    let step = (w - 24.0 - first) / (TRACED - 1).to_f32()
     for i in 1..TRACED {
         let (x, k) = (first + step * i.to_f32(), i.to_f32() / TRACED.to_f32())
-        c.line(x - step, foot - v.trace[i - 1] * 44.0, x, foot - v.trace[i] * 44.0, 1.7, WET, (k * k * 256.0).to_u32())
+        c.line(x - step, foot - v.trace[i - 1] * high, x, foot - v.trace[i] * high, 1.7, WET, (k * k * 256.0).to_u32())
     }
-    c.disc(HEART_W.to_f32() - 24.0, foot - v.trace[TRACED - 1] * 44.0, 3.0, BONE, 256)
+    c.disc(w - 24.0, foot - v.trace[TRACED - 1] * high, 3.0, BONE, 256)
     let end = os.type_.text(mut c, HEAVY, 40, 24, c.h - 82, "${(v.pace + 0.5).to_u64()}", BONE)
     let _ = os.type_.text(mut c, MONO, 13, end + 6, c.h - 56, "bpm", MUTED)
 }
@@ -123,21 +128,30 @@ priv fn draw_vitals(mut c: draw.Canvas, mut os: Os, from: i64) needs { Cpu } {
     c.fill(plot, INK)
     let last = os.gauge.costs.len() - 1
     let height = (plot.h - 2).to_f32()
-    let before = 0.0f32
+    let tops: Vec<i64> = Vec.with_capacity(plot.w.to_u64())
+    let line: Vec<f32> = Vec.with_capacity(plot.w.to_u64())
     for x in 0..plot.w {
         let at = x.to_f32() * last.to_f32() / plot.w.to_f32()
         let i = at.to_u64()
         let part = at - i.to_f32()
         let cost = os.gauge.costs[i] * (1.0 - part) + os.gauge.costs[std.num.min(i + 1, last)] * part
-        let top = plot.bottom() - (std.f32.min(cost / BEAT_MS, 1.0) * height).to_i64()
-        for y in top..plot.bottom() {
-            let deep = (y - top).to_f32() / height
-            c.plot(plot.x + x, y, BLOOD, (190.0 * (1.0 - deep) * (1.0 - deep)).to_u32() + 24)
-        }
         let y = plot.bottom().to_f32() - std.f32.min(cost / BEAT_MS, 1.0) * height
-        if x > 0 { c.line((plot.x + x - 1).to_f32(), before, (plot.x + x).to_f32(), y, 1.6, WET, 256) }
-        before = y
+        tops.push(y.to_i64())
+        line.push(y)
     }
+    // Whole runs of a row at once: a large plot has a million pixels.
+    for y in plot.y..plot.bottom() {
+        let deep = (y - plot.y).to_f32() / height
+        let alpha = (190.0 * (1.0 - deep) * (1.0 - deep)).to_u32() + 24
+        let from: i64 = -1
+        for x in 0..plot.w {
+            let under = tops[x.to_u64()] <= y
+            if under && from < 0 { from = x }
+            if !under && from >= 0 { c.shade(draw.rect(plot.x + from, y, x - from, 1), BLOOD, alpha); from = -1 }
+        }
+        if from >= 0 { c.shade(draw.rect(plot.x + from, y, plot.w - from, 1), BLOOD, alpha) }
+    }
+    for x in 1..plot.w { c.line((plot.x + x - 1).to_f32(), line[(x - 1).to_u64()], (plot.x + x).to_f32(), line[x.to_u64()], 1.6, WET, 256) }
     c.shade(draw.rect(plot.x, plot.y + plot.h / 2, plot.w, 1), BONE, 28)
     let _ = os.type_.text(mut c, MONO, 11, plot.x + 6, plot.y + 4, "16 ms", MUTED)
     let _ = os.type_.text(mut c, MONO, 11, plot.x + 6, plot.y + plot.h / 2 + 3, "8", MUTED)
