@@ -492,7 +492,7 @@ priv fn Desk.stir(mut d: Desk, starting: bool, tide: std.sync.Mutex<Tide>) needs
     let holding = d.grab == .Liquid
     let face: Option<draw.Canvas> = if word != "" && word != d.spelling { .Some(face_of(word, d.screen.w, d.screen.h, mut d.os.type_)) } else { .None }
     d.spelling = word.clone()
-    let order = Order { splashes: std.mem.replace(mut d.splashes, []), pointer: if over && !holding { .None } else { .Some((d.pointer.x, d.pointer.y)) }, holding, word, face: move face, wallpaper, now: d.os.now }
+    let order = Order { splashes: std.mem.replace(mut d.splashes, []), pointer: if over && !holding { .None } else { .Some((d.pointer.x, d.pointer.y)) }, holding, word, face: move face, wallpaper, now: d.os.now, hum: d.os.sound.ear.hum(HUM) }
     tide.with { mut t => { t.order = .Some(move order); t.busy = true } }
     d.ordered = true
 }

@@ -11,6 +11,8 @@ pub struct Order {
     face: Option<draw.Canvas>
     wallpaper: str
     now: u64
+    /// What the speaker does to it.
+    hum: Vec<f32>
 }
 
 /// Where the desk and the liquid meet. Neither ever waits for the other: the desk leaves an order
@@ -56,6 +58,8 @@ pub struct Splash { x: i64, y: i64, force: f32 }
 
 const BEADS: u64 = 2048
 const BANDS: i64 = 4
+/// How hard the loudest sound pushes the wallpaper.
+const HUM: f32 = 0.5
 /// The color of glass with nothing behind it.
 const THROUGH: u32 = 0x0b0b0b
 
@@ -167,6 +171,7 @@ priv fn Ink.work(mut ink: Ink, move order: Order) needs { std.tasks.Tasks } {
     }
     for s in order.splashes { ink.pool.flow.splash(s.x.to_f32() / ink.pool.scale, s.y.to_f32() / ink.pool.scale, s.force) }
     ink.set()
+    ink.pool.flow.hum = if ink.word == "" { order.hum.clone() } else { [] }
     ink.pool.step(ink.hand, 0.55)
     ink.pour()
 }
