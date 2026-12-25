@@ -112,19 +112,18 @@ pub fn Window.show(w: Window, mut c: draw.Canvas, glass: draw.Glass, tab: draw.R
     let t = ease_out(w.progress(now))
     let p = w.place
     let small = draw.rect(p.x + p.w / 10, p.y + p.h / 10 - 24, p.w * 8 / 10, p.h * 8 / 10)
-    match w.phase {
+    let melted = draw.rect(p.x + p.w / 20, p.y + p.h / 3, p.w * 9 / 10, p.h)
+    let (at, alpha): (draw.Rect, u32) = match w.phase {
         .Hidden => return
         .Steady => {
             if w.bare { c.blit_glass(w.content.bounds(), w.content, glass, 256); return }
-            c.shadow(p)
-            c.blit_glass(p, w.surface, glass, 256)
+            (p, 256)
         }
-        .Opening => c.blit_glass(between(small, p, t), w.surface, glass, (t * 256.0).to_u32())
-        .Closing => {
-            let melted = draw.rect(p.x + p.w / 20, p.y + p.h / 3, p.w * 9 / 10, p.h)
-            c.blit_glass(between(p, melted, t), w.surface, glass, 256 - (t * 256.0).to_u32())
-        }
-        .Hiding => c.blit_glass(between(p, tab, t), w.surface, glass, 256 - (t * 200.0).to_u32())
-        .Showing => c.blit_glass(between(tab, p, t), w.surface, glass, 56 + (t * 200.0).to_u32())
+        .Opening => (between(small, p, t), (t * 256.0).to_u32())
+        .Closing => (between(p, melted, t), 256 - (t * 256.0).to_u32())
+        .Hiding => (between(p, tab, t), 256 - (t * 200.0).to_u32())
+        .Showing => (between(tab, p, t), 56 + (t * 200.0).to_u32())
     }
+    c.shadow(at, alpha)
+    c.blit_glass(at, w.surface, glass, alpha)
 }

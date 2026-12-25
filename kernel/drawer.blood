@@ -132,7 +132,7 @@ pub fn Drawer.show(mut d: Drawer, mut c: draw.Canvas, glass: draw.Glass, mut os:
     let part = ease_out(if d.open { t } else { 1.0 - t })
     let whole = d.whole()
     whole.h = std.num.max((whole.h.to_f32() * part).to_i64(), 2)
-    c.shadow(whole)
+    c.shadow(whole, (part * 256.0).to_u32())
     c.clip_to(whole)
     c.blit_part(whole.x, whole.y, glass.pane, whole, 256)
     c.bead(whole.x.to_f32() + 30.0, whole.y.to_f32() + 32.0, 7.0)

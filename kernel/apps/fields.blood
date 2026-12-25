@@ -137,7 +137,6 @@ pub fn Browser.draw_menu(mut b: Browser, mut c: draw.Canvas, mut os: Os, m: Menu
     let y = if r.bottom() + high < c.h || r.y - high < TOP { r.bottom() } else { r.y - high }
     let place = draw.rect(r.x, y, r.w, high)
     b.menu = .Some(Menu { field: m.field, top: m.top, place })
-    c.shadow(place)
     c.fill(place, PANEL)
     for n in 0..rows {
         let k = m.top + n

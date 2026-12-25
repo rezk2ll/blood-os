@@ -217,16 +217,41 @@ pub fn Canvas.blit_glass(mut c: Canvas, r: Rect, src: Canvas, glass: Glass, alph
     }
 }
 
-/// Darkens the surroundings of `r`, the more the nearer.
-pub fn Canvas.shadow(mut c: Canvas, r: Rect) {
-    for i in 1..15i64 {
-        let ring = rect(r.x - i, r.y - i + 5, r.w + i * 2, r.h + i * 2)
-        let dark = (15 - i).to_u32() * 3
-        c.shade(rect(ring.x, ring.y, ring.w, 1), 0, dark)
-        c.shade(rect(ring.x, ring.bottom() - 1, ring.w, 1), 0, dark)
-        c.shade(rect(ring.x, ring.y + 1, 1, ring.h - 2), 0, dark)
-        c.shade(rect(ring.right() - 1, ring.y + 1, 1, ring.h - 2), 0, dark)
+/// How far a shadow reaches, how far below its thing it lies, and how dark it is where it starts.
+const REACH: i64 = 44
+const DROP: i64 = 14
+const DARKEST: f32 = 150.0
+
+/// The shadow of something at `r` that floats above the rest, at `alpha` parts in 256. Nothing is
+/// drawn under `r` itself.
+pub fn Canvas.shadow(mut c: Canvas, r: Rect, alpha: u32) {
+    let base = r.offset(0, DROP)
+    let most = DARKEST * alpha.to_f32() / 256.0
+    let sides: Vec<u32> = []
+    for i in 0..REACH { sides.push(fall(i.to_f32(), most)) }
+    for y in std.num.max(base.y - REACH, 0)..std.num.min(base.bottom() + REACH, c.h) {
+        let off = std.num.max(std.num.max(base.y - y, y - base.bottom() + 1), 0)
+        let beside = y >= r.y && y < r.bottom()
+        if !beside { c.shade(rect(base.x, y, base.w, 1), 0, fall(off.to_f32(), most)) }
+        for i in 0..REACH {
+            let dark = if off == 0 { sides[i.to_u64()] } else { fall(std.f32.sqrt((i * i + off * off).to_f32()), most) }
+            if dark == 0 { break }
+            c.dim(base.x - 1 - i, y, dark)
+            c.dim(base.right() + i, y, dark)
+        }
     }
+}
+
+priv fn fall(far: f32, most: f32) -> u32 {
+    let near = std.f32.max(1.0 - far / REACH.to_f32(), 0.0)
+    (near * near * most).to_u32()
+}
+
+@inline
+priv fn Canvas.dim(mut c: Canvas, x: i64, y: i64, dark: u32) {
+    if !c.clip.contains(x, y) { return }
+    let at = (y * c.w + x).to_u64()
+    c.px[at] = mix(c.px[at], 0, dark)
 }
 
 /// Stretches `src` over `r`, nearest pixel.
