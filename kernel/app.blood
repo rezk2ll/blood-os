@@ -44,6 +44,8 @@ pub struct Os {
     waking: bool
     /// Whether the window that gets this tick is the one in front.
     front: bool
+    /// The liquid on the wallpaper rests, so the other cores are free to draw.
+    wide: bool
     requests: Vec<Request>
 }
 
@@ -213,6 +215,25 @@ pub fn App.path(app: App) -> str {
 
 /// Whether closing it would lose work.
 pub fn App.unsaved(app: App) -> bool { match app { .Editor(a) => a.unsaved(), _ => false } }
+
+/// Draws it. The ones with a whole scene to draw may use every core.
+pub fn App.show(mut app: App, mut c: draw.Canvas, mut os: Os) needs { Cpu, std.tasks.Tasks } {
+    match move app {
+        .Music(a) => { a.show(mut c, mut os); app = .Music(move a) }
+        .Bath(a) => { a.show(mut c, mut os); app = .Bath(move a) }
+        .Dive(a) => { a.show(mut c, mut os); app = .Dive(move a) }
+        other => { app = move other; app.on(.Draw, mut c, mut os) }
+    }
+}
+
+/// Draws the liquid of a tank at the top of a window.
+pub fn show_tank(tank: pool.Pool, mut c: draw.Canvas, wide: bool) needs { std.tasks.Tasks } {
+    let part = c.px.slice_mut(0, (tank.w * tank.h).to_u64())
+    if !wide { tank.show_band(mut part, 0); return }
+    let w = tank.w.to_u64()
+    let rows = ((tank.h + BANDS - 1) / BANDS).to_u64()
+    std.tasks.par_for_chunks_mut(mut part, w * rows, |i, mut px| { tank.show_band(mut px, i * rows) })
+}
 
 pub fn App.on(mut app: App, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
     match move app {

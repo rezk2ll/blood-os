@@ -36,7 +36,7 @@ priv fn Bath.fit(mut b: Bath, w: i64, h: i64) {
 
 pub fn Bath.on(mut b: Bath, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
     match e {
-        .Draw => { b.fit(c.w, c.h); b.draw(mut c, mut os); return }
+        .Draw => return
         .Tick => b.step(os.now)
         .Press { x, y } | .Drag { x, y } => { b.pouring = true; b.x = x; b.y = y; return }
         .Release { .. } => { b.pouring = false; return }
@@ -78,11 +78,9 @@ priv fn Bath.step(mut b: Bath, now: u64) {
     b.pool = .Some(move tank)
 }
 
-priv fn Bath.draw(b: Bath, mut c: draw.Canvas, mut os: Os) {
-    if b.pool is .Some(tank) {
-        let part = c.px.slice_mut(0, (tank.w * tank.h).to_u64())
-        tank.show_band(mut part, 0)
-    }
+pub fn Bath.show(mut b: Bath, mut c: draw.Canvas, mut os: Os) needs { std.tasks.Tasks } {
+    b.fit(c.w, c.h)
+    if b.pool is .Some(tank) { show_tank(tank, mut c, os.wide) }
     c.fill(draw.rect(0, c.h - FOOT, c.w, FOOT), PANEL)
     let _ = hints(mut c, mut os, 14, c.h - FOOT + 5, [("hold", "pour"), ("left right", "tilt"), ("space", "shake"), ("del", "empty")])
 }

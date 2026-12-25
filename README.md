@@ -72,7 +72,7 @@ flowchart LR
         boot[boot sector] --> kernel
         kernel --> desk[desktop and tools]
         kernel --> drivers[screen, keyboard, mouse, disk, sound, network]
-        kernel --> crew[other cores: the liquid and the moon]
+        kernel --> crew[other cores: the liquid, the moon, full-screen scenes]
     end
     img --> boot
 ```

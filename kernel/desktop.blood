@@ -74,7 +74,7 @@ pub fn Desk.new(move screen: Screen, move files: Files) -> Desk needs { Cpu } {
     let h = screen.h
     let d = Desk {
         running: true, canvas: draw.Canvas.new(w, h, INK), wall: draw.Canvas.new(w, h, INK), glass: draw.Glass { pane: draw.Canvas.new(w, h, INK), clear: INK, pale: PANEL }, hung: "", splashes: [], spelled: "", spelling: "", ordered: false, drips: Drips.new(), screen,
-        os: Os { type_: load_type(), icons: Icons.new(), files: move files, sound: Speaker.start(), cable: Cable.plug(), news: News.new(), settings: shell.Settings.new(), clip: "", carried: Carried { path: "", cut: false }, now: now_ms(), fps: 0, gauge: Gauge.new(), redraw: false, waking: false, front: false, requests: [] },
+        os: Os { type_: load_type(), icons: Icons.new(), files: move files, sound: Speaker.start(), cable: Cable.plug(), news: News.new(), settings: shell.Settings.new(), clip: "", carried: Carried { path: "", cut: false }, now: now_ms(), fps: 0, gauge: Gauge.new(), redraw: false, waking: false, front: false, wide: false, requests: [] },
         windows: [], next_id: 1, focused: 0, grab: .Nothing, drawer: Drawer.new(w), turner: Turner.new(), rite: .None, held: (false, false), super_: (false, false),
         moon: Moon.new(), touched: now_ms(), moved: now_ms(), reaching: false,
         pointer: Pointer { x: w / 2, y: h / 2, left: false, right: false, wheel: 0 },
@@ -511,7 +511,10 @@ priv fn Desk.stir(mut d: Desk, starting: bool, tide: std.sync.Mutex<Tide>) needs
         t.fresh = false
         !t.busy
     } }
-    if !ready || d.covered() { return }
+    let covered = d.covered()
+    // While the liquid runs, a drawing would wait for it. And two cores lose more by sharing than they win.
+    d.os.wide = ready && covered && core_count() >= 4
+    if !ready || covered { return }
     let over = for w in d.windows { if w.visible() && w.place.contains(d.pointer.x, d.pointer.y) { break true } } else { false }
     let holding = d.grab == .Liquid
     let face: Option<draw.Canvas> = if word != "" && word != d.spelling { .Some(face_of(word, d.screen.w, d.screen.h, mut d.os.type_)) } else { .None }
@@ -521,7 +524,7 @@ priv fn Desk.stir(mut d: Desk, starting: bool, tide: std.sync.Mutex<Tide>) needs
     d.ordered = true
 }
 
-priv fn Desk.compose(mut d: Desk) needs { Cpu } {
+priv fn Desk.compose(mut d: Desk) needs { Cpu, std.tasks.Tasks } {
     let now = d.os.now
     let focus = if d.top() is .Some(i) { d.windows[i].id } else { 0 }
     let changed = focus != d.focused

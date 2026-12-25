@@ -16,6 +16,8 @@ pub struct Window {
     content: draw.Canvas
     /// Content plus title bar and border, ready to composite.
     surface: draw.Canvas
+    /// The surface is older than the content, which fills the screen without it.
+    bare: bool
     stale: bool
     phase: Phase
     since: u64
@@ -25,7 +27,7 @@ const MOVE_MS: u64 = 160
 
 pub fn Window.new(id: u64, tool: Tool, move app: App, place: draw.Rect, now: u64) -> Window {
     Window {
-        id, tool, app, place, restore: .None, stale: true, phase: .Opening, since: now,
+        id, tool, app, place, restore: .None, bare: false, stale: true, phase: .Opening, since: now,
         content: draw.Canvas.new(place.w - 2, place.h - TITLE - 1, PANEL),
         surface: draw.Canvas.new(place.w, place.h, PANEL),
     }
@@ -76,11 +78,19 @@ priv fn Window.dress(mut w: Window, focused: bool, mut os: Os) {
 }
 
 /// Redraws the window's surface if its app or focus changed.
-pub fn Window.refresh(mut w: Window, focused: bool, changed_focus: bool, mut os: Os) needs { Cpu } {
-    if !w.stale && !changed_focus { return }
-    if w.stale { w.app.on(.Draw, mut w.content, mut os); w.content.unclip() }
+pub fn Window.refresh(mut w: Window, focused: bool, changed_focus: bool, mut os: Os) needs { Cpu, std.tasks.Tasks } {
+    let plain = w.full() && w.phase is .Steady
+    if !w.stale && !changed_focus && (plain || !w.bare) { return }
+    if w.stale { w.app.show(mut w.content, mut os); w.content.unclip() }
     w.stale = false
-    w.dress(focused, mut os)
+    w.bare = plain
+    if !plain { w.dress(focused, mut os) }
+}
+
+/// The window with its title and border, as it stands when it does not fill the screen.
+pub fn Window.portrait(mut w: Window, mut os: Os) -> draw.Canvas {
+    if w.bare { w.bare = false; w.dress(true, mut os) }
+    w.surface.clone()
 }
 
 priv fn ease_out(t: f32) -> f32 {
@@ -105,6 +115,7 @@ pub fn Window.show(w: Window, mut c: draw.Canvas, glass: draw.Glass, tab: draw.R
     match w.phase {
         .Hidden => return
         .Steady => {
+            if w.bare { c.blit_glass(w.content.bounds(), w.content, glass, 256); return }
             c.shadow(p)
             c.blit_glass(p, w.surface, glass, 256)
         }

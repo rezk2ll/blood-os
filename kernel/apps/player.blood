@@ -121,7 +121,7 @@ priv fn Player.rows(c: draw.Canvas) -> u64 { std.num.max((c.h - DECK - 40) / LIN
 
 pub fn Player.on(mut p: Player, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
     match e {
-        .Draw => { p.draw(mut c, mut os); return }
+        .Draw => return
         .Tick => p.feed(mut os)
         .Press { x, y } => {
             let t = thread(c)
@@ -195,7 +195,7 @@ priv fn spikes(ear: sound.Ear, most: f32) -> Vec<f32> {
 
 priv fn clock_of(ms: u64) -> str { "${ms / 60000}:${two(ms / 1000 % 60)}" }
 
-priv fn Player.draw(mut p: Player, mut c: draw.Canvas, mut os: Os) {
+pub fn Player.show(mut p: Player, mut c: draw.Canvas, mut os: Os) needs { std.tasks.Tasks } {
     let high = std.num.max(c.h - DECK, 80)
     p.fit(c.w, high)
     if std.mem.replace(mut p.pool, .None) is .Some(tank) {
@@ -204,8 +204,7 @@ priv fn Player.draw(mut p: Player, mut c: draw.Canvas, mut os: Os) {
         let spikes = spikes(os.sound.ear, (middle.y - 34.0 - r) * 2.0)
         tank.flow.crown(middle, r * (1.0 + 0.12 * os.sound.ear.beat), spikes.view_of(), tank.flow.time * 0.35)
         tank.step(pool.Hand.away(), 0.55)
-        let part = c.px.slice_mut(0, (tank.w * tank.h).to_u64())
-        tank.show_band(mut part, 0)
+        show_tank(tank, mut c, os.wide)
         p.pool = .Some(move tank)
     }
     let left: i64 = 20
