@@ -133,17 +133,17 @@ test "it sends a form" {
     let (s, p) = online()
     let form = encode_form([("q", "a b&c"), ("t", "1\n2")])
     assert form == "q=a+b%26c&t=1%0D%0A2"
-    let id = s.post("10.0.2.2/find", form) ?? 0
+    let id = s.post("10.0.2.2/find", form, true) ?? 0
     s.tick(20)
     serve(mut s, mut p, 100, SYN | ACK, "")
     let asked = std.text.from_utf8_lossy(part(last_body(s), 20, 2000))
     assert asked.starts_with("POST /find HTTP/1.1\r\n")
     assert asked.ends_with("Content-Length: 20\r\n\r\n$form")
     // Sent elsewhere for the answer, it asks without the form.
-    serve(mut s, mut p, 101, FIN | ACK, "HTTP/1.1 303 See Other\r\nLocation: /done\r\nContent-Length: 0\r\n\r\n")
+    serve(mut s, mut p, 101, FIN | ACK, "HTTP/1.1 303 See Other\r\nLocation: /done\r\nSet-Cookie: sid=7; Path=/\r\nSet-Cookie: b=8\r\nContent-Length: 0\r\n\r\n")
     serve(mut s, mut p, 900, SYN | ACK, "")
     let then = std.text.from_utf8_lossy(part(last_body(s), 20, 2000))
-    assert then.starts_with("GET /done HTTP/1.1\r\n") && !then.contains("Content-Length")
+    assert then.starts_with("GET /done HTTP/1.1\r\n") && !then.contains("Content-Length") && then.contains("\r\nCookie: sid=7; b=8\r\n")
     serve(mut s, mut p, 901, FIN | ACK, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
     let .Some(a) = s.take(id) else { assert false; return }
     assert a.ok && a.url.ends_with("/done")

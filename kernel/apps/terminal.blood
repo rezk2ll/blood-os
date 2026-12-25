@@ -285,6 +285,17 @@ priv fn Terminal.act(mut t: Terminal, act: shell.Act, mut os: Os) needs { Cpu } 
         .Ping { host } => {
             try { t.asked(os.cable.stack.ping(host)?) } catch { net.Refused { why } => t.print("${shell.RED}$why${shell.PLAIN}") }
         }
+        .Cookies { forget } => {
+            if forget != "" {
+                let gone = os.cable.stack.jar.forget(if forget == "all" { "" } else { forget })
+                os.keep_cookies()
+                t.print(if gone == 0 { "nothing from there" } else { "$gone forgotten" })
+                return
+            }
+            let all = os.cable.stack.jar.sites()
+            if all.len() == 0 { t.print("no site left any") }
+            for s in all { t.print("${s.0}  ${shell.DIM}${s.1}${shell.PLAIN}") }
+        }
         .Retune => os.tune()
         .Reboot => os.requests.push(.Reboot)
         .PowerOff => os.requests.push(.PowerOff)

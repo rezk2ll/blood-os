@@ -30,13 +30,14 @@ pub struct Stack {
     stirred: bool
     pem: Vec<u8>
     roots: Option<tls.TrustStore>
+    jar: Jar
 }
 
 pub fn Stack.new(mac: [u8], seed: u32) -> Stack {
     Stack {
         mac: mac.to_vec(), ip: 0, mask: 0, router: 0, dns: 0, out: [], answers: [], now: 0, received: 0, sent: 0, seed: seed | 1,
         neighbours: [], parked: [], offer: (0, 0), ask_at: 0, queue: [], job: Job.none(), asked: 0,
-        epoch: 0, pool: [0; 32], stirred: false, pem: [], roots: .None,
+        epoch: 0, pool: [0; 32], stirred: false, pem: [], roots: .None, jar: Jar.new(),
     }
 }
 

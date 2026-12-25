@@ -1,6 +1,6 @@
 namespace shell
 
-pub const COMMANDS: [(str, str); 47] = [
+pub const COMMANDS: [(str, str); 48] = [
     ("help", "list the commands"), ("ls", "list a folder"), ("cd", "go to a folder"), ("pwd", "print the current folder"),
     ("cat", "print files"), ("echo", "print words"), ("touch", "make an empty file"), ("mkdir", "make folders"),
     ("rm", "remove files and folders"), ("mv", "move or rename"), ("cp", "copy a file or a folder"), ("tree", "a folder and all below"),
@@ -12,7 +12,7 @@ pub const COMMANDS: [(str, str); 47] = [
     ("open", "a tool, a file or an address"), ("edit", "edit a file"), ("set", "volume, keyboard, time zone, wallpaper, screen"), ("say", "show a notice"),
     ("spell", "write a word with the wallpaper"), ("exit", "close the terminal"), ("reboot", "restart"), ("shutdown", "power off"),
     ("run", "the lines of a file, one by one"), ("lua", "run a program, or a line of one"), ("net", "address and traffic"), ("ping", "test a connection"),
-    ("fetch", "get a page or a file"), ("crash", "show the crash screen"),
+    ("fetch", "get a page or a file"), ("cookies", "who left some, or cookies forget site"), ("crash", "show the crash screen"),
 ]
 
 /// Whether the name of a file says it is a picture.
@@ -256,6 +256,10 @@ pub fn Shell.command(mut s: Shell, words: Vec<str>, input: str, piped: bool, mut
     if name == "ping" {
         need(words, 1, "ping host")?
         return Reply { text: "", act: .Ping { host: words[1].clone() } }
+    }
+    if name == "cookies" {
+        if words.len() > 1 && (words[1] != "forget" || words.len() != 3) { fail vein.Refused { why: "usage: cookies, cookies forget site, or cookies forget all" } }
+        return Reply { text: "", act: .Cookies { forget: if words.len() == 3 { words[2].clone() } else { "" } } }
     }
     if name == "fetch" {
         need(words, 1, "fetch address [file]")?

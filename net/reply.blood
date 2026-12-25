@@ -1,9 +1,9 @@
 namespace net
 
 /// A complete HTTP answer, taken out of its chunks and unzipped.
-pub struct Reply { status: str, kind: str, moved: str, body: Vec<u8> }
+pub struct Reply { status: str, kind: str, moved: str, cookies: Vec<str>, body: Vec<u8> }
 
-priv struct Head { status: str, kind: str, moved: str, size: Option<u64>, chunked: bool, zipped: bool, body_at: u64 }
+priv struct Head { status: str, kind: str, moved: str, cookies: Vec<str>, size: Option<u64>, chunked: bool, zipped: bool, body_at: u64 }
 
 priv enum Heard {
     /// Nothing to say before this many bytes are here.
@@ -44,7 +44,7 @@ priv fn read_reply(data: [u8], ended: bool) -> Heard fails { Refused } {
     if h.zipped && body.len() > 0 {
         body = try { std.compress.gzip.decompress(body, MOST * 4)? } catch { _ => fail Refused { why: "the answer came damaged" } }
     }
-    .Whole { reply: Reply { status: h.status.clone(), kind: h.kind.clone(), moved: h.moved.clone(), body: move body } }
+    .Whole { reply: Reply { status: h.status.clone(), kind: h.kind.clone(), moved: h.moved.clone(), cookies: h.cookies.clone(), body: move body } }
 }
 
 priv fn cut_short(ended: bool, bytes: u64) -> Heard fails { Refused } {
@@ -72,7 +72,7 @@ priv fn read_head(data: [u8]) -> Option<Head> fails { Refused } {
     while end + 3 < data.len && end < HEAD_MOST && at32(data, end) != 0x0d0a0d0a { end += 1 }
     if data.len >= 5 && at32(data, 0) != 0x48545450 || end == HEAD_MOST { fail Refused { why: "that was not a web server" } }
     if end + 3 >= data.len { return .None }
-    let h = Head { status: "", kind: "", moved: "", size: .None, chunked: false, zipped: false, body_at: end + 4 }
+    let h = Head { status: "", kind: "", moved: "", cookies: [], size: .None, chunked: false, zipped: false, body_at: end + 4 }
     for line in std.text.split(std.text.from_utf8_lossy(data[..end]), "\r\n") {
         if h.status == "" { h.status = if line.len() > 9 { line[9..].clone() } else { "?" }; continue }
         let colon = line.find(":") ?? continue
@@ -80,6 +80,7 @@ priv fn read_head(data: [u8]) -> Option<Head> fails { Refused } {
         match line[..colon].lower() {
             "content-type" => h.kind = value.lower()
             "location" => h.moved = move value
+            "set-cookie" => h.cookies.push(move value)
             "content-length" => h.size = try { .Some(value.parse_u64()?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
             "transfer-encoding" => h.chunked = value.lower().contains("chunked")
             "content-encoding" => h.zipped = value.lower().contains("gzip")

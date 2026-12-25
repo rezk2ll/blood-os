@@ -243,5 +243,7 @@ priv fn Browser.submit(mut b: Browser, i: u64, mut os: Os) {
     os.cable.stack.drop_ask(b.waiting)
     b.waiting = 0
     b.note = ""
-    try { b.waiting = os.cable.stack.post(to, form)? } catch { net.Refused { why } => b.note = why }
+    // A page cannot act on another site in the name of whoever is signed in there.
+    let own = b.is_own(to)
+    try { b.waiting = os.cable.stack.post(to, form, own)? } catch { net.Refused { why } => b.note = why }
 }

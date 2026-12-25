@@ -1,0 +1,182 @@
+namespace net
+
+priv struct Cookie {
+    host: str
+    /// Every host below this one gets it too.
+    below: bool
+    path: str
+    name: str
+    value: str
+    secure: bool
+    /// Seconds since 1970, or 0 for one that is gone after a restart.
+    until: u64
+}
+
+/// What sites asked to be told again. `changed` when it should go to the disk.
+pub struct Jar { cookies: Vec<Cookie>, changed: bool }
+
+const COOKIES_MOST: u64 = 1000
+const COOKIES_OF_ONE: u64 = 60
+const COOKIE_SIZE: u64 = 4096
+const YEAR: u64 = 31536000
+
+pub fn Jar.new() -> Jar { Jar { cookies: [], changed: false } }
+
+/// Reads what `save` made.
+pub fn Jar.load(text: str, now: u64) -> Jar {
+    let j = Jar.new()
+    for line in std.text.split(text, "\n") {
+        let f: Vec<str> = []
+        for p in std.text.split(line, "\t") { f.push(p.clone()) }
+        if f.len() != 7 { continue }
+        let until = try { f[4].parse_u64()? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+        if until > now { j.cookies.push(Cookie { host: f[0].clone(), below: f[1] == "1", path: f[2].clone(), secure: f[3] == "1", until, name: f[5].clone(), value: f[6].clone() }) }
+    }
+    j
+}
+
+pub fn Jar.save(j: Jar) -> str {
+    let out = ""
+    for c in j.cookies { if c.until > 0 { out.push("${c.host}\t${if c.below { "1" } else { "0" }}\t${c.path}\t${if c.secure { "1" } else { "0" }}\t${c.until}\t${c.name}\t${c.value}\n") } }
+    out
+}
+
+/// The sites in it and how many cookies each has.
+pub fn Jar.sites(j: Jar) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    for c in j.cookies {
+        let site = site_of(c.host)
+        let at = out.len()
+        for i in 0..out.len() { if out[i].0 == site { at = i } }
+        if at == out.len() { out.push((site, 1)) } else { out[at].1 += 1 }
+    }
+    out
+}
+
+/// Forgets one site, or all of them when `site` is empty. Returns how many cookies went.
+pub fn Jar.forget(mut j: Jar, site: str) -> u64 {
+    let before = j.cookies.len()
+    let which = site_of(site)
+    j.cookies.retain({ c => site != "" && site_of(c.host) != which })
+    if j.cookies.len() != before { j.changed = true }
+    before - j.cookies.len()
+}
+
+/// The part of a host's name that one owner has: "news.site.org" and "site.org" are the same site.
+pub fn site_of(host: str) -> str {
+    if read_ip(host) is .Some(_) { return host.clone() }
+    let labels: Vec<str> = []
+    for l in std.text.split(host, ".") { labels.push(l.clone()) }
+    let n = labels.len()
+    if n < 3 { return host.clone() }
+    // Under names such as "co.uk" and "com.au" the owner's name is one label further in.
+    let deep = labels[n - 1].len() == 2 && labels[n - 2].len() <= 3
+    let out = ""
+    for i in n - if deep { 3 } else { 2 }..n { if out != "" { out.push(".") }; out.push(labels[i]) }
+    out
+}
+
+priv fn is_below(host: str, top: str) -> bool { host == top || host.ends_with(".$top") && read_ip(host) is .None }
+
+/// Takes in what a server at `url` said after "Set-Cookie:".
+pub fn Jar.keep(mut j: Jar, url: Url, line: str, now: u64) {
+    if line.len() > COOKIE_SIZE || line.contains("\t") { return }
+    let host = url.host.lower()
+    let slash = url.path.rfind("/") ?? 0
+    let query = url.path.find("?") ?? url.path.len()
+    if query < url.path.len() { slash = url.path[..query].clone().rfind("/") ?? 0 }
+    let c = Cookie { host: host.clone(), below: false, path: if slash == 0 { "/" } else { url.path[..slash].clone() }, name: "", value: "", secure: false, until: 0 }
+    let first = true
+    let aged = false
+    for p in std.text.split(line, ";") {
+        let eq = p.find("=") ?? p.len()
+        let name = p[..eq].trim().clone()
+        let value = if eq < p.len() { p[eq + 1..].trim().clone() } else { "" }
+        if first {
+            if name == "" || eq == p.len() { return }
+            c.name = name
+            c.value = value
+            first = false
+            continue
+        }
+        match name.lower() {
+            "domain" => {
+                let top = value.lower()
+                if top.starts_with(".") { top = top[1..].clone() }
+                if top == "" { continue }
+                // A site speaks for itself only: not for its neighbours, and not for everything under "org" or "co.uk".
+                if !is_below(host, top) { return }
+                if top != host || top == site_of(host) {
+                    if !is_below(top, site_of(host)) { return }
+                    c.host = top
+                    c.below = read_ip(host) is .None
+                }
+            }
+            "path" => if value.starts_with("/") { c.path = value }
+            "secure" => c.secure = true
+            "max-age" => {
+                aged = true
+                let life = try { value.parse_u64()? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => YEAR }
+                c.until = if life == 0 { 1 } else { now + std.num.min(life, YEAR) }
+            }
+            "expires" => if !aged { c.until = std.num.min(read_date(value) ?? 0, now + YEAR) }
+            _ => {}
+        }
+    }
+    if c.secure && !url.secure { return }
+    let (at, name, path, top) = (0u64, c.name.clone(), c.path.clone(), c.host.clone())
+    let kept: u64 = 0
+    while at < j.cookies.len() {
+        let same = j.cookies[at].host == top && j.cookies[at].name == name && j.cookies[at].path == path
+        // Nothing said in the open replaces what was said under https.
+        if same && j.cookies[at].secure && !url.secure { return }
+        if same { if j.cookies[at].until > 0 { j.changed = true }; let _ = j.cookies.try_remove(at); continue }
+        if j.cookies[at].host == top { kept += 1 }
+        at += 1
+    }
+    if c.until > 0 && c.until <= now { return }
+    if kept >= COOKIES_OF_ONE { for i in 0..j.cookies.len() { if j.cookies[i].host == top { let _ = j.cookies.try_remove(i); break } } }
+    if j.cookies.len() >= COOKIES_MOST { let _ = j.cookies.try_remove(0) }
+    if c.until > 0 { j.changed = true }
+    j.cookies.push(c)
+}
+
+/// What to send along to `url`, or empty.
+pub fn Jar.tell(j: Jar, url: Url, now: u64) -> str {
+    let out = ""
+    let host = url.host.lower()
+    let end = url.path.find("?") ?? url.path.len()
+    let path = url.path[..end].clone()
+    for c in j.cookies {
+        if c.until > 0 && c.until <= now || c.secure && !url.secure { continue }
+        if host != c.host && !(c.below && is_below(host, c.host)) { continue }
+        let inside = path == c.path || path.starts_with(if c.path.ends_with("/") { c.path.clone() } else { "${c.path}/" })
+        if !inside { continue }
+        if out != "" { out.push("; ") }
+        out.push("${c.name}=${c.value}")
+    }
+    out
+}
+
+const MONTHS: [str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+
+/// Seconds since 1970 of a date such as "Wed, 21 Oct 2026 07:28:00 GMT".
+priv fn read_date(text: str) -> Option<u64> {
+    let (day, month, year, clock) = (0u64, 0u64, 0u64, 0u64)
+    let spaced = std.text.replace(std.text.replace(text.lower(), "-", " "), ",", " ")
+    for word in std.text.split(spaced, " ") {
+        if word.contains(":") {
+            for p in std.text.split(word, ":") { clock = clock * 60 + (p.parse_u64() ?? 0) }
+            continue
+        }
+        for m in 0..12u64 { if month == 0 && word.starts_with(MONTHS[m]) { month = m + 1 } }
+        let n = word.parse_u64() ?? continue
+        if day == 0 && n < 32 { day = n } else if year == 0 { year = if n < 70 { n + 2000 } else if n < 100 { n + 1900 } else { n } }
+    }
+    if day == 0 || month == 0 || year < 1970 || year > 9999 || clock > 86400 { return .None }
+    let y = if month < 3 { year - 1 } else { year }
+    let m = if month < 3 { month + 9 } else { month - 3 }
+    let days = y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + day - 1
+    if days < 719468 { return .Some(1) }
+    .Some((days - 719468) * 86400 + clock)
+}

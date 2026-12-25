@@ -21,6 +21,8 @@ pub enum Act {
     /// Get a page, and keep it in this file unless the path is empty.
     Fetch { address: str, path: str }
     Ping { host: str }
+    /// List who left cookies, or forget those of one site, or of all of them for "all".
+    Cookies { forget: str }
     /// The settings file changed.
     Retune
     Reboot

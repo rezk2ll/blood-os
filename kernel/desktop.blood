@@ -78,6 +78,7 @@ pub fn Desk.new(move screen: Screen, move files: Files) -> Desk needs { Cpu } {
         notice: "", notice_at: 0, pressing: false, diskless: false, title_click: 0, born: now_ms(), greeted: false, restored: 0, session_kept: "", reminded: 0, next_frame: 0, drawn: 0, hurry: false, frames: 0, second: 0,
     }
     d.os.tune()
+    d.os.cable.stack.jar = net.Jar.load(d.os.recall(COOKIES), unix_time())
     d
 }
 

@@ -19,6 +19,16 @@ pub fn Os.recall(os: Os, path: str) -> str {
     try { std.text.from_utf8_lossy(os.files.fs.read(path)?) } catch { vein.Refused { .. } => "" }
 }
 
+const COOKIES: str = "/state/cookies"
+
+/// Notes the cookies down when there are others than before.
+pub fn Os.keep_cookies(mut os: Os) needs { Cpu } {
+    if !os.cable.stack.jar.changed { return }
+    os.cable.stack.jar.changed = false
+    let all = os.cable.stack.jar.save()
+    os.remember(COOKIES, all)
+}
+
 priv fn numbers(r: draw.Rect) -> str { "${r.x} ${r.y} ${r.w} ${r.h}" }
 
 // A window a line: its tool, whether it shows, its place, the place to go back to, and what it has open.

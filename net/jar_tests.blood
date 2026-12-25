@@ -1,0 +1,67 @@
+namespace net
+
+const NOW: u64 = 1800000000
+
+priv fn at(address: str) -> Url { read_url(address) ?? Url { secure: false, host: "", port: 0, path: "" } }
+
+test "a cookie goes back to where it came from" {
+    let j = Jar.new()
+    j.keep(at("https://a.site.org/in/form?x=/y"), "sid=1; Path=/", NOW)
+    j.keep(at("https://a.site.org/in/form?x=/y"), "here=2", NOW)
+    assert j.tell(at("https://a.site.org/"), NOW) == "sid=1"
+    assert j.tell(at("https://a.site.org/in/x"), NOW) == "sid=1; here=2"
+    assert j.tell(at("https://a.site.org/inn"), NOW) == "sid=1"
+    assert j.tell(at("https://b.site.org/"), NOW) == ""
+    assert j.tell(at("https://a.site.org.evil.net/"), NOW) == ""
+}
+
+test "a cookie for a whole site" {
+    let j = Jar.new()
+    j.keep(at("https://a.site.org/"), "all=1; Domain=.site.org; Path=/", NOW)
+    j.keep(at("https://a.site.org/"), "bad=1; Domain=org", NOW)
+    j.keep(at("https://a.site.org/"), "bad=1; Domain=other.org", NOW)
+    j.keep(at("https://a.site.co.uk/"), "bad=1; Domain=co.uk", NOW)
+    j.keep(at("https://10.0.2.2/"), "bad=1; Domain=0.2.2", NOW)
+    assert j.cookies.len() == 1
+    assert j.tell(at("https://b.site.org/"), NOW) == "all=1"
+    assert j.tell(at("https://site.org/"), NOW) == "all=1"
+    assert j.tell(at("https://xsite.org/"), NOW) == ""
+}
+
+test "secure cookies stay under https" {
+    let j = Jar.new()
+    j.keep(at("https://site.org/"), "s=1; Secure", NOW)
+    assert j.tell(at("http://site.org/"), NOW) == ""
+    j.keep(at("http://site.org/"), "s=2", NOW)
+    j.keep(at("http://site.org/"), "t=2; secure", NOW)
+    assert j.tell(at("https://site.org/"), NOW) == "s=1"
+}
+
+test "cookies run out" {
+    let j = Jar.new()
+    j.keep(at("https://site.org/"), "a=1; Max-Age=10; Expires=Thu, 01 Jan 1970 00:00:00 GMT", NOW)
+    j.keep(at("https://site.org/"), "b=2; Expires=Fri, 15 Jan 2027 08:00:05 GMT", NOW)
+    j.keep(at("https://site.org/"), "c=3", NOW)
+    assert j.tell(at("https://site.org/"), NOW + 4) == "a=1; b=2; c=3"
+    assert j.tell(at("https://site.org/"), NOW + 5) == "a=1; c=3"
+    assert Jar.load(j.save(), NOW).tell(at("https://site.org/"), NOW) == "a=1; b=2"
+    j.keep(at("https://site.org/"), "a=; expires=Thu, 01-Jan-1970 00:00:01 GMT", NOW)
+    assert j.tell(at("https://site.org/"), NOW + 5) == "c=3"
+}
+
+test "dates" {
+    assert (read_date("Fri, 15 Jan 2027 08:00:00 GMT") ?? 0) == NOW
+    assert (read_date("Friday, 15-Jan-27 08:00:00 GMT") ?? 0) == NOW
+    assert read_date("soon") is .None
+    assert read_date("99 99 99:99:99:99:99") is .None
+}
+
+test "sites can be forgotten" {
+    let j = Jar.new()
+    j.keep(at("https://a.site.org/"), "a=1", NOW)
+    j.keep(at("https://b.site.org/"), "b=1", NOW)
+    j.keep(at("https://else.net/"), "c=1", NOW)
+    assert j.sites().len() == 2 && j.sites()[0].1 == 2
+    assert j.forget("site.org") == 2
+    assert j.forget("") == 1
+}

@@ -130,7 +130,7 @@ pub fn Browser.go(mut b: Browser, to: str, mut os: Os) {
     if !place.contains("://") && (place.contains(" ") || !place.contains(".") && !place.contains(":")) {
         place = "https://lite.duckduckgo.com/lite/?q=${net.encode(place)}"
     }
-    try { b.waiting = os.cable.stack.fetch(place)? } catch { net.Refused { why } => b.note = why }
+    try { b.waiting = os.cable.stack.visit(place)? } catch { net.Refused { why } => b.note = why }
 }
 
 priv fn Browser.show(mut b: Browser, url: str, move p: page.Page, mut os: Os) {
@@ -219,7 +219,9 @@ priv fn Browser.look(mut b: Browser, view: i64, mut os: Os) {
         b.develop(next, data, os.now)
         return
     }
-    try { b.loading = os.cable.stack.fetch(url)? } catch { _ => { b.shots[next].gone = true; b.wide = 0 } }
+    // Someone else's picture on a page is no visit there.
+    let own = b.is_own(url)
+    try { b.loading = if own { os.cable.stack.visit(url)? } else { os.cable.stack.fetch(url)? } } catch { _ => { b.shots[next].gone = true; b.wide = 0 } }
 }
 
 priv fn Browser.develop(mut b: Browser, i: u64, data: [u8], now: u64) {
@@ -253,6 +255,7 @@ pub fn Browser.on(mut b: Browser, e: Event, mut c: draw.Canvas, mut os: Os) need
         .Tick => {
             if b.waiting != 0 { b.hear(mut os); os.redraw = true }
             b.look(view, mut os)
+            os.keep_cookies()
             if b.play(view, os.now) || b.wide == 0 { os.redraw = true }
             let way = b.target.to_f32() - b.scroll
             if way == 0.0 { return }
@@ -294,6 +297,11 @@ priv fn Browser.press_line(mut b: Browser, x: i64, y: i64, now: u64) {
     b.typing = true
     b.address.clicked = 0
     b.address.text.pick_all()
+}
+
+/// Whether an address belongs to the same site as the page.
+pub fn Browser.is_own(b: Browser, url: str) -> bool {
+    try { net.site_of(net.read_url(url)?.host) == net.site_of(net.read_url(b.url)?.host) } catch { net.Refused { .. } => false }
 }
 
 // The whole address of something the page names.
