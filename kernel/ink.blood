@@ -51,7 +51,7 @@ pub struct Ink {
     /// The mould to use once the present one is gone.
     next: Option<draw.Canvas>
     /// The way down an artery, once that was the wallpaper.
-    flight: Option<Flight>
+    flight: Option<draw.Flight>
     /// The way from the liquid into the artery, and the artery as seen through it.
     gate: draw.Gate
     beyond: draw.Canvas
@@ -164,7 +164,7 @@ priv fn Ink.gather(mut ink: Ink) {
 
 // Swims on through the artery. A click makes the heart jump.
 priv fn Ink.swim(mut ink: Ink, order: Order) needs { std.tasks.Tasks } {
-    let f = std.mem.replace(mut ink.flight, .None) ?? Flight.new(order.now)
+    let f = std.mem.replace(mut ink.flight, .None) ?? draw.Flight.new(order.now)
     for s in order.splashes { f.surge = std.f32.min(f.surge + s.force * 0.06, 5.0); if s.force > 10.0 { f.beat = 0.0 } }
     let (w, h) = (ink.canvas.w.to_f32(), ink.canvas.h.to_f32())
     let eye = if order.pointer is .Some(p) { (p.0.to_f32() / w * 2.0 - 1.0, p.1.to_f32() / h * 2.0 - 1.0) } else { (0.0f32, 0.0f32) }

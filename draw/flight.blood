@@ -1,11 +1,11 @@
-namespace kernel
+namespace draw
 
 /// A way down an artery, and what swims there. The game steers it, the wallpaper drifts.
 pub struct Flight {
-    artery: draw.Artery
-    cells: draw.Cells
-    stream: Vec<draw.Cell>
-    swim: draw.Swim
+    artery: Artery
+    cells: Cells
+    stream: Vec<Cell>
+    swim: Swim
     seed: u32
     /// Between two heartbeats, from 0 to 1.
     beat: f32
@@ -14,12 +14,12 @@ pub struct Flight {
     last: u64
 }
 
-const DEEPEST: f32 = 28.0
+pub const DEEPEST: f32 = 28.0
 const RED_CELLS: u64 = 64
 
 pub fn Flight.new(now: u64) -> Flight {
     let f = Flight {
-        artery: draw.Artery.new(), cells: draw.Cells.new(), stream: [], swim: draw.Swim { along: 0.0, x: 0.0, y: 0.0, lean: 0.0, pulse: 0.0 },
+        artery: Artery.new(), cells: Cells.new(), stream: [], swim: Swim { along: 0.0, x: 0.0, y: 0.0, lean: 0.0, pulse: 0.0 },
         seed: (now & 0xffff).to_u32() + 1, beat: 0.0, surge: 0.0, last: now,
     }
     for i in 0..RED_CELLS { let c = f.spawn(false); c.along = i.to_f32() * DEEPEST / RED_CELLS.to_f32() + 0.5; f.stream.push(c) }
@@ -28,15 +28,15 @@ pub fn Flight.new(now: u64) -> Flight {
 
 /// From 0 to 1.
 pub fn Flight.chance(mut f: Flight) -> f32 {
-    f.seed = draw.hash(f.seed + 1)
+    f.seed = hash(f.seed + 1)
     (f.seed & 0xffff).to_f32() / 65536.0
 }
 
 /// A cell as far away as one can see.
-pub fn Flight.spawn(mut f: Flight, white: bool) -> draw.Cell {
+pub fn Flight.spawn(mut f: Flight, white: bool) -> Cell {
     let turn = f.chance() * 6.2831853
     let out = std.f32.sqrt(f.chance()) * if white { 0.6 } else { 0.78 }
-    draw.Cell {
+    Cell {
         along: f.swim.along + DEEPEST + f.chance() * 2.0, x: out * std.f32.cos(turn), y: out * std.f32.sin(turn),
         size: if white { 0.17 } else { 0.11 + f.chance() * 0.04 }, tilt: f.chance() * 2.0, turn: f.chance() * 6.28, white,
     }
@@ -50,21 +50,21 @@ pub fn Flight.advance(mut f: Flight, speed: f32, dt: f32) {
 }
 
 /// Lets one cell tumble along.
-pub fn Flight.carry(f: Flight, mut c: draw.Cell, speed: f32, dt: f32) {
+pub fn Flight.carry(f: Flight, mut c: Cell, speed: f32, dt: f32) {
     c.along += speed * dt * if c.white { 0.1 } else { 0.3 }
     c.tilt += dt * (0.3 + c.size * 3.0)
     c.turn += dt * (c.size - 0.13) * 20.0
 }
 
 /// Draws all of it as it looks from here, leaning over by `shake` more than it does.
-pub fn Flight.show(mut f: Flight, mut c: draw.Canvas, shake: f32, wide: bool) needs { std.tasks.Tasks } {
+pub fn Flight.show(mut f: Flight, mut c: Canvas, shake: f32, wide: bool) needs { std.tasks.Tasks } {
     f.artery.fit(c.w, c.h)
     let s = f.swim
     s.lean += shake
     let order: Vec<(u64, u64)> = []
     for i in 0..f.stream.len() { if f.stream[i].along > s.along { order.push((((f.stream[i].along - s.along) * 1000.0).to_u64(), i)) } }
     order.sort()
-    let ahead: Vec<draw.Cell> = []
+    let ahead: Vec<Cell> = []
     for i in 0..order.len() { ahead.push(f.stream[order[order.len() - 1 - i].1]) }
     if wide { f.artery.show_wide(mut c, s, f.cells, ahead) } else { f.artery.show(mut c, s, f.cells, ahead) }
 }

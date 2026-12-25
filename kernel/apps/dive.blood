@@ -2,7 +2,7 @@ namespace kernel
 
 /// Swim down an artery. Catch the red cells, keep away from the white ones.
 pub struct Dive {
-    flight: Flight
+    flight: draw.Flight
     /// Sideways, in radii a second.
     drift: (f32, f32)
     /// Left, right, up and down, while they are held.
@@ -32,7 +32,7 @@ const CLOSE: f32 = 0.2
 
 pub fn Dive.new(os: Os) -> Dive {
     Dive {
-        flight: Flight.new(os.now), drift: (0.0, 0.0), held: [false, false, false, false], pull: .None, mood: .Waiting, lives: 3, caught: 0,
+        flight: draw.Flight.new(os.now), drift: (0.0, 0.0), held: [false, false, false, false], pull: .None, mood: .Waiting, lives: 3, caught: 0,
         best: best_of(DIVE_FILE, os), echoed: false, struck: 0, fed: 0, spray: [], last: os.now,
     }
 }
@@ -140,7 +140,7 @@ priv fn Dive.flow(mut d: Dive, dt: f32, mut os: Os) needs { Cpu } {
     let wanted = if alive { std.num.min(2 + d.caught / 9, 12) } else { 0 }
     if whites < wanted {
         for i in 0..d.flight.stream.len() {
-            if d.flight.stream[i].white || d.flight.stream[i].along - d.flight.swim.along < DEEPEST - 1.0 { continue }
+            if d.flight.stream[i].white || d.flight.stream[i].along - d.flight.swim.along < draw.DEEPEST - 1.0 { continue }
             d.flight.stream[i] = d.flight.spawn(true)
             break
         }
