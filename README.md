@@ -4,7 +4,7 @@
 
 A desktop operating system written in [Blood](https://blood-lang.org), from the boot sector to the web browser. There is no Linux under it, no C and no GPU. The wallpaper is a liquid simulation, and the CPU draws all of it at 60 frames per second.
 
-![Blood OS starting, its tools, its window switcher, the bath and the crash screen](docs/tour.webp)
+![Blood OS playing a song, its tools, its window switcher, the moon, the bath and the crash screen](docs/desktop.webp)
 
 ## Run it
 
@@ -43,7 +43,7 @@ Windows come back after a restart, and the filesystem survives a power cut in th
 
 Try `spell` with a word, `moon`, and `crash`. The rest is hidden, and you have to find it.
 
-![Windows standing in a row in the switcher](docs/switcher.png)
+![The window switcher, with the music player in front](docs/windows.png)
 
 ## Keys
 
