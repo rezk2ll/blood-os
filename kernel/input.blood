@@ -32,6 +32,7 @@ pub struct Input {
     keys: str
     packet: Vec<u8>
     packet_size: u64
+    tablet: Tablet
 }
 
 priv fn settle(full: bool) needs { Cpu } {
@@ -67,12 +68,14 @@ pub fn Input.start() -> Input needs { Cpu } {
     for rate in [200u8, 100, 80] { let _ = mouse(0xf3); let _ = mouse(rate) }
     let _ = mouse(0xf2)
     let wheel = receive() == 3
+    let _ = mouse(0xf3)
+    let _ = mouse(200)
     let _ = mouse(0xf4)
     Cpu.sti()
     Input {
         key_tail: Cpu.peek32(KEY_HEAD), mouse_tail: Cpu.peek32(MOUSE_HEAD),
         extended: false, shift: false, ctrl: false, alt: false, third: false, hand: hand.Hand.new(), keys: "",
-        packet: [], packet_size: if wheel { 4 } else { 3 },
+        packet: [], packet_size: if wheel { 4 } else { 3 }, tablet: Tablet.find(),
     }
 }
 
@@ -85,6 +88,15 @@ pub fn Input.poll(mut in_: Input, mut desk: Desk) needs { Cpu } {
     }
     if in_.keys != desk.os.settings.keys { in_.keys = desk.os.settings.keys.clone(); in_.hand.wear(in_.keys) }
     let mouse_head = Cpu.peek32(MOUSE_HEAD)
+    if in_.tablet.there {
+        // Its news come with a mouse interrupt whose bytes mean nothing.
+        if in_.mouse_tail == mouse_head { return }
+        in_.mouse_tail = mouse_head
+        while in_.tablet.next(desk.screen.w, desk.screen.h) is .Some(t) {
+            desk.pointer_moved(t.x - desk.pointer.x, t.y - desk.pointer.y, t.left, t.right, t.wheel)
+        }
+        return
+    }
     while in_.mouse_tail != mouse_head {
         let v = Cpu.peek8(MOUSE_RING + (in_.mouse_tail & 0xfff).to_u64())
         in_.mouse_tail = in_.mouse_tail.wrapping_add(1)

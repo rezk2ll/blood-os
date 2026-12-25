@@ -22,7 +22,8 @@ extern service Cpu {
     fn tsc() -> u64 = "cpu_tsc";
     fn dice() -> u64 = "cpu_dice";
     fn id(leaf: u32, @ptr mut to: [u32]) = "cpu_id";
-    fn reset() = "cpu_reset";
+    fn host(command: u32, argument: u32, @ptr mut to: [u32]) = "cpu_host";
+    fn reset()= "cpu_reset";
 }
 
 // Fixed addresses, shared with `forge/layout.blood`.

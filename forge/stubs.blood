@@ -4,6 +4,9 @@ namespace forge
 const A0: Reg = .Di
 const A1: Reg = .Si
 const A2: Reg = .Dx
+// The door that VMware opened for its guests and QEMU has too.
+const HOST_MAGIC: u64 = 0x564d5868
+const HOST_PORT: u64 = 0x5658
 const A3: Reg = .Cx
 
 /// Everything below Blood's floor: CPU instructions, interrupt entry, and the few C symbols the
@@ -210,12 +213,23 @@ priv fn ports(mut a: Asm) {
     a.mov(32, .Ax, A0)
     a.alu(.Xor, 32, .Cx, .Cx)
     a.cpuid()
+    a.label("four_words")
     a.store(32, at(.R8, 0), .Ax)
     a.store(32, at(.R8, 4), .Bx)
     a.store(32, at(.R8, 8), .Cx)
     a.store(32, at(.R8, 12), .Dx)
     a.pop(.Bx)
     a.ret()
+    // (command, argument, destination): asks the machine this one runs in, if there is one
+    entry(mut a, "cpu_host")
+    a.push(.Bx)
+    a.mov(64, .R8, A2)
+    a.mov(32, .Cx, A0)
+    a.mov(32, .Bx, A1)
+    a.set(32, .Ax, HOST_MAGIC)
+    a.set(32, .Dx, HOST_PORT)
+    a.input(32)
+    a.jump("four_words")
     entry(mut a, "cpu_reset")
     a.store_imm(16, abs(GDT_AT + 0x50), 0)
     a.lidt(abs(GDT_AT + 0x50))

@@ -1,0 +1,46 @@
+namespace kernel
+
+/// The pointer of the machine this one runs in. It says where it is rather than how far it moved,
+/// so it needs no capturing and cannot drift. Only a virtual machine has it.
+pub struct Tablet { there: bool }
+
+@derive(Copy)
+pub struct Touch { x: i64, y: i64, left: bool, right: bool, wheel: i64 }
+
+const HOST_VERSION: u32 = 10
+const TABLET_DATA: u32 = 39
+const TABLET_STATUS: u32 = 40
+const TABLET_COMMAND: u32 = 41
+const TABLET_WAKE: u32 = 0x45414552
+const TABLET_ABSOLUTE: u32 = 0x53424152
+
+priv fn ask(command: u32, argument: u32) -> [u32; 4] needs { Cpu } {
+    let words: Vec<u32> = Vec.filled(4, 0u32)
+    Cpu.host(command, argument, mut words.slice_mut(0, 4))
+    [words[0], words[1], words[2], words[3]]
+}
+
+pub fn Tablet.find() -> Tablet needs { Cpu } {
+    if ask(HOST_VERSION, 0)[1] != 0x564d5868 { return Tablet { there: false } }
+    Tablet { there: wake_tablet() }
+}
+
+priv fn wake_tablet() -> bool needs { Cpu } {
+    let _ = ask(TABLET_COMMAND, TABLET_WAKE)
+    if ask(TABLET_STATUS, 0)[0] & 0xffff == 0 { return false }
+    if ask(TABLET_DATA, 1)[0] != 0x3442554a { return false }
+    let _ = ask(TABLET_COMMAND, TABLET_ABSOLUTE)
+    true
+}
+
+/// What the pointer did next, on a screen of this size, or nothing.
+pub fn Tablet.next(mut t: Tablet, w: i64, h: i64) -> Option<Touch> needs { Cpu } {
+    if !t.there { return .None }
+    let status = ask(TABLET_STATUS, 0)[0]
+    // It gives up when it is not read in time.
+    if status >> 16 == 0xffff { t.there = wake_tablet(); return .None }
+    if status & 0xffff < 4 { return .None }
+    let e = ask(TABLET_DATA, 4)
+    let wheel: i64 = if e[3] == 0 { 0 } else { if e[3] >> 31 != 0 { 1 } else { -1 } }
+    .Some(Touch { x: e[1].to_i64() * w >> 16, y: e[2].to_i64() * h >> 16, left: e[0] & 0x20 != 0, right: e[0] & 0x10 != 0, wheel })
+}
