@@ -6,6 +6,8 @@ pub const E820_AT: u64 = 0x5100
 pub const E820_MAX: u64 = 64
 pub const VBE_INFO: u64 = 0x6000
 pub const VBE_MODE: u64 = 0x6200
+/// Where the disk's engine finds what to move. The kernel uses it again.
+pub const LIST_AT: u64 = 0x7000
 pub const STAGE2_AT: u64 = 0x8000
 pub const BOUNCE_AT: u64 = 0x20000
 pub const CPU_DATA: u64 = 0x40000

@@ -1,0 +1,161 @@
+namespace forge
+
+const PIECE: u64 = 128
+const ENGINE_POLLS: u64 = 1 << 20
+
+/// Loads both ranges with the IDE controller's own engine, which writes to any address by itself.
+/// The BIOS copies word by word instead, and that was most of the start. Jumps to `done`, or goes
+/// on to the BIOS when anything is out of the ordinary.
+priv fn load_by_engine(mut a: Asm, plan: BootPlan, done: str) {
+    a.load_at(8, .Ax, "drive")
+    a.alu_imm(.Cmp, 8, .Ax, 0x80)
+    a.jump_if(.Ne, "no_engine")
+    // An IDE controller on the old ports with an engine, by its class.
+    a.set(32, .Cx, 0x80000008)
+    a.label("next_function")
+    read_config(mut a)
+    a.alu_imm(.And, 32, .Ax, 0xffff8100)
+    a.alu_imm(.Cmp, 32, .Ax, 0x01018000)
+    a.jump_if(.E, "found_engine")
+    a.alu_imm(.Add, 32, .Cx, 0x100)
+    a.alu_imm(.Cmp, 32, .Cx, 0x80010000)
+    a.jump_if(.B, "next_function")
+    a.jump("no_engine")
+    a.label("found_engine")
+    a.alu_imm(.Sub, 32, .Cx, 4)
+    read_config(mut a)
+    a.alu_imm(.And, 32, .Ax, 0xffff)
+    a.alu_imm(.Or, 32, .Ax, 5)
+    a.output(32)
+    a.alu_imm(.Add, 32, .Cx, 0x1c)
+    read_config(mut a)
+    a.alu_imm(.And, 16, .Ax, 0xfffc)
+    a.jump_if(.E, "no_engine")
+    a.store_at(16, "engine", .Ax)
+    out8(mut a, 0x3f6, 2)
+    out8(mut a, 0x1f6, 0xe0)
+    a.set(16, .Dx, 0x3f6)
+    for _ in 0..4u64 { a.input(8) }
+    a.alu_imm(.Cmp, 8, .Ax, 0) // no disk
+    a.jump_if(.E, "engine_failed")
+
+    // It has to be the disk this very code came from.
+    engine_range(mut a, STAGE2_LBA, BOUNCE_AT, 1)
+    a.set(16, .Ax, BOUNCE_AT >> 4)
+    a.load_seg(.Es, .Ax)
+    a.set(16, .Si, STAGE2_AT)
+    a.alu(.Xor, 16, .Di, .Di)
+    a.set(16, .Cx, 256)
+    a.bytes(b"\xf3\xa7") // repe cmpsw
+    a.set(16, .Ax, 0)
+    a.load_seg(.Es, .Ax)
+    a.jump_if(.Ne, "engine_failed")
+
+    engine_range(mut a, KERNEL_LBA, KERNEL_AT, plan.kernel_sectors)
+    engine_range(mut a, plan.bundle_lba, BUNDLE_AT, plan.bundle_sectors)
+    a.jump(done)
+
+    fetch(mut a)
+    a.label("engine")
+    a.word(0)
+    a.label("engine_failed")
+    a.load_at(16, .Dx, "engine")
+    a.set(8, .Ax, 0)
+    a.output(8)
+    out8(mut a, 0x3f6, 0)
+    a.label("no_engine")
+}
+
+// The configuration register at ecx, into eax. Leaves dx on the data port.
+priv fn read_config(mut a: Asm) {
+    a.mov(32, .Ax, .Cx)
+    a.set(16, .Dx, 0xcf8)
+    a.output(32)
+    a.set(16, .Dx, 0xcfc)
+    a.input(32)
+}
+
+priv fn out8(mut a: Asm, port: u64, value: u64) {
+    a.set(16, .Dx, port)
+    a.set(8, .Ax, value)
+    a.output(8)
+}
+
+priv fn engine_range(mut a: Asm, lba: u64, dst: u64, sectors: u64) {
+    let done: u64 = 0
+    // No piece crosses 64 KiB, which the engine could not do.
+    while done < sectors {
+        let count = std.num.min(sectors - done, PIECE)
+        a.set(32, .Bx, lba + done)
+        a.set(32, .Di, dst + done * 512)
+        a.set(16, .Cx, count)
+        a.call("fetch")
+        a.jump_if(.B, "engine_failed")
+        done += count
+    }
+}
+
+// Reads cx sectors from ebx to edi, or returns carry.
+priv fn fetch(mut a: Asm) {
+    a.label("fetch")
+    a.store(32, abs(LIST_AT), .Di)
+    a.zext(16, .Ax, .Cx)
+    a.shl(16, .Ax, 9)
+    a.alu_imm(.Or, 32, .Ax, 0x80000000)
+    a.store(32, abs(LIST_AT + 4), .Ax)
+    a.load_at(16, .Dx, "engine")
+    a.set(8, .Ax, 0)
+    a.output(8)
+    a.alu_imm(.Add, 16, .Dx, 4)
+    a.set(32, .Ax, LIST_AT)
+    a.output(32)
+    a.alu_imm(.Sub, 16, .Dx, 2)
+    a.input(8)
+    a.alu_imm(.Or, 8, .Ax, 6)
+    a.output(8)
+
+    out8(mut a, 0x1f6, 0xe0)
+    a.set(16, .Dx, 0x3f6)
+    for _ in 0..4u64 { a.input(8) }
+    a.set(16, .Dx, 0x1f2)
+    a.mov(16, .Ax, .Cx)
+    a.output(8)
+    for port in [0x1f3u64, 0x1f4, 0x1f5] {
+        a.set(16, .Dx, port)
+        a.mov(16, .Ax, .Bx)
+        a.output(8)
+        a.shr(32, .Bx, 8)
+    }
+    out8(mut a, 0x1f7, 0xc8)
+    a.load_at(16, .Dx, "engine")
+    a.set(8, .Ax, 9)
+    a.output(8)
+
+    a.set(32, .Cx, ENGINE_POLLS)
+    a.label("fetching")
+    a.alu_imm(.Sub, 32, .Cx, 1)
+    a.jump_if(.E, "fetch_failed")
+    a.load_at(16, .Dx, "engine")
+    a.alu_imm(.Add, 16, .Dx, 2)
+    a.input(8)
+    a.mov(16, .Bx, .Ax)
+    a.alu_imm(.And, 8, .Ax, 2)
+    a.jump_if(.Ne, "fetch_failed")
+    a.alu_imm(.And, 8, .Bx, 1)
+    a.jump_if(.Ne, "fetching")
+    a.set(16, .Dx, 0x1f7)
+    a.input(8)
+    a.mov(16, .Bx, .Ax)
+    a.alu_imm(.And, 8, .Ax, 0x88)
+    a.jump_if(.Ne, "fetching")
+    a.alu_imm(.And, 8, .Bx, 0x21)
+    a.jump_if(.Ne, "fetch_failed")
+    a.load_at(16, .Dx, "engine")
+    a.set(8, .Ax, 0)
+    a.output(8)
+    a.byte(0xf8) // clc
+    a.ret()
+    a.label("fetch_failed")
+    a.byte(0xf9) // stc
+    a.ret()
+}
