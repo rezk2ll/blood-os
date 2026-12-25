@@ -4,7 +4,7 @@
 
 A desktop operating system written in [Blood](https://blood-lang.org), from the boot sector to the web browser. There is no Linux under it, no C and no GPU. It starts as a liquid that spells its name, then drops you into an artery, and that is your desktop. The CPU draws all of it at 60 frames per second.
 
-![Blood OS playing a song, its tools, its window switcher, the moon, a flight down an artery and the crash screen](docs/demo.webp)
+![Blood OS starting up, opening into the artery, playing a song and turning a 3D heart](docs/tour.webp)
 
 ## Run it
 
@@ -47,7 +47,7 @@ The artery leans after the mouse, and a click makes the heart jump. `set wallpap
 
 Try `spell` with a word, `moon`, and `crash`. The rest is hidden, and you have to find it.
 
-![The window switcher, with the music player in front](docs/windows.png)
+![The desktop, with the terminal, the music player and the vitals open](docs/desktop.webp)
 
 ## Keys
 
