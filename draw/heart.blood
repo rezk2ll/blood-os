@@ -27,14 +27,6 @@ priv fn chamber(p: (f32, f32, f32), a: (f32, f32, f32), b: (f32, f32, f32), r0: 
     std.f32.sqrt(dx * dx + dy * dy + dz * dz) - r0 - (r1 - r0) * t - more * 6.75 * t * (1.0 - t) * (1.0 - t)
 }
 
-// The coronary arteries as seen from the front: x, y, x, y, how thick.
-const CORONARY: [(f32, f32, f32, f32, f32); 11] = [
-    (0.16, -0.24, 0.10, 0.02, 0.030), (0.10, 0.02, 0.17, 0.28, 0.027), (0.17, 0.28, 0.29, 0.58, 0.020),
-    (0.10, 0.02, 0.32, 0.16, 0.019), (0.32, 0.16, 0.42, 0.36, 0.015), (0.17, 0.28, 0.33, 0.42, 0.015),
-    (-0.18, -0.20, -0.40, 0.00, 0.028), (-0.40, 0.00, -0.44, 0.22, 0.022), (-0.36, -0.03, -0.18, 0.16, 0.017),
-    (-0.18, 0.16, -0.08, 0.36, 0.013), (0.13, 0.14, -0.02, 0.26, 0.013),
-]
-
 // The aorta, the trunk to the lungs, and the two great veins. `thin` is taken off every radius.
 priv fn vessels(p: (f32, f32, f32), thin: f32) -> f32 {
     let aorta = pipe(p, (-0.06, -0.15, 0.02), (-0.13, -0.56, 0.06), 0.15, 0.145)
@@ -47,48 +39,36 @@ priv fn vessels(p: (f32, f32, f32), thin: f32) -> f32 {
     let lungs = pipe(p, (-0.02, -0.05, 0.24), (0.07, -0.42, 0.20), 0.16, 0.14)
     lungs = melt(lungs, pipe(p, (0.07, -0.42, 0.20), (0.24, -0.58, 0.04), 0.14, 0.12), 0.05)
     lungs = melt(lungs, pipe(p, (0.24, -0.58, 0.04), (0.56, -0.62, -0.10), 0.11, 0.085), 0.05)
-    let veins = std.f32.min(pipe(p, (-0.38, -0.25, -0.04), (-0.36, -1.1, 0.0), 0.12, 0.11), pipe(p, (-0.36, 0.0, -0.12), (-0.32, 0.46, -0.14), 0.12, 0.10))
-    melt(std.f32.min(aorta, lungs), veins, 0.03) + thin
+    let veins = std.f32.min(pipe(p, (-0.38, -0.25, -0.04), (-0.36, -1.1, 0.0), 0.12, 0.11), pipe(p, (-0.36, 0.0, -0.12), (-0.32, 0.6, -0.14), 0.12, 0.10))
+    melt(melt(aorta, lungs, 0.05), veins, 0.05) + thin
 }
 
-// How far a coronary artery stands out here.
-priv fn coronary(x: f32, y: f32, z: f32) -> f32 {
-    if z < -0.1 { return 0.0 }
-    let raised = 0.0f32
-    for i in 0..CORONARY.len() {
-        let v = CORONARY[i]
-        let (ux, uy) = (v.2 - v.0, v.3 - v.1)
-        let t = std.f32.clamp(((x - v.0) * ux + (y - v.1) * uy) / (ux * ux + uy * uy), 0.0, 1.0)
-        let bend = 0.036 * std.f32.sin(t * 12.566)
-        let (dx, dy) = (x - v.0 - ux * t + uy * bend, y - v.1 - uy * t - ux * bend)
-        let d2 = (dx * dx + dy * dy) / (v.4 * v.4 * 4.0)
-        if d2 < 1.0 { raised = std.f32.max(raised, v.4 * 1.2 * (1.0 - d2) * (1.0 - d2)) }
-    }
-    raised * std.f32.clamp((z + 0.1) * 8.0, 0.0, 1.0)
-}
-
-/// The distance to the surface of a heart, seen from the front.
-pub fn heart_at(x: f32, y: f32, z: f32) -> f32 {
+// The heart without its great vessels.
+priv fn flesh_at(x: f32, y: f32, z: f32) -> f32 {
     let p = (x, y, z)
-    let left = chamber(p, (0.08, -0.02, -0.04), (0.33, 0.56, 0.08), 0.35, 0.15, 0.07)
-    let right = chamber(p, (-0.24, 0.02, 0.10), (0.20, 0.52, 0.14), 0.29, 0.09, 0.09)
-    let body = melt(left, right, 0.04)
+    let left = chamber(p, (0.08, -0.02, -0.04), (0.32, 0.58, 0.09), 0.35, 0.115, 0.075)
+    let right = chamber(p, (-0.24, 0.02, 0.10), (0.20, 0.50, 0.12), 0.29, 0.10, 0.085)
+    let body = melt(left, right, 0.12)
     // Muscle runs around the chambers in strands.
     if std.f32.abs(body) < 0.08 {
         body += 0.0035 * std.f32.sin(30.0 * (x * 0.55 + y * 0.8) + 2.5 * std.f32.sin(6.0 * x - 3.0 * y) + 5.0 * z)
             + 0.005 * std.f32.sin(9.0 * x + 4.0 * z) * std.f32.sin(11.0 * y - 5.0 * z)
     }
-    // The arteries lie on the flesh, each in a bed of its own.
-    if body < 0.12 { body -= coronary(x, y, z) }
     let halls = std.f32.min(pipe(p, (-0.42, -0.28, -0.02), (-0.36, -0.06, 0.0), 0.23, 0.21), pipe(p, (0.12, -0.30, -0.22), (0.30, -0.26, -0.18), 0.24, 0.20))
     // The ears of the two halls.
     let ears = std.f32.min(pipe(p, (-0.40, -0.30, 0.12), (-0.22, -0.34, 0.25), 0.13, 0.07), pipe(p, (0.36, -0.28, -0.06), (0.26, -0.20, 0.17), 0.12, 0.06))
     ears += 0.008 * std.f32.sin(x * 60.0 + y * 30.0)
-    let flesh = melt(melt(body, halls, 0.06), ears, 0.03)
-    let whole = melt(flesh, vessels(p, 0.0), 0.05)
+    melt(melt(body, halls, 0.09), ears, 0.06)
+}
+
+/// The distance to the surface of a heart, seen from the front.
+pub fn heart_at(x: f32, y: f32, z: f32) -> f32 {
+    let p = (x, y, z)
+    let whole = melt(flesh_at(x, y, z), vessels(p, 0.0), 0.08)
     // The vessels are cut open at their ends and hollow.
-    whole = std.f32.max(std.f32.max(whole, -0.98 - y), x - 0.52)
-    let hollow = std.f32.max(vessels(p, 0.05), std.f32.min(y + 0.90, std.f32.max(0.40 - x, y + 0.4)))
+    let below = std.f32.max(x + 0.14, z + 0.0)
+    whole = std.f32.max(std.f32.max(whole, -0.98 - y), std.f32.max(x - 0.52, std.f32.min(y - 0.44, 0.0 - below)))
+    let hollow = std.f32.max(vessels(p, 0.05), std.f32.min(std.f32.min(y + 0.90, std.f32.max(0.40 - x, y + 0.4)), std.f32.max(0.36 - y, below)))
     whole = std.f32.max(whole, 0.0 - hollow)
     // Thin pipes and folds bend the field, so that it must promise less than it measures.
     whole * 0.9
@@ -97,8 +77,7 @@ pub fn heart_at(x: f32, y: f32, z: f32) -> f32 {
 /// A heart, ready to be drawn. `n` is how fine it is.
 pub fn Solid.heart(n: u64) -> Solid {
     let s = Solid.carve(n, |x, y, z| heart_at(x, y, z))
-    // The arteries on the flesh are paler, and only where nothing lies over them.
-    s.paint(|x, y, z| if y > -0.25 && z > 0.0 { std.f32.min(coronary(x, y, z) * 45.0, 1.0) } else { 0.0 })
+    s.crown_heart()
     s
 }
 

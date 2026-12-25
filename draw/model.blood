@@ -120,7 +120,7 @@ priv fn Solid.join(corners: Vec<(f32, f32, f32)>) -> Solid fails { NotSolid } {
         looks.push((0.0 - n.0, 0.0 - n.1, 0.0 - n.2))
     }
 
-    let s = Solid { at: [], facing: [], open: [], pale: [], faces: [], shut: false }
+    let s = Solid { at: [], facing: [], moves: [], open: [], pale: [], faces: [], shut: false }
     let names: Vec<u32> = Vec.filled(at.len(), 0u32)
     let from: u64 = 0
     while from < order.len() {
@@ -155,6 +155,7 @@ priv fn Solid.join(corners: Vec<(f32, f32, f32)>) -> Solid fails { NotSolid } {
     for i in 0..at.len() / 3 { s.faces.push((names[i * 3], names[i * 3 + 2], names[i * 3 + 1])) }
     s.shut = is_shut(at, order, looks)
     s.shade_folds()
+    s.moves = s.facing.view_of().to_vec()
     s
 }
 
