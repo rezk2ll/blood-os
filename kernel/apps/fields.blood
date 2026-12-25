@@ -1,0 +1,247 @@
+namespace kernel
+
+/// The list of a choice while it hangs open: which field it belongs to and the first option that shows.
+@derive(Copy)
+priv struct Menu { field: u64, top: u64, place: draw.Rect }
+
+const LINE_TALL: i64 = 28
+const MENU_ROW: i64 = 24
+const MENU_ROWS: u64 = 10
+
+/// Gives every field of a new page its line to type in. The page may ask for the caret.
+pub fn Browser.take_fields(mut b: Browser) {
+    b.entries.clear()
+    b.focus = -1
+    b.menu = .None
+    for i in 0..b.page.fields.len() {
+        let area = b.page.fields[i].kind == .Area
+        b.entries.push(Entry.new(b.page.fields[i].value, if area { b.page.fields[i].rows } else { 1 }))
+        if b.page.fields[i].first && b.focus < 0 && !b.typing { b.focus = i.to_i64() }
+    }
+}
+
+/// The room field `i` takes.
+pub fn Browser.field_size(b: Browser, i: u64, most: i64, os: Os) -> (i64, i64) {
+    let cell = os.type_.width(MONO, 14, "M")
+    let (w, h) = match b.page.fields[i].kind {
+        .Tick | .Dot => (18i64, LINE_TALL)
+        .Press => (os.type_.width(BOLD, 14, b.page.fields[i].hint) + 28, LINE_TALL)
+        .Choice => {
+            let widest = cell * 4
+            for o in b.page.fields[i].options { widest = std.num.max(widest, os.type_.width(MONO, 14, o.0)) }
+            (std.num.min(widest, cell * 40) + 40, LINE_TALL)
+        }
+        .Area => (b.page.fields[i].wide.to_i64() * cell + 20, b.page.fields[i].rows.to_i64() * 21 + 8)
+        _ => (b.page.fields[i].wide.to_i64() * cell + 20, LINE_TALL)
+    }
+    (std.num.min(w, most), h)
+}
+
+pub fn Browser.draw_field(mut b: Browser, mut c: draw.Canvas, mut os: Os, i: u64, r: draw.Rect) {
+    let live = b.focus == i.to_i64()
+    let edge = if live { BLOOD } else { EDGE }
+    match b.page.fields[i].kind {
+        .Tick => {
+            let box = draw.rect(r.x, r.y + 5, 18, 18)
+            c.fill(box, PANEL)
+            c.frame(box, edge)
+            if b.page.fields[i].on { c.fill(box.inset(4), BLOOD) }
+        }
+        .Dot => {
+            let (x, y) = ((r.x + 9).to_f32(), (r.y + 14).to_f32())
+            c.ring(x, y, 7.5, 9.0, edge, 256)
+            if b.page.fields[i].on { c.bead(x, y, 5.0) }
+        }
+        .Press => {
+            c.fill(r, if live { DRIED } else { RAISED })
+            c.frame(r, edge)
+            let _ = os.type_.text(mut c, BOLD, 14, r.x + 14, r.y + 4, b.page.fields[i].hint, BONE)
+        }
+        .Choice => {
+            c.fill(r, PANEL)
+            c.frame(r, edge)
+            let up = os.type_.text(mut c, MONO, 14, r.x + 10, r.y + 4, clipped(os, b.shown_option(i), r.w - 40), BONE)
+            if up < r.right() - 14 { let _ = os.type_.text(mut c, MONO, 14, r.right() - 20, r.y + 4, "▾", BLOOD) }
+        }
+        _ => {
+            c.fill(r, INK)
+            c.frame(r, edge)
+            let secret = b.page.fields[i].kind == .Secret
+            let hint = b.page.fields[i].hint.clone()
+            b.entries[i].draw(mut c, mut os, draw.rect(r.x + 10, r.y + 3, r.w - 18, r.h - 7), 14, hint, live, secret)
+        }
+    }
+}
+
+priv fn Browser.shown_option(b: Browser, i: u64) -> str {
+    for o in b.page.fields[i].options { if o.1 == b.page.fields[i].value { return o.0.clone() } }
+    ""
+}
+
+priv fn clipped(os: Os, text: str, room: i64) -> str {
+    if os.type_.width(MONO, 14, text) <= room { return text.clone() }
+    let out = ""
+    for ch in text.chars() {
+        let c: u32 = ch
+        if os.type_.width(MONO, 14, out) + 20 > room { break }
+        out.push_scalar(c)
+    }
+    out.push("…")
+    out
+}
+
+/// The button went down on field `i`.
+pub fn Browser.press_field(mut b: Browser, i: u64, x: i64, y: i64, mut os: Os) {
+    let again = b.focus == i.to_i64()
+    b.focus = i.to_i64()
+    match b.page.fields[i].kind {
+        .Tick | .Dot => b.page.flip(i)
+        .Press => b.submit(i, mut os)
+        .Choice => b.open_menu(i)
+        _ => {
+            // Its line starts at its own first column until it has the caret.
+            if !again { b.entries[i].left = 0; b.entries[i].top = 0 }
+            b.entries[i].press(x, y, os.now)
+            b.held_field = true
+        }
+    }
+}
+
+priv fn Browser.open_menu(mut b: Browser, i: u64) {
+    let at: u64 = 0
+    for k in 0..b.page.fields[i].options.len() { if b.page.fields[i].options[k].1 == b.page.fields[i].value { at = k } }
+    let count = b.page.fields[i].options.len()
+    if count == 0 { return }
+    b.menu = .Some(Menu { field: i, top: std.num.min(at.saturating_sub(MENU_ROWS / 2), count.saturating_sub(MENU_ROWS)), place: draw.rect(0, 0, 0, 0) })
+}
+
+/// A press while a list hangs open picks from it, or just closes it.
+pub fn Browser.press_menu(mut b: Browser, m: Menu, x: i64, y: i64) {
+    b.menu = .None
+    if !m.place.contains(x, y) { return }
+    let k = m.top + ((y - m.place.y) / MENU_ROW).to_u64()
+    if k < b.page.fields[m.field].options.len() { b.page.fields[m.field].value = b.page.fields[m.field].options[k].1.clone() }
+}
+
+pub fn Browser.wheel_menu(mut b: Browser, m: Menu, by: i64) {
+    let last = b.page.fields[m.field].options.len().saturating_sub(MENU_ROWS)
+    let top = std.num.clamp(m.top.to_i64() - by * 3, 0, last.to_i64()).to_u64()
+    b.menu = .Some(Menu { field: m.field, top, place: m.place })
+}
+
+/// Draws the open list below its field, or above it when there is more room.
+pub fn Browser.draw_menu(mut b: Browser, mut c: draw.Canvas, mut os: Os, m: Menu, r: draw.Rect) {
+    let count = b.page.fields[m.field].options.len()
+    let rows = std.num.min(count, MENU_ROWS)
+    let high = rows.to_i64() * MENU_ROW
+    let y = if r.bottom() + high < c.h || r.y - high < TOP { r.bottom() } else { r.y - high }
+    let place = draw.rect(r.x, y, r.w, high)
+    b.menu = .Some(Menu { field: m.field, top: m.top, place })
+    c.shadow(place)
+    c.fill(place, PANEL)
+    for n in 0..rows {
+        let k = m.top + n
+        let row = draw.rect(place.x, y + n.to_i64() * MENU_ROW, place.w, MENU_ROW)
+        let on = b.page.fields[m.field].options[k].1 == b.page.fields[m.field].value
+        if on { c.fill(row, DRIED) }
+        let _ = os.type_.text(mut c, MONO, 14, row.x + 10, row.y + 2, clipped(os, b.page.fields[m.field].options[k].0, row.w - 24), if on { BONE } else { TEXT })
+    }
+    if count > rows {
+        let long = std.num.max(high * rows.to_i64() / count.to_i64(), 16)
+        c.fill(draw.rect(place.right() - 4, y + (high - long) * m.top.to_i64() / (count - rows).to_i64(), 3, long), BLOOD)
+    }
+    c.frame(place, BLOOD)
+}
+
+/// Types a key into the field that has the caret. False when the page should have it.
+pub fn Browser.field_key(mut b: Browser, press: KeyPress, view: i64, mut os: Os) -> bool {
+    if b.menu is .Some(m) {
+        if press.key is .Escape | .Enter | .Tab { b.menu = .None; return true }
+        if b.step_choice(m.field, press) { b.open_menu(m.field) }
+        return true
+    }
+    if press.key is .Tab { b.next_field(press.shift, view); return true }
+    if b.focus < 0 { return false }
+    let i = b.focus.to_u64()
+    if press.key is .Escape { b.focus = -1; return true }
+    let kind = b.page.fields[i].kind
+    let space = press.key is .Char { c: ' ' }
+    match kind {
+        .Tick | .Dot => { if space { b.page.flip(i); return true } }
+        .Press => { if space || press.key is .Enter { b.submit(i, mut os); return true } }
+        .Choice => {
+            if space { b.open_menu(i); return true }
+            if b.step_choice(i, press) { return true }
+        }
+        _ => {
+            // A password can be typed and pasted, but not taken out again.
+            if kind == .Secret && press.ctrl && (press.key is .Char { c: 'c' } || press.key is .Char { c: 'x' }) { return true }
+            if b.entries[i].key(press, mut os) { return true }
+        }
+    }
+    if press.key is .Enter { b.submit(i, mut os); return true }
+    false
+}
+
+// Up and down walk through a choice, and a letter goes to the next option that starts with it.
+priv fn Browser.step_choice(mut b: Browser, i: u64, press: KeyPress) -> bool {
+    let count = b.page.fields[i].options.len()
+    if count == 0 { return false }
+    let at: u64 = 0
+    for k in 0..count { if b.page.fields[i].options[k].1 == b.page.fields[i].value { at = k } }
+    let to = at
+    match press.key {
+        .Up => to = at.saturating_sub(1)
+        .Down => to = std.num.min(at + 1, count - 1)
+        .Char { c } => {
+            if press.ctrl { return false }
+            let one = ""
+            one.push_scalar(c)
+            for k in 1..count + 1 {
+                let next = (at + k) % count
+                if b.page.fields[i].options[next].0.lower().starts_with(one.lower()) { to = next; break }
+            }
+        }
+        _ => return false
+    }
+    b.page.fields[i].value = b.page.fields[i].options[to].1.clone()
+    true
+}
+
+// Fields nobody sees are not in the layout, so the layout says which one is next.
+priv fn Browser.next_field(mut b: Browser, back: bool, view: i64) {
+    let all: Vec<(i64, i64)> = []
+    for p in b.placed { if p.field >= 0 { all.push((p.field, p.y)) } }
+    if all.len() == 0 { return }
+    let at = if back { 0 } else { all.len() - 1 }
+    for k in 0..all.len() { if all[k].0 == b.focus { at = k } }
+    let to = (at + if back { all.len() - 1 } else { 1 }) % all.len()
+    if b.focus < 0 && !back {
+        // The first one in sight, not the first of the page.
+        to = 0
+        for k in 0..all.len() { if all[k].1 >= b.target { to = k; break } }
+    }
+    b.focus = all[to].0
+    let y = all[to].1
+    if y < b.target + 20 || y > b.target + view - 60 { b.target = y - view / 3 }
+    let i = b.focus.to_u64()
+    if b.page.fields[i].kind is .Line | .Secret { b.entries[i].text.pick_all() }
+}
+
+// Sends the form that field `i` belongs to.
+priv fn Browser.submit(mut b: Browser, i: u64, mut os: Os) {
+    for k in 0..b.entries.len() { if b.page.fields[k].kind is .Line | .Secret | .Area { b.page.fields[k].value = b.entries[k].string() } }
+    let form = net.encode_form(b.page.answers(i))
+    let f = b.page.fields[i].form
+    let to = try { if b.page.forms[f].action == "" { b.url.clone() } else { b.address_of(b.page.forms[f].action)? } } catch { net.Refused { why } => { b.note = why; return } }
+    b.ahead.clear()
+    if !b.page.forms[f].post || to.starts_with("/") {
+        let end = std.num.min(to.find("?") ?? to.len(), to.find("#") ?? to.len())
+        b.go("${to[..end]}?$form", mut os)
+        return
+    }
+    os.cable.stack.drop_ask(b.waiting)
+    b.waiting = 0
+    b.note = ""
+    try { b.waiting = os.cable.stack.post(to, form)? } catch { net.Refused { why } => b.note = why }
+}

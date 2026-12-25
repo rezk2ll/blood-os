@@ -57,8 +57,54 @@ test "entities" {
     assert show("&lt;&#65;&#x42;&gt; AT&T &nope; &eacute;") == "<AB> AT&T &nope; é"
 }
 
+priv fn sends(p: Page, pressed: u64) -> str {
+    let out = ""
+    for a in p.answers(pressed) { out.push("${a.0}=${a.1};") }
+    out
+}
+
+test "a link is its words without the spaces around them" {
+    let p = read("go <a href=/x> to here </a>now")
+    assert p.pieces.len() == 4
+    assert p.pieces[2].text == "to here" && p.pieces[2].link == "/x"
+    assert p.pieces[3].text == " now" && p.pieces[1].link == ""
+}
+
+test "a form sends what is filled in" {
+    let p = read("<form action='/s?a=1&amp;b' method=POST>Name <input name=who value='A &quot;b&quot;'><input type=hidden name=t value=9><input type=password name=pw><input type=submit name=go value=Send><input type=submit name=no value=Drop></form><input name=stray>")
+    assert p.forms.len() == 1 && p.forms[0].post && p.forms[0].action == "/s?a=1&b"
+    assert p.fields.len() == 5
+    assert p.pieces[1].field == 0 && p.pieces[2].text == " " && p.pieces[3].field == 2
+    assert sends(p, 0) == "who=A \"b\";t=9;pw=;go=Send;"
+    assert sends(p, 4) == "who=A \"b\";t=9;pw=;no=Drop;"
+}
+
+test "ticks, dots and choices" {
+    let p = read("<form><input type=checkbox name=a checked> a<input type=checkbox name=b value=2><input type=radio name=r value=1 checked><input type=radio name=r value=2><select name=s><option value=x>One<option selected>Two &amp; a half</option></select></form>")
+    assert sends(p, 0) == "a=on;r=1;s=Two & a half;"
+    p.flip(0)
+    p.flip(1)
+    p.flip(3)
+    assert sends(p, 0) == "b=2;r=2;s=Two & a half;"
+    assert p.fields[4].options.len() == 2
+}
+
+test "long texts and buttons" {
+    let p = read("<form><textarea name=t rows=50>\n a &lt;b&gt;\n</textarea><button name=k value=v><b>Do</b> it</button><button type=button>No</button></form>")
+    assert p.fields.len() == 2
+    assert p.fields[0].value == " a <b>\n" && p.fields[0].rows == 12
+    assert p.fields[1].hint == "Do it"
+    assert sends(p, 1) == "t= a <b>\n;k=v;"
+}
+
+test "what a form hides is sent too" {
+    let p = read("<form><div style='display:none'><input name=token value=abc><input type=submit value=x></div><input name=q></form>")
+    assert p.pieces.len() == 1
+    assert sends(p, 1) == "token=abc;q=;"
+}
+
 test "broken pages do not kill it" {
-    for html in ["<", "<a", "<a href=", "<a href='x", "&", "&#", "&#x;", "&#99999999", "<!--", "<script>", "</", "<title>a", "a<b", "<//>", "<h>", "<h1"] { let _ = show(html) }
+    for html in ["<", "<a", "<a href=", "<a href='x", "&", "&#", "&#x;", "&#99999999", "<!--", "<script>", "</", "<title>a", "a<b", "<//>", "<h>", "<h1", "<form><select", "<form><select><option", "<form><textarea>", "<form><button>", "<form><div hidden><input", "<form><select name=a></select>"] { let _ = show(html) }
     let seed: u32 = 5
     let alphabet = "<>/!-='\"&#x;ah1 lipre\n"
     for _ in 0..3000u32 {

@@ -16,19 +16,25 @@ pub struct Piece {
     picture: str
     /// The size the page gives the picture, or 0.
     size: (i64, i64)
+    /// Which of the page's fields stands here, or -1.
+    field: i64
 }
 
 /// `main` is the piece its real content starts at, past the menus.
-pub struct Page { title: str, pieces: Vec<Piece>, main: u64 }
+pub struct Page { title: str, pieces: Vec<Piece>, main: u64, forms: Vec<Form>, fields: Vec<Field> }
+
+priv fn blank() -> Page { Page { title: "", pieces: [], main: 0, forms: [], fields: [] } }
 
 /// A page that is nothing but a picture.
 pub fn picture(address: str) -> Page {
-    Page { title: "", main: 0, pieces: [Piece { text: "", link: "", bold: false, mono: false, head: 0, gap: 0, indent: 0, picture: address.clone(), size: (0, 0) }] }
+    let p = blank()
+    p.pieces.push(Piece { text: "", link: "", bold: false, mono: false, head: 0, gap: 0, indent: 0, picture: address.clone(), size: (0, 0), field: -1 })
+    p
 }
 
 const MOST_PIECES: u64 = 20000
 
-priv struct Reader {
+pub struct Reader {
     page: Page
     text: Vec<u8>
     link: str
@@ -43,19 +49,21 @@ priv struct Reader {
     fresh: bool
     /// Nothing was written yet in this table cell, so a block in it starts no line.
     cell: bool
+    /// The form that is open, or none.
+    form: Option<u64>
 }
 
 pub fn plain(text: str) -> Page {
-    let out: Vec<Piece> = []
+    let p = blank()
     for line in std.text.split(text, "\n") {
-        if out.len() == MOST_PIECES { break }
-        out.push(Piece { text: line.clone(), link: "", bold: false, mono: true, head: 0, gap: 1, indent: 0, picture: "", size: (0, 0) })
+        if p.pieces.len() == MOST_PIECES { break }
+        p.pieces.push(Piece { text: line.clone(), link: "", bold: false, mono: true, head: 0, gap: 1, indent: 0, picture: "", size: (0, 0), field: -1 })
     }
-    Page { title: "", pieces: out, main: 0 }
+    p
 }
 
 pub fn read(html: [u8]) -> Page {
-    let r = Reader { page: Page { title: "", pieces: [], main: 0 }, text: [], link: "", bold: false, mono: false, pre: false, head: 0, gap: 0, indent: 0, space: false, fresh: true, cell: false }
+    let r = Reader { page: blank(), text: [], link: "", bold: false, mono: false, pre: false, head: 0, gap: 0, indent: 0, space: false, fresh: true, cell: false, form: .None }
     let i: u64 = 0
     while i < html.len() && r.page.pieces.len() < MOST_PIECES {
         let c = html[i]
@@ -98,8 +106,7 @@ priv fn words(b: [u8], from: u64, to: u64) -> str {
 pub fn Reader.put(mut r: Reader, c: u8) {
     if r.pre && c == 10 { r.turn(1); return }
     if !r.pre && is_space(c) { r.space = true; return }
-    if r.space && !r.fresh { r.text.push(32) }
-    r.space = false
+    r.keep_space()
     r.fresh = false
     r.cell = false
     if c >= 32 { r.text.push(c) } else if c == 9 { r.text.push_str("    ") }
@@ -112,8 +119,8 @@ pub fn Reader.flush(mut r: Reader) {
     r.push(text, "", (0, 0))
 }
 
-priv fn Reader.push(mut r: Reader, text: str, picture: str, size: (i64, i64)) {
-    r.page.pieces.push(Piece { text: text.clone(), link: r.link.clone(), bold: r.bold, mono: r.mono || r.pre, head: r.head, gap: r.gap, indent: r.indent, picture: picture.clone(), size })
+pub fn Reader.push(mut r: Reader, text: str, picture: str, size: (i64, i64)) {
+    r.page.pieces.push(Piece { text: text.clone(), link: r.link.clone(), bold: r.bold, mono: r.mono || r.pre, head: r.head, gap: r.gap, indent: r.indent, picture: picture.clone(), size, field: -1 })
     r.gap = 0
 }
 
@@ -153,6 +160,12 @@ pub fn Reader.tag(mut r: Reader, b: [u8], from: u64) -> u64 {
     while stop < end && !is_space(b[stop]) && b[stop] != '/' { stop += 1 }
     let name = words(b, at, stop).lower()
     let after = std.num.min(end + 1, b.len())
+    let rest = b[stop..std.num.max(stop, std.num.min(end, b.len()))]
+    if !closing && r.form is .Some(_) && (name is "textarea" | "select" | "button") && attribute(rest, "type").lower() is "" | "submit" {
+        let close = seek(b, "</$name", after)
+        r.wrapped(name, rest, b[after..close])
+        return std.num.min(seek(b, ">", close) + 1, b.len())
+    }
     if !closing && (name is "script" | "style" | "title" | "textarea" | "svg" | "select" | "template" | "noscript") {
         let close = seek(b, "</$name", after)
         if name == "title" && r.page.title == "" {
@@ -162,9 +175,8 @@ pub fn Reader.tag(mut r: Reader, b: [u8], from: u64) -> u64 {
         let past = seek(b, ">", close)
         return std.num.min(past + 1, b.len())
     }
-    let rest = b[stop..std.num.max(stop, std.num.min(end, b.len()))]
     if !closing && (name is "div" | "span" | "nav" | "ul" | "section" | "aside" | "table" | "dialog") && conceals(rest) {
-        if close_of(b, name, after) is .Some(past) { return past }
+        if close_of(b, name, after) is .Some(past) { r.unseen(b[after..past]); return past }
     }
     r.style(name, closing, rest)
     after
@@ -203,8 +215,10 @@ pub fn Reader.style(mut r: Reader, name: str, closing: bool, rest: [u8]) {
         r.turn(2)
         r.page.main = r.page.pieces.len()
     }
+    if name == "form" { r.open_form(closing, rest) }
     if r.cell && (name is "div" | "p" | "table" | "form" | "center") { return }
     match name {
+        "input" => r.input(rest)
         "p" | "table" | "blockquote" | "dl" => r.turn(2)
         "br" | "div" | "tr" | "dt" | "section" | "article" | "header" | "footer" | "main" | "nav" | "form" | "aside" | "figure" | "option" => r.turn(1)
         "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
@@ -227,7 +241,8 @@ pub fn Reader.style(mut r: Reader, name: str, closing: bool, rest: [u8]) {
             // Links side by side are held apart by a margin, which text does not have.
             let last = r.page.pieces.len()
             if !closing && !r.fresh && r.text.len() == 0 && last > 0 && r.page.pieces[last - 1].link != "" { r.space = true }
-            r.keep_space()
+            // The space behind a link's last word is left for what follows.
+            if !closing { r.keep_space() }
             r.flush()
             r.link = if closing { "" } else { attribute(rest, "href") }
         }
@@ -250,7 +265,15 @@ pub fn Reader.style(mut r: Reader, name: str, closing: bool, rest: [u8]) {
 }
 
 pub fn Reader.keep_space(mut r: Reader) {
-    if r.space && !r.fresh { r.text.push(32) }
+    if r.space && !r.fresh {
+        r.text.push(32)
+        // A space in front of a link's words is not part of the link.
+        if r.link != "" && r.text.len() == 1 {
+            let link = std.mem.replace(mut r.link, "")
+            r.flush()
+            r.link = link
+        }
+    }
     r.space = false
 }
 
@@ -275,7 +298,7 @@ priv fn find_attribute(b: [u8], name: str) -> Option<str> {
         if quote != 0 { i += 1 }
         let from = i
         while i < b.len() && (if quote != 0 { b[i] != quote } else { !is_space(b[i]) }) { i += 1 }
-        if key == name { return .Some(std.text.replace(words(b, from, i), "&amp;", "&").trim().clone()) }
+        if key == name { return .Some(decoded(b[from..i]).trim().clone()) }
         i += 1
     }
     .None
@@ -288,6 +311,32 @@ const NAMED: [(str, u32); 22] = [
 ]
 
 pub fn Reader.entity(mut r: Reader, b: [u8], from: u64) -> u64 {
+    let (code, end) = entity_at(b, from)
+    if code == 0 { r.put('&'); return from + 1 }
+    let one: Vec<u8> = []
+    one.push_scalar(code)
+    for c in one { r.put(c) }
+    if end < b.len() && b[end] == ';' { end + 1 } else { end }
+}
+
+/// Text with its entities put right and its spaces as they are. An entity has to end in a semicolon here,
+/// or the "&copy=1" in an address would turn into a sign.
+priv fn decoded(b: [u8]) -> str {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '&' {
+            let (code, end) = entity_at(b, i)
+            if code != 0 && end < b.len() && b[end] == ';' { out.push_scalar(code); i = end + 1; continue }
+        }
+        out.push(b[i])
+        i += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+// The character the entity at `from` stands for, or 0, and where its name ends.
+priv fn entity_at(b: [u8], from: u64) -> (u32, u64) {
     let end = from + 1
     while end < b.len() && end < from + 10 && b[end] != ';' && !is_space(b[end]) && b[end] != '<' { end += 1 }
     let name = words(b, from + 1, end)
@@ -300,9 +349,5 @@ pub fn Reader.entity(mut r: Reader, b: [u8], from: u64) -> u64 {
             code = code * (if hex { 16 } else { 10 }) + digit
         }
     } else { for known in NAMED { if known.0 == name { code = known.1 } } }
-    if code == 0 || code > 0x10ffff || code >= 0xd800 && code < 0xe000 { r.put('&'); return from + 1 }
-    let one: Vec<u8> = []
-    one.push_scalar(code)
-    for c in one { r.put(c) }
-    if end < b.len() && b[end] == ';' { end + 1 } else { end }
+    (if code > 0x10ffff || code >= 0xd800 && code < 0xe000 { 0 } else { code }, end)
 }

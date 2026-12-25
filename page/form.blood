@@ -1,0 +1,155 @@
+namespace page
+
+/// Where the fields of a form go.
+pub struct Form { action: str, post: bool }
+
+@derive(Copy, Eq)
+pub enum Kind { Line, Secret, Area, Tick, Dot, Choice, Press, Hidden }
+
+/// Something to fill in or press.
+pub struct Field {
+    form: u64
+    kind: Kind
+    name: str
+    value: str
+    /// A tick or a dot that is set.
+    on: bool
+    /// What a choice offers, as it reads and as it is sent.
+    options: Vec<(str, str)>
+    /// What it asks for while it is empty, or what a button reads.
+    hint: str
+    /// How many characters and lines it shows.
+    wide: u64
+    rows: u64
+    /// The page wants the caret here from the start.
+    first: bool
+}
+
+const MOST_FIELDS: u64 = 2000
+
+/// What pressing field `pressed` sends, or what Enter sends when it is no button: names and values in order.
+pub fn Page.answers(p: Page, pressed: u64) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let form = p.fields[pressed].form
+    let button = p.button_of(pressed)
+    for i in 0..p.fields.len() {
+        if p.fields[i].form != form || p.fields[i].name == "" { continue }
+        let sent = match p.fields[i].kind { .Press => button is .Some(b) && b == i, .Tick | .Dot => p.fields[i].on, _ => true }
+        if sent { out.push((p.fields[i].name.clone(), p.fields[i].value.clone())) }
+    }
+    out
+}
+
+// Enter in a line means the first button of its form.
+priv fn Page.button_of(p: Page, pressed: u64) -> Option<u64> {
+    if p.fields[pressed].kind == .Press { return .Some(pressed) }
+    for i in 0..p.fields.len() { if p.fields[i].form == p.fields[pressed].form && p.fields[i].kind == .Press { return .Some(i) } }
+    .None
+}
+
+/// Sets a tick the other way, or a dot in place of the others that share its name.
+pub fn Page.flip(mut p: Page, at: u64) {
+    if p.fields[at].kind == .Tick { p.fields[at].on = !p.fields[at].on; return }
+    let (form, name) = (p.fields[at].form, p.fields[at].name.clone())
+    for i in 0..p.fields.len() { if p.fields[i].kind == .Dot && p.fields[i].form == form && p.fields[i].name == name { p.fields[i].on = i == at } }
+}
+
+pub fn Reader.open_form(mut r: Reader, closing: bool, rest: [u8]) {
+    r.form = .None
+    if closing { return }
+    r.form = .Some(r.page.forms.len())
+    r.page.forms.push(Form { action: attribute(rest, "action"), post: attribute(rest, "method").lower() == "post" })
+}
+
+pub fn Reader.field(mut r: Reader, kind: Kind, rest: [u8], value: str) {
+    let .Some(form) = r.form else { return }
+    if r.page.fields.len() == MOST_FIELDS || find_attribute(rest, "disabled") is .Some(_) { return }
+    let hint = attribute(rest, "placeholder")
+    if hint == "" { hint = attribute(rest, "aria-label") }
+    if kind == .Press { hint = value.clone() }
+    let size = pixels(attribute(rest, if kind == .Area { "cols" } else { "size" }))
+    let f = Field {
+        form, kind, name: attribute(rest, "name"), value: value.clone(), on: find_attribute(rest, "checked") is .Some(_), options: [], hint,
+        wide: std.num.clamp(if size > 0 { size } else if kind == .Area { 60 } else { 28 }, 4, 80).to_u64(),
+        rows: if kind == .Area { std.num.clamp(pixels(attribute(rest, "rows")), 3, 12).to_u64() } else { 1 },
+        first: find_attribute(rest, "autofocus") is .Some(_),
+    }
+    r.page.fields.push(f)
+    if kind == .Hidden { return }
+    r.keep_space()
+    r.flush()
+    r.push("", "", (0, 0))
+    let last = r.page.pieces.len() - 1
+    r.page.pieces[last].field = (r.page.fields.len() - 1).to_i64()
+    r.fresh = false
+    r.cell = false
+    r.space = true
+}
+
+pub fn Reader.input(mut r: Reader, rest: [u8]) {
+    let value = attribute(rest, "value")
+    match attribute(rest, "type").lower() {
+        "hidden" => r.field(.Hidden, rest, value)
+        "password" => r.field(.Secret, rest, value)
+        "checkbox" => r.field(.Tick, rest, if value == "" { "on" } else { value })
+        "radio" => r.field(.Dot, rest, if value == "" { "on" } else { value })
+        "submit" => r.field(.Press, rest, if value == "" { "Submit" } else { value })
+        "image" => { let alt = attribute(rest, "alt"); r.field(.Press, rest, if alt == "" { "Submit" } else { alt }) }
+        "button" | "reset" | "file" | "color" | "range" => {}
+        _ => r.field(.Line, rest, value)
+    }
+}
+
+/// A field that has something between its tags.
+pub fn Reader.wrapped(mut r: Reader, name: str, rest: [u8], inner: [u8]) {
+    let before = r.page.fields.len()
+    if name == "textarea" {
+        // A line end right behind the tag is not part of the text.
+        let skip = if inner.len() > 0 && inner[0] == 10 { 1 } else if inner.len() > 1 && inner[0] == 13 { 2 } else { 0u64 }
+        r.field(.Area, rest, std.text.replace(decoded(inner[skip..]), "\r", ""))
+        return
+    }
+    if name == "button" {
+        let label = ""
+        for p in read(inner).pieces { label.push(p.text) }
+        if label.trim() == "" { label = attribute(rest, "aria-label") }
+        if label.trim() == "" { label = attribute(rest, "title") }
+        r.field(.Press, rest, attribute(rest, "value"))
+        // What it reads is not always what it sends.
+        if r.page.fields.len() > before { r.page.fields[before].hint = if label.trim() == "" { "Submit" } else { label.trim().clone() } }
+        return
+    }
+    r.field(.Choice, rest, "")
+    if r.page.fields.len() == before { return }
+    let options: Vec<(str, str)> = []
+    let picked: u64 = 0
+    let i = seek(inner, "<option", 0)
+    while i < inner.len() && options.len() < 1000 {
+        let end = seek(inner, ">", i)
+        let next = seek(inner, "<option", std.num.min(end + 1, inner.len()))
+        if end >= inner.len() { break }
+        let stop = std.num.min(next, std.num.min(seek(inner, "</option", end), seek(inner, "</optgroup", end)))
+        let reads = decoded(inner[end + 1..std.num.max(stop, end + 1)]).trim().clone()
+        let tag = inner[i + 7..end]
+        if find_attribute(tag, "selected") is .Some(_) { picked = options.len() }
+        let sent = find_attribute(tag, "value") ?? reads.clone()
+        options.push((reads, sent))
+        i = next
+    }
+    if options.len() > 0 { r.page.fields[before].value = options[picked].1.clone() }
+    r.page.fields[before].options = move options
+}
+
+/// Pages keep what a form sends along in parts nobody sees.
+pub fn Reader.unseen(mut r: Reader, inner: [u8]) {
+    if r.form is .None { return }
+    let i = seek(inner, "<input", 0)
+    while i < inner.len() {
+        let end = seek(inner, ">", i)
+        let rest = inner[i + 6..end]
+        let kind = attribute(rest, "type").lower()
+        let sent = kind is "hidden" | "text" | "" || (kind is "checkbox" | "radio") && find_attribute(rest, "checked") is .Some(_)
+        if sent { r.field(.Hidden, rest, attribute(rest, "value")) }
+        i = seek(inner, "<input", end)
+    }
+}

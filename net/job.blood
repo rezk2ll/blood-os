@@ -3,7 +3,8 @@ namespace net
 /// What came of a request made with `fetch` or `ping`.
 pub struct Answer { id: u64, ok: bool, note: str, url: str, kind: str, body: Vec<u8> }
 
-priv struct Ask { id: u64, url: Url, ping: bool }
+/// `form` is what a POST sends along; without one the request is a GET.
+priv struct Ask { id: u64, url: Url, ping: bool, form: Option<str> }
 
 @derive(Copy, Eq)
 priv enum Stage { Idle, Resolve, Echo, Connect, Read }
@@ -13,6 +14,7 @@ priv struct Job {
     stage: Stage
     ping: bool
     url: Url
+    form: Option<str>
     server: u32
     /// Last time something was sent or arrived, and how often it was sent since.
     since: u64
@@ -48,20 +50,23 @@ const ACK: u32 = 16
 
 pub fn Job.none() -> Job {
     Job {
-        id: 0, stage: .Idle, ping: false, url: Url { secure: false, host: "", port: 80, path: "/" }, server: 0, since: 0, tries: 0, hops: 0, port: 0,
+        id: 0, stage: .Idle, ping: false, url: Url { secure: false, host: "", port: 80, path: "/" }, form: .None, server: 0, since: 0, tries: 0, hops: 0, port: 0,
         first: 0, next: 0, unheard: [], expect: 0, request: [], data: [], need: 0, talk: 0, sealed: std.bytes.Bytes.new(), goodbye: false, trouble: "",
     }
 }
 
 /// Asks for a page. The answer turns up in `take` under the id this returns.
-pub fn Stack.fetch(mut s: Stack, address: str) -> u64 fails { Refused } { s.ask(address, false)? }
+pub fn Stack.fetch(mut s: Stack, address: str) -> u64 fails { Refused } { s.ask(address, false, .None)? }
 
-pub fn Stack.ping(mut s: Stack, host: str) -> u64 fails { Refused } { s.ask(host, true)? }
+/// Sends a form that `encode_form` made. The answer turns up like that of `fetch`.
+pub fn Stack.post(mut s: Stack, address: str, form: str) -> u64 fails { Refused } { s.ask(address, false, .Some(form.clone()))? }
 
-pub fn Stack.ask(mut s: Stack, address: str, ping: bool) -> u64 fails { Refused } {
+pub fn Stack.ping(mut s: Stack, host: str) -> u64 fails { Refused } { s.ask(host, true, .None)? }
+
+pub fn Stack.ask(mut s: Stack, address: str, ping: bool, move form: Option<str>) -> u64 fails { Refused } {
     let url = read_url(address)?
     s.asked += 1
-    s.queue.push(Ask { id: s.asked, url: move url, ping })
+    s.queue.push(Ask { id: s.asked, url: move url, ping, form: move form })
     s.asked
 }
 
@@ -112,6 +117,7 @@ pub fn Stack.work(mut s: Stack) {
         s.clear_job()
         s.job.id = a.id
         s.job.ping = a.ping
+        s.job.form = a.form.clone()
         s.job.url = move a.url
         s.look_up()
         return
@@ -160,7 +166,12 @@ pub fn Stack.found(mut s: Stack, ip: u32) {
     let u = s.job.url.clone()
     let place = if u.port == u.usual_port() { u.host.clone() } else { "${u.host}:${u.port}" }
     s.job.request.clear()
-    s.job.request.push_str("GET ${u.path} HTTP/1.1\r\nHost: $place\r\nUser-Agent: blood-os\r\nAccept: */*\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n")
+    let form = s.job.form.clone()
+    s.job.request.push_str("${if form is .None { "GET" } else { "POST" }} ${u.path} HTTP/1.1\r\nHost: $place\r\nUser-Agent: blood-os\r\nAccept: */*\r\nAccept-Encoding: gzip\r\nConnection: close\r\n")
+    if form is .Some(f) {
+        s.job.request.push_str("Content-Type: application/x-www-form-urlencoded\r\nContent-Length: ${f.len()}\r\n\r\n")
+        s.job.request.push_str(f)
+    } else { s.job.request.push_str("\r\n") }
     s.job.first = s.random()
     s.job.next = s.job.first
     s.enter(.Connect)
@@ -307,7 +318,8 @@ pub fn Stack.answered(mut s: Stack, over: bool) {
         .Whole { reply } => {
             if !over { s.send_tcp(RST | ACK, []) }
             if reply.status.starts_with("3") && reply.moved != "" && s.job.hops < 5 {
-                s.follow(reply.moved)
+                // Only these two ask for the form again; after any other the answer is fetched.
+                s.follow(reply.moved, reply.status.starts_with("307") || reply.status.starts_with("308"))
                 return
             }
             s.finish(reply.status.starts_with("2"), reply.status, reply.kind, move reply.body)
@@ -315,11 +327,15 @@ pub fn Stack.answered(mut s: Stack, over: bool) {
     }
 }
 
-priv fn Stack.follow(mut s: Stack, link: str) {
+priv fn Stack.follow(mut s: Stack, link: str, again: bool) {
     let to = try { read_url(s.job.url.join(link))? } catch { Refused { why } => { s.finish(false, why, "", []); return } }
     let (id, hops) = (s.job.id, s.job.hops)
+    let form: Option<str> = if again { s.job.form.clone() } else { .None }
+    // What was typed under https does not leave in the open.
+    if form is .Some(_) && s.job.url.secure && !to.secure { s.finish(false, "the form was sent on to a place without https", "", []); return }
     s.clear_job()
     s.job.id = id
+    s.job.form = move form
     s.job.hops = hops + 1
     s.job.url = move to
     s.look_up()

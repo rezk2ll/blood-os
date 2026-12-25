@@ -122,6 +122,17 @@ pub fn encode(text: str) -> str {
     out
 }
 
+/// Names and values the way a form sends them.
+pub fn encode_form(answers: Vec<(str, str)>) -> str {
+    let out = ""
+    for a in answers {
+        if out != "" { out.push("&") }
+        // Forms send line ends as two characters.
+        out.push("${encode(a.0)}=${encode(std.text.replace(a.1, "\n", "\r\n"))}")
+    }
+    out
+}
+
 /// The value of one name in the query of an address, or empty.
 pub fn Url.value(u: Url, name: str) -> str {
     let start = u.path.find("?") ?? return ""
