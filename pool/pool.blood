@@ -7,7 +7,6 @@ pub struct Pool {
     /// Pixels in a unit.
     scale: f32
     flow: Flow
-    grain: Grain
     rows: u64
     /// Liquid that does not move, such as letters, for each cell from 0 to 1.
     mould: Vec<f32>
@@ -24,7 +23,6 @@ pub struct Pool {
     ny: Vec<f32>
     sky: draw.Canvas
     light: draw.Light
-    inks: Inks
 }
 
 pub const COLS: u64 = 224
@@ -34,12 +32,12 @@ pub fn Pool.new(w: i64, h: i64, move bodies: Vec<Body>, count: u64, ground: u32)
     let scale = w.to_f32() / WIDE
     let high = h.to_f32() / scale
     let flow = Flow.new(high, move bodies, count)
-    let grain = Grain.new(flow)
     let rows = (high / CELL).to_u64() + 2
     let size = rows * COLS
     let p = Pool {
-        w, h, scale, flow: move flow, grain: move grain, rows, mould: [], soaked: Vec.filled(size, 0.0f32), set: 0.0, filling: false,        mass: Vec.filled(size, 0.0f32), dome: Vec.filled(size, 0.0f32), spare: Vec.filled(size, 0.0f32), nx: Vec.filled(size, 0.0f32), ny: Vec.filled(size, 0.0f32),
-        sky: sky(w, h, ground), light: draw.Light.new(), inks: inks(),
+        w, h, scale, flow: move flow, rows, mould: [], soaked: Vec.filled(size, 0.0f32), set: 0.0, filling: false,
+        mass: Vec.filled(size, 0.0f32), dome: Vec.filled(size, 0.0f32), spare: Vec.filled(size, 0.0f32), nx: Vec.filled(size, 0.0f32), ny: Vec.filled(size, 0.0f32),
+        sky: sky(w, h, ground), light: skin(),
     }
     p.surface()
     p
@@ -92,7 +90,6 @@ pub fn Pool.mould_of(p: Pool, face: draw.Canvas) -> Vec<f32> {
 pub fn Pool.step(mut p: Pool, hand: Hand, dt: f32) {
     if p.flow.down is .Some(_) { p.flow.step(hand, dt) }
     p.flow.step(hand, dt)
-    p.grain.carry(p.flow, dt)
     p.surface()
 }
 
@@ -141,8 +138,14 @@ priv fn Pool.gather(mut p: Pool) {
 priv fn Pool.soak(mut p: Pool) {
     if p.mould.len() == 0 || (!p.filling && p.set == 0.0) { return }
     let most = 0.0f32
-    for i in COLS..p.mass.len() - COLS {
-        if p.mould[i] <= 0.0 { continue }
+    for i in COLS * 3..p.mass.len() - COLS * 3 {
+        if p.mould[i] <= 0.0 {
+            // Beads that rest against the edge would dent it.
+            let near = 0.0f32
+            for k in 1..4u64 { near = std.f32.max(near, std.f32.max(std.f32.max(p.soaked[i - k], p.soaked[i + k]), std.f32.max(p.soaked[i - k * COLS], p.soaked[i + k * COLS]))) }
+            p.mass[i] += (0.5 - p.mass[i]) * near * near
+            continue
+        }
         let v = p.soaked[i]
         if p.filling {
             if p.mass[i] > 1.5 || v > 0.0 || p.soaked[i - 1] > 0.6 || p.soaked[i + 1] > 0.6 || p.soaked[i - COLS] > 0.6 || p.soaked[i + COLS] > 0.6 { v = std.f32.min(v + 0.07, 1.0) }
@@ -150,7 +153,7 @@ priv fn Pool.soak(mut p: Pool) {
         p.soaked[i] = v
         most = std.f32.max(most, v)
         // The beads would show as lumps in what is one smooth piece by now.
-        p.mass[i] += (0.5 - p.mass[i]) * v * v * 0.9 + p.mould[i] * 5.0 * v
+        p.mass[i] += (0.5 - p.mass[i]) * v * v + p.mould[i] * 5.0 * v
     }
     p.set = most
 }

@@ -55,7 +55,7 @@ test "liquid in a tank falls, lies flat and can be poured" {
     assert sum / p.flow.beads.len().to_f32() > 500.0
     p.flow.drain()
     p.step(Hand.away(), 0.55)
-    assert p.grain.specks.len() == 0
+    assert p.flow.beads.len() == 0
 }
 
 // How far from the middle the beads are, on average.
@@ -108,13 +108,6 @@ test "bands drawn apart make the same picture" {
         let part = bands.px.slice_mut(top * 896, (top + 140) * 896)
         p.show_band(mut part, top)
     }
-    // Specks are placed from the top of their band, which may round the other way.
-    for i in 0..whole.px.len() {
-        for shift in [0u32, 8, 16] {
-            let a = whole.px[i] >> shift & 255
-            let b = bands.px[i] >> shift & 255
-            assert std.num.max(a, b) - std.num.min(a, b) <= 2
-        }
-    }
+    for i in 0..whole.px.len() { assert whole.px[i] == bands.px[i] }
     assert whole.get(448, 280) != whole.get(100, 100)
 }

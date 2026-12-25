@@ -1,24 +1,15 @@
 namespace pool
 
-// What a spot shows of its color, by how much ink it carries: near the edge, and further in where only the gloss is solid.
-// `thin` is what lies between the specks. A black rim would show as a smudge on glass.
-pub struct Inks { edge: [u32; 256], deep: [u32; 256], wet: [u32; 256], inner: [u32; 256], thin: [u32; 256] }
+const DEPTH: u32 = 0x24030a
 
-const THIN: u32 = 0x4e0812
-
-pub fn inks() -> Inks {
-    let k = Inks { edge: [0u32; 256], deep: [0u32; 256], wet: [0u32; 256], inner: [0u32; 256], thin: [0u32; 256] }
-    for i in 0..256u64 {
-        let ink = i.to_f32() / 128.0
-        let gloss = draw.smooth(0.735, 1.16, ink)
-        k.edge[i] = (std.f32.min(ink * ink, 1.0) * 256.0).to_u32()
-        k.deep[i] = ((0.012 + 0.988 * gloss * gloss) * 256.0).to_u32()
-        let mass = i.to_f32() / 255.0
-        k.wet[i] = (draw.smooth(0.035, 0.32, mass) * 256.0).to_u32()
-        k.inner[i] = (draw.smooth(0.19, 0.88, mass) * 256.0).to_u32()
-        k.thin[i] = draw.mix(THIN, 0, k.inner[i])
+/// The light on liquid. Where little of it falls you look down into the red.
+priv fn skin() -> draw.Light {
+    let l = draw.Light.new()
+    for i in 0..l.table.len() {
+        let c = l.table[i]
+        l.table[i] = draw.mix(DEPTH, c & 0xffffff, (draw.smooth(0.0, 1.05, (c >> 24).to_f32() / 128.0) * 256.0).to_u32())
     }
-    k
+    l
 }
 
 /// Draws the pool at the top left of `c`, which has its size.
@@ -27,135 +18,71 @@ pub fn Pool.show(p: Pool, mut c: draw.Canvas) {
     p.show_band(mut all, 0)
 }
 
+// How full a cell is where liquid begins, and where nothing shows through it.
+const DRY: f32 = 0.06
+const WET: f32 = 0.22
+
+// A row between cells: how full it is and which way it faces.
+priv struct Row { mass: [f32; 224], nx: [f32; 224], ny: [f32; 224] }
+
+@overflow(wrap)
+priv fn Pool.row(p: Pool, mut out: Row, fy: f32) {
+    let j = (fy + 0.5).to_u64()
+    let d = fy - j.to_f32()
+    let a = 0.5 * (0.5 - d) * (0.5 - d)
+    let b = 0.75 - d * d
+    let c = 0.5 * (0.5 + d) * (0.5 + d)
+    let at = j * COLS
+    for i in 0..COLS {
+        out.mass[i] = p.mass[at - COLS + i] * a + p.mass[at + i] * b + p.mass[at + COLS + i] * c
+        out.nx[i] = p.nx[at - COLS + i] * a + p.nx[at + i] * b + p.nx[at + COLS + i] * c
+        out.ny[i] = p.ny[at - COLS + i] * a + p.ny[at + i] * b + p.ny[at + COLS + i] * c
+    }
+}
+
+// A curve through three cells. Straight lines from cell to cell show as facets in the gloss.
+@derive(Copy)
+priv struct Curve { a: f32, b: f32, c: f32 }
+
+@inline
+priv fn curve(v: [f32; 224], i: u64) -> Curve {
+    Curve { a: (v[i - 1] + 6.0 * v[i] + v[i + 1]) * 0.125, b: (v[i + 1] - v[i - 1]) * 0.5, c: (v[i - 1] + v[i + 1]) * 0.5 - v[i] }
+}
+
+@inline
+priv fn Curve.at(k: Curve, d: f32) -> f32 { k.a + (k.b + k.c * d) * d }
+
 /// Draws the rows from `top` on, as many as `px` holds.
 @overflow(wrap)
 pub fn Pool.show_band(p: Pool, mut px: [u32], top: u64) {
     let w = p.w.to_u64()
     let rows = px.len() / w
     let _ = std.slice.copy_from(mut px, p.sky.px.view_of()[top * w..(top + rows) * w])
-    p.film(mut px, top, rows)
-    p.stipple(mut px, top, rows)
-}
-
-@overflow(wrap)
-priv fn Pool.film(p: Pool, mut px: [u32], top: u64, rows: u64) {
     let pitch = CELL * p.scale
     let step = 1.0 / pitch
-    let w = p.w.to_u64()
-    // Between the specks in a mould there is liquid too, so that thin strokes read as one piece.
-    let least = (p.set * 100.0).to_u32()
+    let row = Row { mass: [0.0f32; 224], nx: [0.0f32; 224], ny: [0.0f32; 224] }
     for r in 0..rows {
         let fy = ((top + r).to_f32() + 0.5) * step
-        let j = fy.to_u64()
-        if j + 1 >= p.rows { break }
-        let down = fy - j.to_f32()
-        let up = 1.0 - down
-        let a = j * COLS
-        let b = a + COLS
-        let i: u64 = 0
-        while i + 1 < COLS {
-            let m0 = p.mass[a + i] * up + p.mass[b + i] * down
-            let m1 = p.mass[a + i + 1] * up + p.mass[b + i + 1] * down
-            if m0 <= 0.035 && m1 <= 0.035 { i += 1; continue }
-            let x0 = p.nx[a + i] * up + p.nx[b + i] * down
-            let x1 = p.nx[a + i + 1] * up + p.nx[b + i + 1] * down
-            let y0 = p.ny[a + i] * up + p.ny[b + i] * down
-            let y1 = p.ny[a + i + 1] * up + p.ny[b + i + 1] * down
-            let x = std.f32.ceil(i.to_f32() * pitch - 0.5).to_i64()
-            let from = std.num.max(x, 0).to_u64()
-            let end = std.num.min(std.f32.ceil((i + 1).to_f32() * pitch - 0.5).to_u64(), w)
-            let t = (from.to_f32() + 0.5) * step - i.to_f32()
-            while from < end {
-                let m = ((m0 + (m1 - m0) * t) * 255.0).to_u64() & 255
-                let wet = p.inks.wet[m]
-                if wet != 0 {
-                    let color = p.light.at(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)
-                    let ink = (color >> 24).to_u64()
-                    let inner = p.inks.inner[m]
-                    let fill = std.num.max((p.inks.edge[ink] * (256 - inner) + p.inks.deep[ink] * inner) >> 8, least)
-                    let at = r * w + from
-                    let seen = draw.mix(draw.mix(px[at], p.inks.thin[m], wet), color & 0xffffff, (wet * fill) >> 8)
+        if fy < 0.5 { continue }
+        if (fy + 0.5).to_u64() + 1 >= p.rows { break }
+        p.row(mut row, fy)
+        for i in 1..COLS - 1 {
+            if row.mass[i - 1] <= DRY && row.mass[i] <= DRY && row.mass[i + 1] <= DRY { continue }
+            let m = curve(row.mass, i)
+            let x = curve(row.nx, i)
+            let y = curve(row.ny, i)
+            let from = std.f32.ceil((i.to_f32() - 0.5) * pitch - 0.5).to_u64()
+            let end = std.num.min(std.f32.ceil((i.to_f32() + 0.5) * pitch - 0.5).to_u64(), w)
+            let d = (from.to_f32() + 0.5) * step - i.to_f32()
+            for at in r * w + from..r * w + end {
+                let wet = draw.smooth(DRY, WET, m.at(d))
+                if wet > 0.0 {
+                    let seen = draw.mix(px[at], p.light.at(x.at(d), y.at(d)), (wet * 256.0).to_u32())
                     // Glass shows only through what nobody drew on, so a rim darker than glass would outline the drop.
-                    if inner != 0 || seen & 0xff0000 > 0x1c0000 { px[at] = seen }
+                    if wet > 0.9 || seen & 0xff0000 > 0x1c0000 { px[at] = seen }
                 }
-                t += step
-                from += 1
+                d += step
             }
-            i += 1
         }
     }
-}
-
-@overflow(wrap)
-priv fn Pool.stipple(p: Pool, mut px: [u32], top: u64, rows: u64) {
-    let w = p.w.to_u64()
-    let above = (top.to_f32() - 6.0) / p.scale
-    let below = ((top + rows).to_f32() + 6.0) / p.scale
-    for n in 0..p.grain.specks.len() {
-        let s = p.grain.specks[n]
-        if s.y < above || s.y > below { continue }
-        // Where the ink is pressed together its specks shrink, so it does not darken.
-        p.dot(mut px, w, rows, top, s.x, s.y, n.to_u32(), SPAN * std.f32.sqrt(1.0472 / s.crowd), false)
-    }
-    if p.set == 0.0 { return }
-    // A mould has specks of its own that stay where they are, and take over as it fills.
-    for j in (std.f32.max(above, 0.0) / STILL).to_u64()..(below / STILL).to_u64() + 1 {
-        for i in 0..(WIDE / STILL).to_u64() {
-            let at = std.num.min((j.to_f32() * STILL / CELL).to_u64(), p.rows - 1) * COLS + (i.to_f32() * STILL / CELL).to_u64()
-            if p.mould[at] <= 0.0 { continue }
-            let n = draw.hash((j * 4099 + i).to_u32())
-            p.dot(mut px, w, rows, top, (i.to_f32() + (n & 255).to_f32() / 256.0) * STILL, (j.to_f32() + (n >> 8 & 255).to_f32() / 256.0) * STILL, n, STILL * 1.1, true)
-        }
-    }
-}
-
-const STILL: f32 = 2.6
-
-// One speck at (x, y) in units, as large as the light there makes it.
-@inline
-@overflow(wrap)
-priv fn Pool.dot(p: Pool, mut px: [u32], w: u64, rows: u64, top: u64, x: f32, y: f32, n: u32, pitch: f32, still: bool) {
-    let gx = x / CELL
-    let gy = y / CELL
-    let i = gx.to_u64()
-    let at = gy.to_u64() * COLS + i
-    if at + COLS + 1 >= p.mass.len() { return }
-    let tx = gx - i.to_f32()
-    let ty = gy - gy.to_u64().to_f32()
-    let wet = draw.smooth(0.035, 0.32, between(p.mass, at, tx, ty))
-    if p.set > 0.0 { wet *= if still { std.f32.min(p.soaked[at] * 2.0, 1.0) } else { 1.0 - p.soaked[at] * p.soaked[at] } }
-    if wet <= 0.0 { return }
-    let lit = p.light.at(between(p.nx, at, tx, ty), between(p.ny, at, tx, ty))
-    let noise = (draw.hash(n) & 1023).to_f32() / 1023.0
-    let glint = draw.smooth(0.96, 1.0, noise)
-    let side = p.scale * pitch * std.f32.clamp((lit >> 24).to_f32() / 128.0 + 0.46 * (noise - 0.5) + 0.06 * glint, 0.13, 1.15)
-    speck(mut px, w, rows, x * p.scale, y * p.scale - top.to_f32(), side, draw.mix(lit & 0xffffff, 0xf7f2e8, (glint * 38.0).to_u32()), wet)
-}
-
-// A square speck around (cx, cy), smaller than a pixel if need be.
-@inline
-@overflow(wrap)
-priv fn speck(mut px: [u32], w: u64, rows: u64, cx: f32, cy: f32, side: f32, color: u32, alpha: f32) {
-    let half = side * 0.5
-    let left = std.num.max(std.f32.floor(cx - half).to_i64(), 0).to_u64()
-    let first = std.num.max(std.f32.floor(cy - half).to_i64(), 0).to_u64()
-    let right = std.num.min(std.num.max(std.f32.ceil(cx + half).to_i64(), 0).to_u64(), w)
-    let last = std.num.min(std.num.max(std.f32.ceil(cy + half).to_i64(), 0).to_u64(), rows)
-    for y in first..last {
-        let fy = y.to_f32()
-        let tall = std.f32.min(fy + 1.0, cy + half) - std.f32.max(fy, cy - half)
-        for x in left..right {
-            let fx = x.to_f32()
-            let wide = std.f32.min(fx + 1.0, cx + half) - std.f32.max(fx, cx - half)
-            let i = y * w + x
-            px[i] = draw.mix(px[i], color, (wide * tall * alpha * 256.0).to_u32())
-        }
-    }
-}
-
-@inline
-priv fn between(v: Vec<f32>, at: u64, tx: f32, ty: f32) -> f32 {
-    let top = v[at] + (v[at + 1] - v[at]) * tx
-    let low = v[at + COLS] + (v[at + COLS + 1] - v[at + COLS]) * tx
-    top + (low - top) * ty
 }
