@@ -2,10 +2,7 @@ namespace kernel
 
 /// Swim down an artery. Catch the red cells, keep away from the white ones.
 pub struct Dive {
-    artery: draw.Artery
-    cells: draw.Cells
-    stream: Vec<draw.Cell>
-    swim: draw.Swim
+    flight: Flight
     /// Sideways, in radii a second.
     drift: (f32, f32)
     /// Left, right, up and down, while they are held.
@@ -16,15 +13,13 @@ pub struct Dive {
     lives: u64
     caught: u64
     best: u64
-    /// Between two heartbeats, from 0 to 1, and whether the second half of this one was heard.
-    beat: f32
+    /// Whether the second half of this heartbeat was heard.
     echoed: bool
     struck: u64
     /// When the last red cell was caught, and what flies off it.
     fed: u64
     spray: Vec<Fleck>
     last: u64
-    seed: u32
 }
 
 /// A drop on its way out of the picture. Places are in heights of the window, from its middle.
@@ -32,19 +27,14 @@ pub struct Dive {
 priv struct Fleck { x: f32, y: f32, dx: f32, dy: f32, size: f32, age: f32 }
 
 const FLECK_LASTS: f32 = 0.55
-const DEEPEST: f32 = 28.0
-const RED_CELLS: u64 = 64
 const DIVE_FILE: str = "/home/notes/dive.txt"
 const CLOSE: f32 = 0.2
 
 pub fn Dive.new(os: Os) -> Dive {
-    let d = Dive {
-        artery: draw.Artery.new(), cells: draw.Cells.new(), stream: [], swim: draw.Swim { along: 0.0, x: 0.0, y: 0.0, lean: 0.0, pulse: 0.0 },
-        drift: (0.0, 0.0), held: [false, false, false, false], pull: .None, mood: .Waiting, lives: 3, caught: 0, best: best_of(DIVE_FILE, os),
-        beat: 0.0, echoed: false, struck: 0, fed: 0, spray: [], last: os.now, seed: (os.now & 0xffff).to_u32() + 1,
+    Dive {
+        flight: Flight.new(os.now), drift: (0.0, 0.0), held: [false, false, false, false], pull: .None, mood: .Waiting, lives: 3, caught: 0,
+        best: best_of(DIVE_FILE, os), echoed: false, struck: 0, fed: 0, spray: [], last: os.now,
     }
-    for i in 0..RED_CELLS { let c = d.spawn(false); c.along = i.to_f32() * DEEPEST / RED_CELLS.to_f32() + 0.5; d.stream.push(c) }
-    d
 }
 
 /// The number in a file of high scores, or 0.
@@ -63,28 +53,13 @@ pub fn keep_best(path: str, best: u64, mut os: Os) needs { Cpu } {
     os.files.sync()
 }
 
-// From 0 to 1.
-priv fn Dive.chance(mut d: Dive) -> f32 {
-    d.seed = draw.hash(d.seed + 1)
-    (d.seed & 0xffff).to_f32() / 65536.0
-}
-
-priv fn Dive.spawn(mut d: Dive, white: bool) -> draw.Cell {
-    let turn = d.chance() * 6.2831853
-    let out = std.f32.sqrt(d.chance()) * if white { 0.6 } else { 0.78 }
-    draw.Cell {
-        along: d.swim.along + DEEPEST + d.chance() * 2.0, x: out * std.f32.cos(turn), y: out * std.f32.sin(turn),
-        size: if white { 0.17 } else { 0.11 + d.chance() * 0.04 }, tilt: d.chance() * 2.0, turn: d.chance() * 6.28, white,
-    }
-}
-
 priv fn Dive.start(mut d: Dive) {
     d.mood = .Alive
     d.lives = 3
     d.caught = 0
     d.struck = 0
     d.drift = (0.0, 0.0)
-    for i in 0..d.stream.len() { if d.stream[i].white { d.stream[i] = d.spawn(false) } }
+    for i in 0..d.flight.stream.len() { if d.flight.stream[i].white { d.flight.stream[i] = d.flight.spawn(false) } }
 }
 
 // It gets faster with every cell, and the heart with it.
@@ -93,21 +68,19 @@ priv fn Dive.haste(d: Dive) -> f32 { std.f32.min(d.caught.to_f32() / 90.0, 1.0) 
 priv fn Dive.flow(mut d: Dive, dt: f32, mut os: Os) needs { Cpu } {
     let alive = d.mood == .Alive
     let haste = if alive { d.haste() } else { 0.0 }
-    d.beat += dt * (1.05 + 1.3 * haste)
-    if d.beat >= 1.0 {
-        d.beat -= 1.0
+    d.flight.beat += dt * (1.05 + 1.3 * haste)
+    if d.flight.beat >= 1.0 {
+        d.flight.beat -= 1.0
         d.echoed = false
         if alive { os.sound.mixer.now(.Kick, 50.0, 0.8) }
     }
-    if d.beat > 0.24 && !d.echoed {
+    if d.flight.beat > 0.24 && !d.echoed {
         d.echoed = true
         if alive { os.sound.mixer.now(.Kick, 42.0, 0.45) }
     }
-    let push = std.f32.exp(0.0 - 4.0 * d.beat)
+    let push = std.f32.exp(0.0 - 4.0 * d.flight.beat)
     let speed: f32 = if d.mood == .Dead { 0.7 } else { (if alive { 3.6 + 5.0 * haste } else { 2.4 }) * (0.8 + 0.75 * push) }
-    d.swim.along += speed * dt
-    d.swim.pulse = d.swim.along * 0.16 - d.beat
-    d.swim.pulse -= std.f32.floor(d.swim.pulse)
+    d.flight.advance(speed, dt)
 
     let want = (0.0f32, 0.0f32)
     if alive {
@@ -119,15 +92,15 @@ priv fn Dive.flow(mut d: Dive, dt: f32, mut os: Os) needs { Cpu } {
         want = (want.0 * (1.5 + haste), want.1 * (1.5 + haste))
     } else {
         let t = os.now.to_f32() * 0.0006
-        want = ((0.42 * std.f32.sin(t) - d.swim.x) * 2.0, (0.35 * std.f32.cos(t * 1.3) - d.swim.y) * 2.0)
+        want = ((0.42 * std.f32.sin(t) - d.flight.swim.x) * 2.0, (0.35 * std.f32.cos(t * 1.3) - d.flight.swim.y) * 2.0)
     }
     let ease = std.f32.min(dt * 7.0, 1.0)
     d.drift = (d.drift.0 + (want.0 - d.drift.0) * ease, d.drift.1 + (want.1 - d.drift.1) * ease)
-    d.swim.x += d.drift.0 * dt
-    d.swim.y += d.drift.1 * dt
-    d.swim.lean += (d.drift.0 * 0.16 - d.swim.lean) * ease
-    let off = std.f32.sqrt(d.swim.x * d.swim.x + d.swim.y * d.swim.y)
-    if off > 0.72 { d.swim.x *= 0.72 / off; d.swim.y *= 0.72 / off }
+    d.flight.swim.x += d.drift.0 * dt
+    d.flight.swim.y += d.drift.1 * dt
+    d.flight.swim.lean += (d.drift.0 * 0.16 - d.flight.swim.lean) * ease
+    let off = std.f32.sqrt(d.flight.swim.x * d.flight.swim.x + d.flight.swim.y * d.flight.swim.y)
+    if off > 0.72 { d.flight.swim.x *= 0.72 / off; d.flight.swim.y *= 0.72 / off }
 
     for i in 0..d.spray.len() {
         let f = d.spray[i]
@@ -140,37 +113,35 @@ priv fn Dive.flow(mut d: Dive, dt: f32, mut os: Os) needs { Cpu } {
     while d.spray.len() > 0 && d.spray[0].age > FLECK_LASTS { let _ = d.spray.try_remove(0) }
 
     let whites: u64 = 0
-    for i in 0..d.stream.len() {
-        let c = d.stream[i].clone()
-        let before = c.along - d.swim.along + speed * dt
-        c.along += speed * dt * if c.white { 0.1 } else { 0.3 }
-        c.tilt += dt * (0.3 + c.size * 3.0)
-        c.turn += dt * (c.size - 0.13) * 20.0
-        let away = c.along - d.swim.along
+    for i in 0..d.flight.stream.len() {
+        let c = d.flight.stream[i].clone()
+        let before = c.along - d.flight.swim.along + speed * dt
+        d.flight.carry(mut c, speed, dt)
+        let away = c.along - d.flight.swim.along
         if c.white {
             whites += 1
             // They smell you.
             if alive && away < 9.0 {
-                c.x += (d.swim.x - c.x) * dt * 0.55
-                c.y += (d.swim.y - c.y) * dt * 0.55
+                c.x += (d.flight.swim.x - c.x) * dt * 0.55
+                c.y += (d.flight.swim.y - c.y) * dt * 0.55
             }
         }
         if away < CLOSE && before >= CLOSE && alive {
-            let miss = std.f32.sqrt((c.x - d.swim.x) * (c.x - d.swim.x) + (c.y - d.swim.y) * (c.y - d.swim.y))
+            let miss = std.f32.sqrt((c.x - d.flight.swim.x) * (c.x - d.flight.swim.x) + (c.y - d.flight.swim.y) * (c.y - d.flight.swim.y))
             if miss < c.size + if c.white { 0.1 } else { 0.3 } {
-                if !c.white { d.burst(c.x - d.swim.x, c.y - d.swim.y) }
+                if !c.white { d.burst(c.x - d.flight.swim.x, c.y - d.flight.swim.y) }
                 d.meet(c.white, mut os)
                 c.along -= 1.0
             }
         }
-        if c.along < d.swim.along - 0.2 { c = d.spawn(false) }
-        d.stream[i] = c
+        if c.along < d.flight.swim.along - 0.2 { c = d.flight.spawn(false) }
+        d.flight.stream[i] = c
     }
     let wanted = if alive { std.num.min(2 + d.caught / 9, 12) } else { 0 }
     if whites < wanted {
-        for i in 0..d.stream.len() {
-            if d.stream[i].white || d.stream[i].along - d.swim.along < DEEPEST - 1.0 { continue }
-            d.stream[i] = d.spawn(true)
+        for i in 0..d.flight.stream.len() {
+            if d.flight.stream[i].white || d.flight.stream[i].along - d.flight.swim.along < DEEPEST - 1.0 { continue }
+            d.flight.stream[i] = d.flight.spawn(true)
             break
         }
     }
@@ -179,10 +150,10 @@ priv fn Dive.flow(mut d: Dive, dt: f32, mut os: Os) needs { Cpu } {
 // A cell breaks on the swimmer, on the side it came from.
 priv fn Dive.burst(mut d: Dive, x: f32, y: f32) {
     for _ in 0..14u64 {
-        let turn = d.chance() * 6.2831853
-        let fast = 0.35 + d.chance() * 0.9
+        let turn = d.flight.chance() * 6.2831853
+        let fast = 0.35 + d.flight.chance() * 0.9
         let (dx, dy) = (std.f32.cos(turn), std.f32.sin(turn))
-        d.spray.push(Fleck { x: x * 0.5 + dx * 0.05, y: y * 0.5 + dy * 0.05, dx: dx * fast + x, dy: dy * fast + y - 0.2, size: 0.008 + d.chance() * 0.016, age: 0.0 })
+        d.spray.push(Fleck { x: x * 0.5 + dx * 0.05, y: y * 0.5 + dy * 0.05, dx: dx * fast + x, dy: dy * fast + y - 0.2, size: 0.008 + d.flight.chance() * 0.016, age: 0.0 })
     }
 }
 
@@ -234,17 +205,9 @@ pub fn Dive.on(mut d: Dive, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cp
 }
 
 pub fn Dive.show(mut d: Dive, mut c: draw.Canvas, mut os: Os) needs { std.tasks.Tasks } {
-    d.artery.fit(c.w, c.h)
-    let s = d.swim
     let ago = os.now.saturating_sub(d.struck)
     let hurt = d.struck != 0 && ago < 700
-    if hurt { s.lean += (1.0 - ago.to_f32() / 700.0) * 0.14 * std.f32.sin(ago.to_f32() * 0.045) }
-    let order: Vec<(u64, u64)> = []
-    for i in 0..d.stream.len() { if d.stream[i].along > s.along { order.push((((d.stream[i].along - s.along) * 1000.0).to_u64(), i)) } }
-    order.sort()
-    let ahead: Vec<draw.Cell> = []
-    for i in 0..order.len() { ahead.push(d.stream[order[order.len() - 1 - i].1]) }
-    if os.wide { d.artery.show_wide(mut c, s, d.cells, ahead) } else { d.artery.show(mut c, s, d.cells, ahead) }
+    d.flight.show(mut c, if hurt { (1.0 - ago.to_f32() / 700.0) * 0.14 * std.f32.sin(ago.to_f32() * 0.045) } else { 0.0 }, os.wide)
     let high = c.h.to_f32()
     for i in 0..d.spray.len() {
         let f = d.spray[i]

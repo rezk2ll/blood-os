@@ -50,6 +50,8 @@ pub struct Ink {
     word: str
     /// The mould to use once the present one is gone.
     next: Option<draw.Canvas>
+    /// The way down an artery, once that was the wallpaper.
+    flight: Option<Flight>
 }
 
 /// A blow to the liquid, in pixels from the top left.
@@ -79,7 +81,7 @@ pub fn Ink.new(w: i64, h: i64) -> Ink {
         pool.Body { x: 420.0, y: 90.0, r: 13.0, roam_x: 170.0, roam_y: 30.0, pace: 0.45, phase: 2.5 }
         pool.Body { x: 740.0, y: 290.0, r: 11.0, roam_x: 80.0, roam_y: 100.0, pace: 0.4, phase: 1.5 }
     ]
-    let ink = Ink { pool: pool.Pool.new(w, h, move bodies, BEADS, INK), canvas: draw.Canvas.new(w, h, INK), pane: draw.Canvas.new(w, h, INK), frost: draw.Frost.new(w, h), fresh: false, hand: pool.Hand.away(), dried: "", awake: 0, word: "", next: .None }
+    let ink = Ink { pool: pool.Pool.new(w, h, move bodies, BEADS, INK), canvas: draw.Canvas.new(w, h, INK), pane: draw.Canvas.new(w, h, INK), frost: draw.Frost.new(w, h), fresh: false, hand: pool.Hand.away(), dried: "", awake: 0, word: "", next: .None, flight: .None }
     ink.gather()
     ink
 }
@@ -152,11 +154,28 @@ priv fn Ink.gather(mut ink: Ink) {
     ink.pool.flow.place(pool.spots(face, BEADS))
 }
 
-// Makes the next frame of the wallpaper: flowing, still, black, or a picture the desk hung itself.
+// Swims on through the artery. A click makes the heart jump.
+priv fn Ink.swim(mut ink: Ink, order: Order) needs { std.tasks.Tasks } {
+    let f = std.mem.replace(mut ink.flight, .None) ?? Flight.new(order.now)
+    for s in order.splashes { f.surge = std.f32.min(f.surge + s.force * 0.06, 5.0); if s.force > 10.0 { f.beat = 0.0 } }
+    let (w, h) = (ink.canvas.w.to_f32(), ink.canvas.h.to_f32())
+    let eye = if order.pointer is .Some(p) { (p.0.to_f32() / w * 2.0 - 1.0, p.1.to_f32() / h * 2.0 - 1.0) } else { (0.0f32, 0.0f32) }
+    let loud: f32 = 0.0
+    for b in order.hum { loud += b }
+    f.drift(order.now, eye, std.f32.min(loud * 2.0, 4.0))
+    f.show(mut ink.canvas, 0.0, true)
+    ink.flight = .Some(move f)
+    ink.fresh = true
+    ink.dried = ""
+    ink.freeze()
+}
+
+// Makes the next frame of the wallpaper: flowing, an artery, still, black, or a picture the desk hung itself.
 priv fn Ink.work(mut ink: Ink, move order: Order) needs { std.tasks.Tasks } {
     let wallpaper = order.wallpaper.clone()
     ink.fresh = false
     ink.spell(order.word, std.mem.replace(mut order.face, .None))
+    if wallpaper == "artery" && ink.word == "" { ink.swim(order); return }
     if order.pointer is .Some(p) { ink.touch(p.0, p.1, order.holding) } else { ink.hand = pool.Hand.away() }
     if order.splashes.len() > 0 { ink.awake = order.now + 6000 }
     let moving = wallpaper == "flowing" || ink.word != "" || (wallpaper == "still" && order.now < ink.awake)
@@ -183,6 +202,13 @@ priv fn Ink.pour(mut ink: Ink) needs { std.tasks.Tasks } {
     let p = ink.pool
     let all = ink.canvas.px.slice_mut(0, ink.canvas.px.len())
     std.tasks.par_for_chunks_mut(mut all, band, |i, mut px| { p.show_band(mut px, i * band / w) })
+    ink.freeze()
+}
+
+// Looks at the picture through the glass of the windows.
+priv fn Ink.freeze(mut ink: Ink) needs { std.tasks.Tasks } {
+    let w = ink.canvas.w.to_u64()
+    let band = w * ((ink.canvas.h + BANDS - 1) / BANDS).to_u64()
     ink.frost.take(ink.canvas, THROUGH, 0.3)
     let f = ink.frost
     let panes = ink.pane.px.slice_mut(0, ink.pane.px.len())

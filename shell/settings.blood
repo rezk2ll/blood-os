@@ -23,7 +23,7 @@ pub fn Settings.size(s: Settings) -> (u64, u64) {
     (parts[0].parse_u64() ?? 1280, parts[1].parse_u64() ?? 800)
 }
 
-pub const WALLPAPERS: [str; 3] = ["flowing", "still", "black"]
+pub const WALLPAPERS: [str; 4] = ["flowing", "artery", "still", "black"]
 
 pub fn Settings.new() -> Settings { Settings { volume: 70, keys: "us", zone: 0, wallpaper: "flowing", screen: "1280x800" } }
 
@@ -33,7 +33,7 @@ pub fn Settings.rows(s: Settings, keyboards: Vec<str>) -> Vec<(str, str, str)> {
         ("volume", "${s.volume}", "0 to 100"),
         ("keys", s.keys.clone(), join(keyboards, 0, ", ")),
         ("zone", zone_text(s.zone), "hours from utc, like +1 or -3:30"),
-        ("wallpaper", s.wallpaper.clone(), "flowing, still, black, or a picture"),
+        ("wallpaper", s.wallpaper.clone(), "flowing, artery, still, black, or a picture"),
         ("screen", s.screen.clone(), "1280x720 to 2560x1440, after a restart"),
     ]
 }

@@ -42,6 +42,8 @@ blood run forge -- get mine/notes
 
 Windows come back after a restart, and the filesystem survives a power cut in the middle of a write. Leave the machine alone and the wallpaper turns into a clock.
 
+`set wallpaper artery` swaps the liquid for a slow swim down an artery. It leans after the mouse, and a click makes the heart jump.
+
 Try `spell` with a word, `moon`, and `crash`. The rest is hidden, and you have to find it.
 
 ![The window switcher, with the music player in front](docs/windows.png)
