@@ -34,11 +34,7 @@ priv fn figure(mut c: draw.Canvas, mut os: Os, x: i64, number: str, unit: str, l
 
 priv fn level(mut c: draw.Canvas, mut os: Os, y: i64, label: str, part: f32, note: str) {
     let _ = os.type_.text(mut c, MONO, 13, 24, y, label, TEXT)
-    let bar = draw.rect(110, y + 6, c.w - 300, 6)
-    c.fill(bar, EDGE)
-    let end = bar.x + (std.f32.clamp(part, 0.0, 1.0) * bar.w.to_f32()).to_i64()
-    c.fill(draw.rect(bar.x, bar.y, end - bar.x, bar.h), BLOOD)
-    c.ball(end.to_f32(), bar.y.to_f32() + 3.0, 6.0)
+    c.tube(draw.rect(110, y + 3, c.w - 300, 12), part)
     let _ = os.type_.text(mut c, MONO, 13, c.w - 24 - os.type_.width(MONO, 13, note), y, note, MUTED)
 }
 

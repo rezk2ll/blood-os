@@ -41,6 +41,30 @@ pub fn Canvas.ball(mut c: Canvas, cx: f32, cy: f32, r: f32) {
     }
 }
 
+/// A glass tube in `r`, filled with blood up to `part` of its length.
+pub fn Canvas.tube(mut c: Canvas, r: Rect, part: f32) {
+    let half = r.h.to_f32() * 0.5
+    let middle = r.y.to_f32() + half
+    let from = r.x.to_f32() + half
+    let to = from + std.f32.clamp(part, 0.0, 1.0) * (r.w.to_f32() - r.h.to_f32())
+    let end = r.right().to_f32() - half
+    let box = c.clip.meet(r)
+    for y in box.y..box.bottom() {
+        let py = y.to_f32() + 0.5 - middle
+        for x in box.x..box.right() {
+            let at = x.to_f32() + 0.5
+            let out = at - std.f32.clamp(at, from, end)
+            let glass = edge(half - std.f32.sqrt(out * out + py * py), 256)
+            if glass == 0 { continue }
+            // Dark at the top, where the wall shades it, with a line of light along the bottom.
+            c.plot(x, y, mix(0x050505, 0x3a3a3a, (std.f32.clamp(py / half * 0.5 + 0.5, 0.0, 1.0) * 256.0).to_u32()), glass)
+            let px = at - std.f32.clamp(at, from, to)
+            let blood = edge(half - 1.0 - std.f32.sqrt(px * px + py * py), 256)
+            if part > 0.0 && blood != 0 { c.plot(x, y, wet(px / half, py / half), blood) }
+        }
+    }
+}
+
 // The color of a small drop where its surface faces (x, y). Even its darkest part has to read as red.
 priv fn wet(x: f32, y: f32) -> u32 { moist(lit(x, y)) }
 
@@ -167,6 +191,16 @@ test "shapes stay inside their clip and cover their centre" {
     assert c.get(20, 25) == 0xdc1f3a
     assert c.get(20, 12) != 0
     assert c.get(30, 12) == 0
+}
+
+test "drops catch the light at the top left, and a tube fills from the left" {
+    let c = Canvas.new(100, 40, 0)
+    c.ball(20.0, 20.0, 12.0)
+    assert c.get(16, 14) >> 16 > c.get(20, 20) >> 16 && c.get(36, 20) == 0
+    c.tube(rect(40, 10, 50, 10), 0.5)
+    let (full, empty) = (c.get(50, 15), c.get(80, 15))
+    assert full >> 16 > (full & 0xff) * 2 && empty >> 16 == (empty & 0xff)
+    assert c.get(40, 10) == 0 && c.get(39, 15) == 0
 }
 
 test "blends and blits clip on every side" {

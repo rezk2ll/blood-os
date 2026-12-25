@@ -54,9 +54,6 @@ priv fn Tuning.draw(t: Tuning, rows: Vec<(str, str, str)>, mut c: draw.Canvas, m
         if value.len() > 20 { value = "${value[..shell.left_of(value, 18)]}.." }
         let wide = os.type_.width(BOLD, 14, value)
         let _ = os.type_.text(mut c, BOLD, 14, c.w - 137 - wide / 2, y + 12, value, BONE)
-        if rows[i].0 == "volume" {
-            c.fill(draw.rect(c.w - 217, y + 38, 160, 3), EDGE)
-            c.fill(draw.rect(c.w - 217, y + 38, os.settings.volume.to_i64() * 160 / 100, 3), BLOOD)
-        }
+        if rows[i].0 == "volume" { c.tube(draw.rect(c.w - 217, y + 36, 160, 10), os.settings.volume.to_f32() / 100.0) }
     }
 }
