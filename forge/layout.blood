@@ -24,6 +24,8 @@ pub const TLS_SIZE: u64 = 0x10000
 pub const PAGING_AT: u64 = 0x70000
 pub const KERNEL_AT: u64 = 0x100000
 pub const BUNDLE_AT: u64 = 0x800000
+/// Where the network card's buffers begin.
+pub const BUNDLE_END: u64 = 0x1000000
 pub const STACK_TOP: u64 = 0x1400000
 /// A mebibyte for each core past the first, then the heap.
 pub const CREW_AT: u64 = 0x1400000

@@ -96,4 +96,4 @@ Everything shares one address space. Blood checks bounds and ownership, and that
 
 ## License
 
-[MIT](LICENSE), and so is Artery, the track in `/home/music`. The liquid is modelled on the one on the Blood website ([NOTICE](NOTICE)). The fonts, Anton and OpenMono, are under the SIL Open Font License, and DejaVu Sans Mono, which fills in the letters those two lack, is under the [Bitstream Vera license](assets/fonts/DejaVu-LICENSE.txt). The certificates in `assets/certs` come from Mozilla, under the [MPL 2.0](https://www.mozilla.org/en-US/MPL/2.0/).
+[MIT](LICENSE), and so is Artery, the track in `/home/music`. The liquid is modelled on the one on the Blood website ([NOTICE](NOTICE)). The fonts, Anton and OpenMono, are under the SIL Open Font License, and two more fill in the letters those lack: DejaVu Sans Mono, under the [Bitstream Vera license](assets/fonts/DejaVu-LICENSE.txt), and Droid Sans Fallback for Chinese and Japanese, under [Apache 2.0](assets/fonts/Droid-LICENSE.txt). The certificates in `assets/certs` come from Mozilla, under the [MPL 2.0](https://www.mozilla.org/en-US/MPL/2.0/).

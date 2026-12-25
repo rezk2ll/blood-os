@@ -115,10 +115,14 @@ pub fn Terminal.on(mut t: Terminal, e: Event, mut c: draw.Canvas, mut os: Os) ne
     }
 }
 
-// The characters of a line as they show, without the color bytes.
+// What stands in each column of a line, without the color bytes. A 0 follows a letter that takes two.
 priv fn bare_chars(line: str) -> Vec<u32> {
     let out: Vec<u32> = []
-    for ch in line.chars() { let c: u32 = ch; if c > 3 { out.push(c) } }
+    for ch in line.chars() {
+        let c: u32 = ch
+        if c > 3 { out.push(c) }
+        if pen.is_wide(c) { out.push(0) }
+    }
     out
 }
 
@@ -170,7 +174,7 @@ priv fn Terminal.marked_text(t: Terminal) -> str {
     for i in std.num.min(marked.0.line, marked.1.line)..last + 1 {
         let (from, to) = t.marked_in(i)
         let all = bare_chars(t.line(i))
-        for k in from..std.num.min(to, all.len()) { out.push_scalar(all[k]) }
+        for k in from..std.num.min(to, all.len()) { if all[k] != 0 { out.push_scalar(all[k]) } }
         if i < last { out.push("\n") }
     }
     out
@@ -325,12 +329,20 @@ priv fn draw_line(line: str, x: i64, y: i64, cols: u64, cell: i64, mut c: draw.C
     let col: u64 = 0
     let row: i64 = 0
     for ch in line.chars() {
-        if ch < 4 || col == cols {
+        let wide = pen.is_wide(ch)
+        if ch < 4 || col >= cols || wide {
             if run != "" { let _ = os.type_.text(mut c, MONO, 14, x + start.to_i64() * cell / 32, y + row * ROW, run, color) }
             run = ""
-            if col == cols { col = 0; row += 1 }
+            if col >= cols { col -= cols; row += 1 }
             start = col
             if ch < 4 { color = if ch == 1 { BLOOD } else if ch == 2 { MUTED } else { TEXT }; continue }
+        }
+        if wide {
+            // One in the last column hangs over into the margin.
+            draw_wide(ch, x + col.to_i64() * cell / 32, y + row * ROW, cell, color, mut c, mut os)
+            col += 2
+            start = col
+            continue
         }
         run.push_scalar(ch)
         col += 1
@@ -351,11 +363,7 @@ priv fn Terminal.asking(t: Terminal, os: Os) -> str {
     t.prompt()
 }
 
-priv fn rows_of(line: str, cols: u64) -> i64 {
-    let n: u64 = 0
-    for ch in line.chars() { if ch > 3 { n += 1 } }
-    std.num.max((n + cols - 1) / cols, 1).to_i64()
-}
+priv fn rows_of(line: str, cols: u64) -> i64 { std.num.max((visible(line) + cols - 1) / cols, 1).to_i64() }
 
 priv fn Terminal.draw(mut t: Terminal, mut c: draw.Canvas, mut os: Os) {
     c.fill(c.bounds(), INK)
@@ -375,16 +383,19 @@ priv fn Terminal.draw(mut t: Terminal, mut c: draw.Canvas, mut os: Os) {
         let col = visible(prompt) + visible(t.input[..t.at])
         c.shade(draw.rect(12 + (col % cols).to_i64() * cell / 32, y + (col / cols).to_i64() * ROW, cell / 32 + 1, ROW - 2), BLOOD, 190)
     }
+    // No row is cut in half at the top.
+    c.clip_to(draw.rect(0, 8, c.w, c.h - 8))
     let i = t.lines.len()
-    while i > 0 && y > 0 - ROW {
+    while i > 0 && y > 8 {
         i -= 1
         y -= rows_of(t.lines[i], cols) * ROW
         if y < c.h { draw_mark(t.marked_in(i), 12, y, cols, cell, mut c); draw_line(t.lines[i], 12, y, cols, cell, mut c, mut os) }
     }
 }
 
+// How many columns a line takes.
 priv fn visible(s: str) -> u64 {
     let n: u64 = 0
-    for ch in s.chars() { if ch > 3 { n += 1 } }
+    for ch in s.chars() { if ch > 3 { n += if pen.is_wide(ch) { 2 } else { 1 } } }
     n
 }

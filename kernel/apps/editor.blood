@@ -36,12 +36,27 @@ pub fn Editor.unsaved(ed: Editor) -> bool { ed.text.dirty && !ed.foreign }
 /// The width of one character, in 32nds of a pixel.
 pub fn cell_width(os: Os) -> i64 { os.type_.width(MONO, 14, "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM") }
 
+/// Draws a letter that takes two cells in the middle of them.
+pub fn draw_wide(ch: u32, x: i64, y: i64, cell: i64, color: u32, mut c: draw.Canvas, mut os: Os) {
+    let one = ""
+    one.push_scalar(ch)
+    let _ = os.type_.text(mut c, MONO, 14, x + std.num.max(cell / 16 - os.type_.width(MONO, 14, one), 0) / 2, y, one, color)
+}
+
+// The cells between two columns of a line, where a wide letter takes two and the end of the line one.
+priv fn span(line: Vec<u32>, from: u64, to: u64) -> u64 {
+    let n = to.saturating_sub(from)
+    for i in from..std.num.min(to, line.len()) { if pen.is_wide(line[i]) { n += 1 } }
+    n
+}
+
 priv fn Editor.keep_in_view(mut ed: Editor, rows: u64, cols: u64) {
     let at = ed.text.at
     if at.row < ed.top { ed.top = at.row }
     if at.row >= ed.top + rows { ed.top = at.row + 1 - rows }
     if at.col < ed.left { ed.left = at.col }
     if at.col >= ed.left + cols { ed.left = at.col + 1 - cols }
+    while span(ed.text.lines[at.row], ed.left, at.col) >= cols { ed.left += 1 }
 }
 
 pub fn Editor.on(mut ed: Editor, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
@@ -78,8 +93,11 @@ pub fn Editor.on(mut ed: Editor, e: Event, mut c: draw.Canvas, mut os: Os) needs
 priv fn Editor.under(ed: Editor, x: i64, y: i64, os: Os) -> pen.Spot {
     let cell = cell_width(os)
     let row = ed.top.to_i64() + (if y < 6 { y - 6 - ROW + 1 } else { y - 6 }) / ROW
-    let col = (std.num.max(x - GUTTER, 0) * 32 + cell / 2) / cell
-    ed.text.nearest(pen.Spot { row: std.num.max(row, 0).to_u64(), col: ed.left + col.to_u64() })
+    let cells = ((std.num.max(x - GUTTER, 0) * 32 + cell / 2) / cell).to_u64()
+    let row = std.num.min(std.num.max(row, 0).to_u64(), ed.text.lines.len() - 1)
+    let col = ed.left
+    while col < ed.text.lines[row].len() && span(ed.text.lines[row], ed.left, col + 1) <= cells { col += 1 }
+    ed.text.nearest(pen.Spot { row, col })
 }
 
 priv fn Editor.type_key(mut ed: Editor, press: KeyPress, rows: u64, mut os: Os) needs { Cpu } {
@@ -255,7 +273,11 @@ priv fn Editor.draw(mut ed: Editor,rows: u64, cols: u64, mut c: draw.Canvas, mut
             // A chosen line end shows as one more cell.
             let from = std.num.max(if row == p.0.row { p.0.col } else { 0 }, ed.left) - ed.left
             let to = std.num.clamp(if row == p.1.row { p.1.col } else { size + 1 }, ed.left, ed.left + cols) - ed.left
-            if to > from { c.fill(draw.rect(GUTTER + from.to_i64() * cell / 32, y - 1, (to - from).to_i64() * cell / 32, ROW), DRIED) }
+            if to > from {
+                let start = span(ed.text.lines[row], ed.left, ed.left + from)
+                let much = span(ed.text.lines[row], ed.left + from, ed.left + to)
+                c.fill(draw.rect(GUTTER + start.to_i64() * cell / 32, y - 1, much.to_i64() * cell / 32, ROW), DRIED)
+            }
         }
         let label = "${row + 1}"
         let _ = os.type_.text(mut c, MONO, 12, GUTTER - 14 - os.type_.width(MONO, 12, label), y + 1, label, if here { BLOOD } else { FAINT })
@@ -264,10 +286,19 @@ priv fn Editor.draw(mut ed: Editor,rows: u64, cols: u64, mut c: draw.Canvas, mut
             let to = std.num.min(run.1, ed.left + cols)
             if from >= to { continue }
             let text = ""
-            for i in from..to { let v = ed.text.lines[row][i]; text.push_scalar(if v < 32 { 32 } else { v }) }
-            let _ = os.type_.text(mut c, MONO, 14, GUTTER + (from - ed.left).to_i64() * cell / 32, y, text, run.2)
+            let start = span(ed.text.lines[row], ed.left, from)
+            let along = start
+            for i in from..to {
+                let v = ed.text.lines[row][i]
+                if !pen.is_wide(v) { text.push_scalar(if v < 32 { 32 } else { v }); along += 1; continue }
+                if text != "" { let _ = os.type_.text(mut c, MONO, 14, GUTTER + start.to_i64() * cell / 32, y, std.mem.replace(mut text, ""), run.2) }
+                draw_wide(v, GUTTER + along.to_i64() * cell / 32, y, cell, run.2, mut c, mut os)
+                along += 2
+                start = along
+            }
+            if text != "" { let _ = os.type_.text(mut c, MONO, 14, GUTTER + start.to_i64() * cell / 32, y, text, run.2) }
         }
-        if here && at.col >= ed.left && at.col <= ed.left + cols { c.fill(draw.rect(GUTTER + (at.col - ed.left).to_i64() * cell / 32, y, 2, ROW - 2), BLOOD) }
+        if here && at.col >= ed.left && at.col <= ed.left + cols { c.fill(draw.rect(GUTTER + span(ed.text.lines[row], ed.left, at.col).to_i64() * cell / 32, y, 2, ROW - 2), BLOOD) }
     }
     ed.draw_foot(mut c, mut os)
 }

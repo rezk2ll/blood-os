@@ -48,6 +48,16 @@ test "selections" {
     assert say(t) == "two\nthree\nfour@0:0"
 }
 
+test "a line can end after any Chinese letter, but not before a full stop" {
+    let out = ""
+    for p in parts("I’m  at 血液。（中) ok") { out.push("${if p.0 { "_" } else { "|" }}${p.1}") }
+    assert out == "|I’m__at_血|液。|（中)_ok"
+    let long = ""
+    for _ in 0..60 { long.push("a") }
+    assert parts(long).len() == 60
+    assert parts("").len() == 1
+}
+
 test "whole lines" {
     let t = Text.new("a\nb\nc")
     t.pick_all()

@@ -634,10 +634,11 @@ pub fn Browser.flow(mut b: Browser, from: u64, to: u64, edge: i64, wall: i64, to
         let run = ""
         let first = true
         let letter: u64 = 0
-        for w in std.text.split(text, " ") {
+        for part in pen.parts(text) {
+            let w = part.1
             let room = os.type_.reach(font, size, w)
-            if !first { if x > left || pre { run.push(" "); along += blank; x = from + std.f32.ceil(along).to_i64() } }
-            let glued = first && w != ""
+            if part.0 { if x > left || pre { run.push(" "); along += blank; x = from + std.f32.ceil(along).to_i64() } }
+            let glued = first && w != "" && w.byte(0) < 0xe1
             first = false
             if from.to_f32() + along + room > right.to_f32() && x > left {
                 let start = if glued { b.torn(line, left, os) } else { b.placed.len() }

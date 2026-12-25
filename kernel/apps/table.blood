@@ -45,8 +45,8 @@ priv fn Browser.measure(mut b: Browser, from: u64, to: u64, spot: page.Spot, os:
         let look = b.look_of(n)
         // A word that goes on from the piece before stays in one part.
         if n > from && b.page.pieces[n].gap > 0 { word = 0 }
-        for w in std.text.split(text, " ") {
-            word += os.type_.width(look.0, look.1, w)
+        for part in pen.parts(text) {
+            word += os.type_.width(look.0, look.1, part.1)
             least = std.num.max(least, word + indent)
             last = word
             word = 0

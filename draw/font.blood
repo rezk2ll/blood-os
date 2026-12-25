@@ -362,13 +362,16 @@ pub fn Type.add(mut t: Type, move f: Font) -> u64 {
     t.fonts.len() - 1
 }
 
+// The place of the font that has all of Greek and Cyrillic.
+const WHOLE: u64 = 3
+
 /// The font that has a character and its number there: this one, else the first other one. Nothing for what takes no room.
 pub fn Type.seek(t: Type, font: u64, c: u32) -> Option<(u64, u64)> {
     // A few stray Greek letters in the other fonts would stand out among the rest of their word.
     if c >= 0x370 && c < 0x530 {
-        let last = t.fonts.len() - 1
-        let there = t.fonts[last].index(c)
-        if there != 0 { return .Some((last, there)) }
+        let whole = std.num.min(t.fonts.len() - 1, WHOLE)
+        let there = t.fonts[whole].index(c)
+        if there != 0 { return .Some((whole, there)) }
     }
     let own = t.fonts[font].index(c)
     if own != 0 { return .Some((font, own)) }

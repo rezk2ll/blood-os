@@ -1,0 +1,43 @@
+namespace pen
+
+const LONG: u64 = 48
+const CLOSING: str = "。、，．！？：；）」』】〉》〕〟ー々ぁぃぅぇぉっゃゅょァィゥェォッャュョ.,!?:;)%"
+const OPENING: str = "（「『【〈《〔〝("
+
+/// Whether a letter takes the room of two, as those of Chinese and Japanese do.
+pub fn is_wide(c: u32) -> bool {
+    if c < 0x1100 { return false }
+    c < 0x1160 || c >= 0x2e80 && c < 0xa4d0 && c != 0x303f || c >= 0xac00 && c < 0xd7a4 || c >= 0xf900 && c < 0xfb00 || c >= 0xfe30 && c < 0xfe70 || c >= 0xff00 && c < 0xff61 || c >= 0xffe0 && c < 0xffe7
+}
+
+/// The pieces of a text that a line can end between, each with whether a space comes before it.
+pub fn parts(text: str) -> Vec<(bool, str)> {
+    let out: Vec<(bool, str)> = []
+    let spaced = false
+    for w in std.text.split(text, " ") {
+        let bare = for i in 0..w.len() { if w.byte(i) >= 0xe1 { break false } } else { w.len() <= LONG }
+        if bare { out.push((spaced, w.clone())); spaced = true; continue }
+        let letters = runes(w)
+        let long = letters.len() > LONG
+        let piece = ""
+        for i in 0..letters.len() {
+            let c = letters[i]
+            if i > 0 {
+                let before = letters[i - 1]
+                if long || (is_wide(before) || is_wide(c)) && !among(CLOSING, c) && !among(OPENING, before) {
+                    out.push((spaced, std.mem.replace(mut piece, "")))
+                    spaced = false
+                }
+            }
+            piece.push_scalar(c)
+        }
+        out.push((spaced, piece))
+        spaced = true
+    }
+    out
+}
+
+priv fn among(some: str, c: u32) -> bool {
+    for ch in some.chars() { let one: u32 = ch; if one == c { return true } }
+    false
+}

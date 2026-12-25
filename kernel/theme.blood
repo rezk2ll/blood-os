@@ -18,8 +18,8 @@ const HEAVY: u64 = 2
 
 pub fn load_type() -> draw.Type needs { Cpu } {
     let t = draw.Type.new()
-    // The last one is only for letters the others lack.
-    for name in ["fonts/openmono.ttf", "fonts/openmono-bold.ttf", "fonts/anton.ttf", "fonts/dejavu-mono.ttf"] {
+    // The last two are only for letters the others lack.
+    for name in ["fonts/openmono.ttf", "fonts/openmono-bold.ttf", "fonts/anton.ttf", "fonts/dejavu-mono.ttf", "fonts/droid-fallback.ttf"] {
         let font = try { draw.Font.parse(asset(name))? } catch {
             draw.BadFont { table } => { log("$name: no $table"); continue }
         }
