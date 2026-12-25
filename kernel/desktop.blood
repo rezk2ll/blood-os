@@ -405,7 +405,7 @@ pub fn Desk.frame(mut d: Desk, tide: std.sync.Mutex<Tide>) -> bool needs { Cpu, 
     let starting = now - d.born < INTRO_MS
     if !starting && !d.greeted {
         d.greeted = true
-        if !d.restore_session() { d.open(.Terminal, "") }
+        let _ = d.restore_session()
     }
     if std.mem.replace(mut d.rite, .None) is .Some(rite) {
         if !rite.over(d.os) {
@@ -485,6 +485,7 @@ priv fn Desk.compose(mut d: Desk) needs { Cpu } {
     }
     if turning { d.show_turner() }
     d.show_edge()
+    d.show_way_in()
     d.drips.show(mut d.canvas)
     d.show_bar()
     d.drawer.show(mut d.canvas, d.glass, mut d.os, d.pointer)
@@ -527,6 +528,18 @@ priv fn Desk.shoot(mut d: Desk) needs { Cpu } {
 priv fn Desk.notice_place(mut d: Desk) -> draw.Rect {
     let wide = d.os.type_.width(MONO, 14, d.notice) + 40
     draw.rect(d.screen.w - wide - 16, d.screen.h - 80, wide, 38)
+}
+
+const WAY_IN: [(str, str); 4] =[("super", "launcher"), ("super t", "terminal"), ("click", "splash the blood"), ("hold", "pull it")]
+
+// What to press, on a desktop where nothing was opened yet.
+priv fn Desk.show_way_in(mut d: Desk) {
+    if d.next_id > 1 || d.drawer.open { return }
+    let since = (d.os.now - d.restored).to_f32() / 600.0 - 1.0
+    if since <= 0.0 { return }
+    let y = d.screen.h - (ease_out(std.f32.min(since, 1.0)) * 44.0).to_i64()
+    let x = (d.screen.w - hints_wide(mut d.os, WAY_IN)) / 2
+    let _ = hints(mut d.canvas, mut d.os, x, y, WAY_IN)
 }
 
 priv fn Desk.show_notice(mut d: Desk) {
