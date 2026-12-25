@@ -42,8 +42,9 @@ pub fn Canvas.ball(mut c: Canvas, cx: f32, cy: f32, r: f32) {
 }
 
 // The color of a small drop where its surface faces (x, y). Even its darkest part has to read as red.
-priv fn wet(x: f32, y: f32) -> u32 {
-    let color = lit(x, y)
+priv fn wet(x: f32, y: f32) -> u32 { moist(lit(x, y)) }
+
+priv fn moist(color: u32) -> u32 {
     let ink = (color >> 24).to_f32() / 128.0
     mix(0x2a040a, color & 0xffffff, (std.f32.clamp(0.30 + 0.75 * ink * ink, 0.0, 1.0) * 256.0).to_u32())
 }

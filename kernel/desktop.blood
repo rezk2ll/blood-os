@@ -461,7 +461,7 @@ priv fn Desk.compose(mut d: Desk) needs { Cpu } {
     d.show_edge()
     d.drips.show(mut d.canvas)
     d.show_bar()
-    d.drawer.show(mut d.canvas, d.glass, mut d.os)
+    d.drawer.show(mut d.canvas, d.glass, mut d.os, d.pointer)
     d.show_notice()
     show_pointer(mut d.canvas, d.pointer)
     d.screen.present(d.canvas)

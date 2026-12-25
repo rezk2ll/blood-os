@@ -1,13 +1,15 @@
 namespace kernel
 
 /// The launcher: a line to type on, and the tools that match.
-pub struct Drawer { open: bool, since: u64, picked: u64, filter: str, middle: i64 }
+pub struct Drawer { open: bool, since: u64, picked: u64, filter: str, middle: i64, icons: Icons }
 
-const DRAWER_WIDE: i64 = 540
-const LINE_HIGH: i64 = 54
-const ROW_HIGH: i64 = 36
+const LINE_HIGH: i64 = 58
+const ACROSS: u64 = 5
+const CELL_WIDE: i64 = 128
+const CELL_HIGH: i64 = 124
+const DRAWER_WIDE: i64 = 672
 
-pub fn Drawer.new(wide: i64) -> Drawer { Drawer { open: false, since: 0, picked: 0, filter: "", middle: wide / 2 } }
+pub fn Drawer.new(wide: i64) -> Drawer { Drawer { open: false, since: 0, picked: 0, filter: "", middle: wide / 2, icons: Icons.new() } }
 
 pub fn Drawer.toggle(mut d: Drawer, now: u64) {
     d.open = !d.open
@@ -19,7 +21,7 @@ pub fn Drawer.toggle(mut d: Drawer, now: u64) {
 priv fn Drawer.shown(d: Drawer) -> Vec<Tool> {
     let out: Vec<Tool> = []
     for t in TOOLS { if t.name().starts_with(d.filter) { out.push(t) } }
-    for t in TOOLS { if !t.name().starts_with(d.filter) && (t.name().contains(d.filter) || t.blurb().contains(d.filter)) { out.push(t) } }
+    for t in TOOLS { if !t.name().starts_with(d.filter) && (t.name().contains(d.filter) || (d.filter.len() > 2 && t.blurb().contains(d.filter))) { out.push(t) } }
     out
 }
 
@@ -28,8 +30,10 @@ pub fn Drawer.key(mut d: Drawer, press: KeyPress, now: u64) -> Option<Tool> {
     let count = shown.len()
     match press.key {
         .Escape => d.toggle(now)
-        .Down | .Tab => { if d.picked + 1 < count { d.picked += 1 } }
-        .Up => { if d.picked > 0 { d.picked -= 1 } }
+        .Right | .Tab => { if d.picked + 1 < count { d.picked += 1 } }
+        .Left => { if d.picked > 0 { d.picked -= 1 } }
+        .Down => { if d.picked + ACROSS < count { d.picked += ACROSS } else if count > 0 { d.picked = count - 1 } }
+        .Up => { if d.picked >= ACROSS { d.picked -= ACROSS } }
         .Backspace => { d.filter = if d.filter.len() > 0 { d.filter[..d.filter.len() - 1].clone() } else { "" }; d.picked = 0 }
         .Char { c } => { if c > 32 && c < 127 { d.filter.push_char(std.text.Char(c)); d.picked = 0 } }
         .Enter => {
@@ -43,46 +47,61 @@ pub fn Drawer.key(mut d: Drawer, press: KeyPress, now: u64) -> Option<Tool> {
     .None
 }
 
-priv fn Drawer.row(d: Drawer, i: u64) -> draw.Rect {
-    draw.rect(d.middle - DRAWER_WIDE / 2, BAR + 70 + LINE_HIGH + i.to_i64() * ROW_HIGH, DRAWER_WIDE, ROW_HIGH)
+priv fn Drawer.whole(d: Drawer, count: u64) -> draw.Rect {
+    let rows = ((count + ACROSS - 1) / ACROSS).to_i64()
+    draw.rect(d.middle - DRAWER_WIDE / 2, BAR + 90, DRAWER_WIDE, LINE_HIGH + if rows > 0 { rows * CELL_HIGH + 32 } else { 0 })
+}
+
+priv fn Drawer.cell(d: Drawer, i: u64) -> draw.Rect {
+    draw.rect(d.middle - DRAWER_WIDE / 2 + 16 + (i % ACROSS).to_i64() * CELL_WIDE, BAR + 90 + LINE_HIGH + 16 + (i / ACROSS).to_i64() * CELL_HIGH, CELL_WIDE, CELL_HIGH)
 }
 
 pub fn Drawer.hit(d: Drawer, x: i64, y: i64) -> Option<Tool> {
     let shown = d.shown()
-    for i in 0..shown.len() { if d.row(i).contains(x, y) { return .Some(shown[i]) } }
+    for i in 0..shown.len() { if d.cell(i).contains(x, y) { return .Some(shown[i]) } }
     .None
 }
 
 pub fn Drawer.point(mut d: Drawer, x: i64, y: i64) {
-    for i in 0..d.shown().len() { if d.row(i).contains(x, y) { d.picked = i } }
+    for i in 0..d.shown().len() { if d.cell(i).contains(x, y) { d.picked = i } }
 }
 
-pub fn Drawer.show(d: Drawer, mut c: draw.Canvas, glass: draw.Glass, mut os: Os) {
-    let t = std.num.min((os.now - d.since).to_f32() / 130.0, 1.0)
+pub fn Drawer.show(d: Drawer, mut c: draw.Canvas, glass: draw.Glass, mut os: Os, pointer: Pointer) {
+    let t = std.num.min((os.now - d.since).to_f32() / 150.0, 1.0)
     if !d.open && (t >= 1.0 || d.since == 0) { return }
     let shown = d.shown()
-    let first = d.row(0)
-    let high = LINE_HIGH + shown.len().to_i64() * ROW_HIGH + if shown.len() > 0 { 8 } else { 0 }
     let part = ease_out(if d.open { t } else { 1.0 - t })
-    let whole = draw.rect(first.x, first.y - LINE_HIGH, first.w, std.num.max((high.to_f32() * part).to_i64(), 2))
+    let whole = d.whole(shown.len())
+    whole.h = std.num.max((whole.h.to_f32() * part).to_i64(), 2)
     c.shadow(whole)
     c.clip_to(whole)
     c.blit_part(whole.x, whole.y, glass.pane, whole, 256)
-    c.bead(whole.x.to_f32() + 26.0, whole.y.to_f32() + 30.0, 6.5)
+    c.bead(whole.x.to_f32() + 30.0, whole.y.to_f32() + 32.0, 7.0)
     let empty = d.filter.len() == 0
-    let end = os.type_.text(mut c, MONO, 18, whole.x + 48, whole.y + 15, if empty { "open" } else { d.filter }, if empty { MUTED } else { BONE })
-    if (os.now - d.since) % 1000 < 550 { c.fill(draw.rect(if empty { whole.x + 45 } else { end + 1 }, whole.y + 15, 2, 24), BLOOD) }
-    if shown.len() > 0 { c.fill(draw.rect(whole.x, first.y - 1, whole.w, 1), EDGE) }
+    let end = os.type_.text(mut c, MONO, 18, whole.x + 54, whole.y + 17, if empty { "open" } else { d.filter }, if empty { MUTED } else { BONE })
+    if (os.now - d.since) % 1000 < 550 { c.fill(draw.rect(if empty { whole.x + 51 } else { end + 1 }, whole.y + 17, 2, 24), BLOOD) }
+    if d.picked < shown.len() {
+        let about = shown[d.picked].blurb()
+        let _ = os.type_.text(mut c, MONO, 13, whole.right() - 24 - os.type_.width(MONO, 13, about), whole.y + 20, about, MUTED)
+        c.fill(draw.rect(whole.x, whole.y + LINE_HIGH - 1, whole.w, 1), EDGE)
+    }
     for i in 0..shown.len() {
-        let r = d.row(i)
+        let r = d.cell(i)
         let picked = i == d.picked
         if picked {
-            c.shade(r, BONE, 22)
-            c.fill(draw.rect(r.x, r.y, 3, r.h), BLOOD)
+            c.shade(r, BONE, 18)
+            c.frame(r, 0x3a3a3a)
         }
-        let _ = os.type_.text(mut c, if picked { BOLD } else { MONO }, 15, r.x + 48, r.y + 8, shown[i].name(), if picked { BONE } else { TEXT })
-        let about = shown[i].blurb()
-        let _ = os.type_.text(mut c, MONO, 13, r.right() - 22 - os.type_.width(MONO, 13, about), r.y + 10, about, MUTED)
+        // The pointer carries the lamp, so every icon shines on the side it is on.
+        let x = r.x + (CELL_WIDE - ICON) / 2
+        let y = r.y + 14
+        let away_x = (pointer.x - x - ICON / 2).to_f32()
+        let away_y = (pointer.y - y - ICON / 2).to_f32()
+        let far = std.f32.sqrt(away_x * away_x + away_y * away_y) + 160.0
+        d.icons.show(shown[i], mut c, x, y - if picked { 3 } else { 0 }, (away_x / far * 0.3, away_y / far * 0.3), 256)
+        let name = shown[i].name()
+        let font = if picked { BOLD } else { MONO }
+        let _ = os.type_.text(mut c, font, 14, r.x + (CELL_WIDE - os.type_.width(font, 14, name)) / 2, r.y + 94, name, if picked { BONE } else { TEXT })
     }
     c.frame(whole, 0x4a4a4a)
     c.unclip()
