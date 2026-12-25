@@ -417,7 +417,7 @@ priv fn Desk.settle(mut d: Desk) needs { Cpu } {
 }
 
 /// Draws the next frame when it is due; false means there is time to sleep.
-pub fn Desk.frame(mut d: Desk, tide: std.sync.Mutex<Tide>) -> bool needs { Cpu, std.tasks.Tasks } {
+pub fn Desk.frame(mut d: Desk, tide: std.sync.Mutex<Tide>, bell: std.sync.Semaphore) -> bool needs { Cpu, std.tasks.Tasks } {
     let now = now_ms()
     if now < d.next_frame {
         // Input shows at once instead of on the next beat. Whatever moves by itself keeps its pace.
@@ -471,6 +471,8 @@ pub fn Desk.frame(mut d: Desk, tide: std.sync.Mutex<Tide>) -> bool needs { Cpu, 
     }
 
     d.stir(starting, tide)
+    // The liquid flows while the windows are drawn. After them it would miss every other frame.
+    if d.ordered { std.sync.Semaphore.release(bell, 1) }
     if starting || d.idle() {
         d.canvas.blit(0, 0, d.wall, 256)
         d.screen.present(d.canvas)

@@ -21,15 +21,15 @@ priv fn run() needs { Cpu, std.tasks.Tasks } {
     let tide = std.sync.Mutex.new(Tide.new(w, h))
     let desk = Desk.new(screen, move files)
     log("desktop up after ${now_ms()} ms")
+    let bell = std.sync.Semaphore.new(0)
     // With two cores the task pool has one worker, and then a fork runs where it was made.
     if core_count() < 3 {
         let ink = Ink.new(w, h)
-        while desk.running { if desk.beat(mut input, tide) { ink.serve(tide) } }
+        while desk.running { if desk.beat(mut input, tide, bell) { ink.serve(tide) } }
     } else {
-        let bell = std.sync.Semaphore.new(0)
         scope {
             let liquid = fork { flow_on(tide, bell, w, h) }
-            while desk.running { if desk.beat(mut input, tide) { std.sync.Semaphore.release(bell, 1) } }
+            while desk.running { let _ = desk.beat(mut input, tide, bell) }
             tide.with { mut t => t.over = true }
             std.sync.Semaphore.release(bell, 1)
             liquid.join_ok()
@@ -45,13 +45,13 @@ priv fn run() needs { Cpu, std.tasks.Tasks } {
 }
 
 // One turn of the main loop; true when the liquid has something to do.
-priv fn Desk.beat(mut d: Desk, mut input: Input, tide: std.sync.Mutex<Tide>) -> bool needs { Cpu, std.tasks.Tasks } {
+priv fn Desk.beat(mut d: Desk, mut input: Input, tide: std.sync.Mutex<Tide>, bell: std.sync.Semaphore) -> bool needs { Cpu, std.tasks.Tasks } {
     d.os.sound.feed()
     d.os.cable.pump()
     d.os.files.disk.pump()
     input.poll(mut d)
     if !input.alt && !d.super_.0 { d.stop_turning(true) }
     let start = Cpu.tsc()
-    if d.frame(tide) { d.os.gauge.note(Cpu.tsc().saturating_sub(start)) } else { Cpu.wait() }
+    if d.frame(tide, bell) { d.os.gauge.note(Cpu.tsc().saturating_sub(start)) } else { Cpu.wait() }
     std.mem.replace(mut d.ordered, false)
 }
