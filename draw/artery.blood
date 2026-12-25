@@ -433,10 +433,11 @@ priv fn inside(x: f32, y: f32, z: f32) -> f32 { thick(x * x + y * y) - std.f32.a
 
 // Where the view meets a red cell, from the front to the back in steps this long, or 9 beside it.
 priv fn front(x: f32, y: f32, cs: f32, sn: f32, step: f32) -> f32 {
-    let k = 1.05f32
-    while k > -1.05 {
+    // No part of it is further from its middle than this. Whole steps, so that one of them is the middle.
+    let most = (std.f32.min(sn + cs * 0.37, 1.0) / step + 1.0).to_i64()
+    for i in 0..2 * most + 1 {
+        let k = (most - i).to_f32() * step
         if inside(x, y * cs + k * sn, k * cs - y * sn) > 0.0 { return k }
-        k -= step
     }
     9.0
 }
@@ -452,7 +453,7 @@ priv fn rim_of(cs: f32, sn: f32) -> Vec<f32> {
         let (lo, hi) = (0.0f32, 1.05f32)
         for _ in 0..9u64 {
             let m = (lo + hi) * 0.5
-            if front(x * m, y * m, cs, sn, 0.01) < 2.0 { lo = m } else { hi = m }
+            if front(x * m, y * m, cs, sn, 0.02) < 2.0 { lo = m } else { hi = m }
         }
         out.push(lo)
     }
