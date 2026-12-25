@@ -168,7 +168,7 @@ priv fn Agenda.draw_month(a: Agenda, p: shell.Planner, now: u64, mut c: draw.Can
         let (cx, cy) = (x.to_f32() + (DAY_CELL - 1).to_f32() * 0.5, y.to_f32() + 19.5)
         if day == a.day { c.ball(cx, cy, 17.0) } else if day == now { c.ring(cx, cy, 15.0, 16.5, BLOOD, 256) }
         let n = "${shell.date_of(day * 86400).day}"
-        let ink = if day == a.day { BONE } else if !mine { EDGE } else if k % 7 > 4 { MUTED } else { TEXT }
+        let ink = if day == a.day { BONE } else if !mine { FAINT } else if k % 7 > 4 { MUTED } else { TEXT }
         let font = if day == a.day || day == now { BOLD } else { MONO }
         let _ = os.type_.text(mut c, font, 14, x + (DAY_CELL - 1 - os.type_.width(font, 14, n)) / 2, y + 10, n, ink)
         let (some, open) = (false, false)

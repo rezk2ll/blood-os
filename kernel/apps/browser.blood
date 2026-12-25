@@ -765,7 +765,7 @@ priv fn Browser.draw(mut b: Browser, mut c: draw.Canvas, mut os: Os) {
     if b.menu is .Some(m) { if hung.w > 0 { b.draw_menu(mut c, mut os, m, hung) } else { b.menu = .None } }
     c.unclip()
     c.fill(draw.rect(0, 0, c.w, TOP - 1), PANEL)
-    let _ = os.type_.text(mut c, MONO, 14, 14, 11, "◂", if b.past.len() > 0 { BLOOD } else { EDGE })
+    let _ = os.type_.text(mut c, MONO, 14, 14, 11, "◂", if b.past.len() > 0 { BLOOD } else { FAINT })
     let right = c.w - 14
     if b.feed != "" {
         let word = if b.followed { "following" } else { "follow" }

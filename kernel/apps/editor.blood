@@ -258,7 +258,7 @@ priv fn Editor.draw(mut ed: Editor,rows: u64, cols: u64, mut c: draw.Canvas, mut
             if to > from { c.fill(draw.rect(GUTTER + from.to_i64() * cell / 32, y - 1, (to - from).to_i64() * cell / 32, ROW), DRIED) }
         }
         let label = "${row + 1}"
-        let _ = os.type_.text(mut c, MONO, 12, GUTTER - 14 - os.type_.width(MONO, 12, label), y + 1, label, if here { BLOOD } else { EDGE })
+        let _ = os.type_.text(mut c, MONO, 12, GUTTER - 14 - os.type_.width(MONO, 12, label), y + 1, label, if here { BLOOD } else { FAINT })
         for run in paint(ed.text.lines[row], ed.path) {
             let from = std.num.max(run.0, ed.left)
             let to = std.num.min(run.1, ed.left + cols)

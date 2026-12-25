@@ -9,7 +9,8 @@ const WET: u32 = 0xf46876
 const DRIED: u32 = 0x5a0f1a
 const BONE: u32 = 0xf0f0f0
 const TEXT: u32 = 0xd8d8d8
-const MUTED: u32 = 0x7c7c7c
+const MUTED: u32 = 0x8c8888
+const FAINT: u32 = 0x5a5454
 
 const MONO: u64 = 0
 const BOLD: u64 = 1
