@@ -242,6 +242,7 @@ priv fn Browser.look(mut b: Browser, view: i64, mut os: Os) {
         let (id, shot) = b.loading[i]
         let .Some(a) = os.cable.stack.take(id) else { continue }
         let _ = b.loading.try_remove(i)
+        os.redraw = true
         if a.ok { b.develop(shot, a.body, os.now) } else { b.shots[shot].gone = true; b.wide = 0 }
         return
     }
@@ -257,6 +258,7 @@ priv fn Browser.look(mut b: Browser, view: i64, mut os: Os) {
     if url.starts_with("/") {
         let data = try { os.files.fs.read(url)? } catch { _ => [] }
         b.develop(next, data, os.now)
+        os.redraw = true
         return
     }
     // Someone else's picture on a page is no visit there.
@@ -265,14 +267,28 @@ priv fn Browser.look(mut b: Browser, view: i64, mut os: Os) {
 }
 
 priv fn Browser.develop(mut b: Browser, i: u64, data: [u8], now: u64) {
+    let was = b.wide
     b.wide = 0
     try {
         let p = eye.open(data)?
         p.limit(1200, 2400)
         b.held += (p.w() * p.h() * 4).to_u64()
+        let kept = b.leaves_be(i, p.w(), p.h())
         b.shots[i].picture = .Some(p)
         b.shots[i].opened = now
+        if kept { b.wide = was }
     } catch { _ => b.shots[i].gone = true }
+}
+
+// Whether a picture of this size fills the room the page kept for it, so that nothing has to move.
+priv fn Browser.leaves_be(b: Browser, shot: u64, w: i64, h: i64) -> bool {
+    let any = false
+    for p in b.placed {
+        if p.shot != shot.to_i64() { continue }
+        if (p.w * h / std.num.max(w, 1) - (p.h - 6)).abs() > 1 { return false }
+        any = true
+    }
+    any
 }
 
 // Moves the animations that show. True when one changed.
