@@ -153,8 +153,34 @@ priv fn Solid.join(corners: Vec<(f32, f32, f32)>) -> Solid fails { NotSolid } {
         from = to
     }
     for i in 0..at.len() / 3 { s.faces.push((names[i * 3], names[i * 3 + 2], names[i * 3 + 1])) }
+    s.shut = is_shut(at, order, looks)
     s.shade_folds()
     s
+}
+
+// In a closed surface every edge is walked once each way, and faces that look out add up to a volume.
+@overflow(wrap)
+priv fn is_shut(at: Vec<(f32, f32, f32)>, order: Vec<(u64, u64)>, looks: Vec<(f32, f32, f32)>) -> bool {
+    let place: Vec<u64> = Vec.filled(at.len(), 0u64)
+    for i in 0..order.len() { place[order[i].1] = order[i].0 }
+    let sum: u64 = 0
+    let volume = 0.0f32
+    for i in 0..looks.len() {
+        volume += dot(at[i * 3], looks[i])
+        for k in 0..3u64 {
+            let (a, b) = (place[i * 3 + k], place[i * 3 + (k + 1) % 3])
+            sum += stir(stir(a) + b) - stir(stir(b) + a)
+        }
+    }
+    sum == 0 && volume > 0.0
+}
+
+// Spreads a number over all 64 bits, so that sums of them only agree when the numbers do.
+@overflow(wrap)
+priv fn stir(n: u64) -> u64 {
+    let a = (n ^ n >> 30) * 0xbf58476d1ce4e5b9 + 0x9e3779b97f4a7c15
+    let b = (a ^ a >> 27) * 0x94d049bb133111eb
+    b ^ b >> 31
 }
 
 // Less light reaches a point whose neighbours stand higher than it does.
@@ -199,6 +225,9 @@ test "a cube keeps its edges, and its faces look out" {
     assert s.faces.len() == 12
     assert s.at.len() == 24
     for i in 0..s.at.len() { assert dot(s.at[i], s.facing[i]) > 0.3 }
+    assert s.shut
+    let open = Solid.read(std.bytes.of_str(std.text.replace(CUBE, "f 1 2 6 5\n", "")))?
+    assert !open.shut
 }
 
 test "a round model survives a trip through a file" {

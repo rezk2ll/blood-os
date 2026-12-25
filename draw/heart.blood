@@ -88,7 +88,8 @@ pub fn heart_at(x: f32, y: f32, z: f32) -> f32 {
     let whole = melt(flesh, vessels(p, 0.0), 0.05)
     // The vessels are cut open at their ends and hollow.
     whole = std.f32.max(std.f32.max(whole, -0.98 - y), x - 0.52)
-    if y < -0.91 || x > 0.42 && y < -0.4 { whole = std.f32.max(whole, 0.0 - vessels(p, 0.032)) }
+    let hollow = std.f32.max(vessels(p, 0.05), std.f32.min(y + 0.90, std.f32.max(0.40 - x, y + 0.4)))
+    whole = std.f32.max(whole, 0.0 - hollow)
     // Thin pipes and folds bend the field, so that it must promise less than it measures.
     whole * 0.9
 }
@@ -129,6 +130,22 @@ test "the heart has flesh in the middle and air around it" {
     assert heart_at(0.0, 0.1, 0.0) < 0.0
     assert heart_at(0.95, 0.9, 0.0) > 0.1
     assert heart_at(-0.36, -0.95, 0.0) > 0.0
+}
+
+test "the heart has no holes" {
+    let s = Solid.heart(56)
+    let there: Vec<(u64, u64)> = []
+    let back: Vec<(u64, u64)> = []
+    for i in 0..s.faces.len() {
+        let f = s.faces[i]
+        for (a, b) in [(f.0, f.1), (f.1, f.2), (f.2, f.0)] {
+            there.push((a.to_u64(), b.to_u64()))
+            back.push((b.to_u64(), a.to_u64()))
+        }
+    }
+    there.sort()
+    back.sort()
+    assert there == back
 }
 
 test "a beat starts and ends at rest" {

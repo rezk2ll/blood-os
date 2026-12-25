@@ -75,7 +75,7 @@ priv fn Viewer.scale(mut v: Viewer, by: f32) {
 
 pub fn Viewer.on(mut v: Viewer, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
     match e {
-        .Draw => { v.draw(mut c, mut os); return }
+        .Draw => return
         .Tick if v.model is .Some(_) => {
             let passed = std.num.min(os.now - v.turned, 100)
             if v.taken || passed < 15 { return }
@@ -136,7 +136,7 @@ priv fn hold(at: f32, size: i64, room: i64) -> f32 {
     std.num.clamp(at, half, 1.0 - half)
 }
 
-priv fn Viewer.draw(mut v: Viewer, mut c: draw.Canvas, mut os: Os) {
+pub fn Viewer.show(mut v: Viewer, mut c: draw.Canvas, mut os: Os) needs { std.tasks.Tasks } {
     c.fill(c.bounds(), INK)
     let room = draw.rect(0, 0, c.w, c.h - CAPTION)
     let size = v.size(c)
@@ -154,9 +154,11 @@ priv fn Viewer.draw(mut v: Viewer, mut c: draw.Canvas, mut os: Os) {
     if v.model is .Some(m) {
         c.clip_to(room)
         let side = std.num.min(room.w, room.h).to_f32()
-        v.studio.show(mut c, m, draw.Posture { x: room.w.to_f32() * 0.5, y: room.h.to_f32() * 0.5, size: side * 0.46 * v.zoom, yaw: v.yaw, pitch: v.pitch }, |x, y, z| 0.0)
+        let at = draw.Posture { x: room.w.to_f32() * 0.5, y: room.h.to_f32() * 0.5, size: side * 0.46 * v.zoom, yaw: v.yaw, pitch: v.pitch }
+        if os.wide { v.studio.show_wide(mut c, m, at, |x, y, z| 0.0) } else { v.studio.show(mut c, m, at, |x, y, z| 0.0) }
         c.unclip()
-        left.push("  ${m.faces.len()} faces")    }
+        left.push("  ${m.faces.len()} faces")
+    }
     if v.note != "" { let _ = os.type_.text(mut c, MONO, 14, 24, 24, v.note, MUTED) }
     c.fill(draw.rect(0, room.h, c.w, CAPTION), PANEL)
     let end = os.type_.text(mut c, MONO, 14, 14, room.h + 6, left, BONE)

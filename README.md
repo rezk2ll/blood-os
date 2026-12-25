@@ -32,7 +32,7 @@ blood run forge -- get mine/notes
 - `browser`: https, pictures, forms, cookies, bookmarks and downloads, on its own TCP stack. Press `F` to follow a site, and its news shows up on the start page.
 - `editor`: undo, find, and a page view for Markdown on `Ctrl+P`.
 - `files`: previews, copy and paste, and a trash you can undo from.
-- `pictures`: PNG, JPEG, GIF, SVG, WebP, BMP and QOI. Any of them can be the wallpaper. It also turns STL and OBJ models around in 3D, and `/home/models/heart.stl` is ready for a printer.
+- `pictures`: PNG, JPEG, GIF, SVG, WebP, BMP and QOI. Any of them can be the wallpaper. It also opens STL and OBJ models in 3D. Try `open models/heart.stl`.
 - `music`: MP3 and WAV, with liquid that moves to the sound. The wallpaper joins in.
 - `planner`: a calendar with reminders. `plan friday 9:30 call home` and `remind 10m tea` work from the terminal too.
 - `lua`: write a program in the editor and run it in a window, with drawing and sound.

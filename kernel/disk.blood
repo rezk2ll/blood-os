@@ -221,7 +221,7 @@ priv fn Files.bring_all(mut f: Files) needs { Cpu } {
     f.bring("music", ["artery.mp3"])
     if !f.fs.exists("/state/models") {
         f.bring("models", [])
-        try { f.fs.write("/home/models/heart.stl", draw.Solid.heart(56).stl(), unix_time())? } catch { vein.Refused { why } => log("models: $why") }
+        try { f.fs.write("/home/models/heart.stl", draw.Solid.heart(64).stl(), unix_time())? } catch { vein.Refused { why } => log("models: $why") }
         f.sync()
     }
 }

@@ -222,6 +222,8 @@ pub fn App.show(mut app: App, mut c: draw.Canvas, mut os: Os) needs { Cpu, std.t
         .Music(a) => { a.show(mut c, mut os); app = .Music(move a) }
         .Bath(a) => { a.show(mut c, mut os); app = .Bath(move a) }
         .Dive(a) => { a.show(mut c, mut os); app = .Dive(move a) }
+        .Pictures(a) => { a.show(mut c, mut os); app = .Pictures(move a) }
+        .Vitals(a) => { a.show(mut c, mut os); app = .Vitals(move a) }
         other => { app = move other; app.on(.Draw, mut c, mut os) }
     }
 }

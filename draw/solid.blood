@@ -19,7 +19,13 @@ pub struct Solid {
 pub struct Posture { x: f32, y: f32, size: f32, yaw: f32, pitch: f32 }
 
 /// What the renderer keeps between frames.
-pub struct Studio { px: Vec<u32>, depth: Vec<f32>, spots: Vec<Spot>, light: Light }
+pub struct Studio {
+    /// For each quarter of a pixel, how near the surface is and below that what it looks like. The
+    /// larger one of two is the one in front.
+    px: Vec<u64>
+    spots: Vec<Spot>
+    light: Light
+}
 
 const STRIDE: u64 = 4
 
@@ -103,15 +109,16 @@ pub fn Solid.carve(n: u64, far: |f32, f32, f32| -> f32) -> Solid {
         }
     }
     // Every edge of the grid that crosses the surface joins the four cells around it.
-    for z in 1..n {
-        for y in 1..n {
-            for x in 1..n {
+    for z in 0..n {
+        for y in 0..n {
+            for x in 0..n {
                 let from = (z * side + y) * side + x
                 let cell = (z * n + y) * n + x
                 let inside = field[from] < 0.0
                 for axis in 0..3u64 {
                     let (along, p, q): (u64, u64, u64) = if axis == 0 { (1, n, n * n) } else if axis == 1 { (side, n * n, 1) } else { (side * side, 1, n) }
                     if inside == (field[from + along] < 0.0) { continue }
+                    if axis != 0 && x == 0 || axis != 1 && y == 0 || axis != 2 && z == 0 { continue }
                     let (a, b, c, d) = (names[cell - p - q], names[cell - q], names[cell], names[cell - p])
                     if inside {
                         s.faces.push((a, b, c))
@@ -132,13 +139,45 @@ pub fn Solid.paint(mut s: Solid, pale: |f32, f32, f32| -> f32) {
     for i in 0..s.at.len() { s.pale[i] = pale(s.at[i].0, s.at[i].1, s.at[i].2) }
 }
 
-pub fn Studio.new() -> Studio { Studio { px: [], depth: [], spots: [], light: Light.new() } }
+pub fn Studio.new() -> Studio { Studio { px: [], spots: [], light: Light.new() } }
 
 // Every pixel is drawn as four, which keeps the outline clean.
 const QUARTERS: i64 = 2
+// How many rows of pixels one core takes at a time.
+const SHEET: u64 = 24
 
 /// Draws a solid. `swell` moves each point out along the way it faces, so that a shape can breathe.
 pub fn Studio.show(mut t: Studio, mut c: Canvas, s: Solid, pose: Posture, swell: |f32, f32, f32| -> f32) {
+    let box = t.place(c, s, pose, swell)
+    if box.is_empty() { return }
+    let px = std.mem.replace(mut t.px, [])
+    let count = (box.w * box.h * QUARTERS * QUARTERS).to_u64()
+    let sheet = px.slice_mut(0, count)
+    t.lay(mut sheet, s, box, 0)
+    let (w, from) = (c.w.to_u64(), box.y.to_u64())
+    let part = c.px.slice_mut(from * w, (from + box.h.to_u64()) * w)
+    t.develop(mut part, w, px[0..count], box, 0)
+    t.px = move px
+}
+
+/// The same with every core at work.
+pub fn Studio.show_wide(mut t: Studio, mut c: Canvas, s: Solid, pose: Posture, swell: |f32, f32, f32| -> f32) needs { std.tasks.Tasks } {
+    let box = t.place(c, s, pose, swell)
+    if box.is_empty() { return }
+    let px = std.mem.replace(mut t.px, [])
+    let line = (box.w * QUARTERS * QUARTERS).to_u64()
+    let count = line * box.h.to_u64()
+    let seen = t
+    let sheet = px.slice_mut(0, count)
+    std.tasks.par_for_chunks_mut(mut sheet, line * SHEET, |i, mut some| { seen.lay(mut some, s, box, (i * SHEET).to_i64()) })
+    let (w, from) = (c.w.to_u64(), box.y.to_u64())
+    let part = c.px.slice_mut(from * w, (from + box.h.to_u64()) * w)
+    std.tasks.par_for_chunks_mut(mut part, w * SHEET, |i, mut some| { seen.develop(mut some, w, px[0..count], box, i * SHEET) })
+    t.px = move px
+}
+
+// Turns the points of a solid and finds the part of the canvas it covers.
+priv fn Studio.place(mut t: Studio, c: Canvas, s: Solid, pose: Posture, swell: |f32, f32, f32| -> f32) -> Rect {
     let (cy, sy) = (std.f32.cos(pose.yaw), std.f32.sin(pose.yaw))
     let (cp, sp) = (std.f32.cos(pose.pitch), std.f32.sin(pose.pitch))
     let zoom = pose.size * QUARTERS.to_f32()
@@ -153,6 +192,8 @@ pub fn Studio.show(mut t: Studio, mut c: Canvas, s: Solid, pose: Posture, swell:
         let (ry, deep) = (y * cp - rz * sp, rz * cp + y * sp)
         let near = 3.6 / (3.6 - deep)
         let fz = f.2 * cy - f.0 * sy
+        // The eye sees each end of a flat face from another angle, so the light runs across it.
+        let lean = 0.24 * std.f32.abs(fz * cp + f.1 * sp)
         let (sx, sy2) = (pose.x * QUARTERS.to_f32() + rx * near * zoom, pose.y * QUARTERS.to_f32() + ry * near * zoom)
         left = std.f32.min(left, sx)
         right = std.f32.max(right, sx)
@@ -160,29 +201,31 @@ pub fn Studio.show(mut t: Studio, mut c: Canvas, s: Solid, pose: Posture, swell:
         bottom = std.f32.max(bottom, sy2)
         t.spots.push(Spot {
             x: sx, y: sy2, deep
-            nx: (f.0 * cy + f.2 * sy) * 127.0 + 128.0, ny: (f.1 * cp - fz * sp) * 127.0 + 128.0
-            open: s.open[i] * 255.0, pale: s.pale[i] * 127.0
+            nx: std.f32.clamp(f.0 * cy + f.2 * sy + rx * lean, -1.0, 1.0) * 510.0 + 512.0
+            ny: std.f32.clamp(f.1 * cp - fz * sp + ry * lean, -1.0, 1.0) * 510.0 + 512.0
+            open: s.open[i] * 127.0, pale: s.pale[i] * 15.0
         })
     }
     let (x0, y0) = ((left * 0.5).to_i64() - 1, (top * 0.5).to_i64() - 1)
     let box = c.clip.meet(rect(x0, y0, (right * 0.5).to_i64() + 2 - x0, (bottom * 0.5).to_i64() + 2 - y0))
-    if box.is_empty() { return }
+    if box.is_empty() { return box }
     let count = (box.w * box.h * QUARTERS * QUARTERS).to_u64()
-    if t.px.len() < count {
-        t.px = Vec.filled(count, 0u32)
-        t.depth = Vec.filled(count, -9.0f32)
-    }
-    for i in 0..count { t.px[i] = 0 }
-    for i in 0..count { t.depth[i] = -9.0 }
+    if t.px.len() < count { t.px = Vec.filled(count, 0u64) }
+    box
+}
 
-    let away = ((box.x * QUARTERS).to_f32(), (box.y * QUARTERS).to_f32())
+// Draws the faces into some rows of the box, from row `top` of it on.
+priv fn Studio.lay(t: Studio, mut px: [u64], s: Solid, box: Rect, top: i64) {
+    for i in 0..px.len() { px[i] = 0 }
+    let w = box.w * QUARTERS
+    let h = px.len().to_i64() / w
+    let away = ((box.x * QUARTERS).to_f32(), ((box.y + top) * QUARTERS).to_f32())
     for i in 0..s.faces.len() {
         let f = s.faces[i]
         let (a, b, d) = (t.spots[f.0.to_u64()], t.spots[f.1.to_u64()], t.spots[f.2.to_u64()])
-        fill_face(mut t.px, mut t.depth, box.w * QUARTERS, box.h * QUARTERS, away, a, b, d)
-        if !s.shut { fill_face(mut t.px, mut t.depth, box.w * QUARTERS, box.h * QUARTERS, away, a.back(), d.back(), b.back()) }
+        fill_face(mut px, w, h, away, a, b, d)
+        if !s.shut { fill_face(mut px, w, h, away, a.back(), d.back(), b.back()) }
     }
-    t.develop(mut c, box)
 }
 
 /// Where a point lands and what it looks like there, in the ranges that a quarter of a pixel keeps.
@@ -191,11 +234,11 @@ priv struct Spot { x: f32, y: f32, deep: f32, nx: f32, ny: f32, open: f32, pale:
 
 // The same point seen from the other side.
 @inline
-priv fn Spot.back(s: Spot) -> Spot { Spot { x: s.x, y: s.y, deep: s.deep, nx: 256.0 - s.nx, ny: 256.0 - s.ny, open: s.open, pale: s.pale } }
+priv fn Spot.back(s: Spot) -> Spot { Spot { x: s.x, y: s.y, deep: s.deep, nx: 1024.0 - s.nx, ny: 1024.0 - s.ny, open: s.open, pale: s.pale } }
 
 // Writes down for every quarter which way the surface looks there. The light comes later, once per pixel.
 @overflow(wrap)
-priv fn fill_face(mut px: Vec<u32>, mut depth: Vec<f32>, w: i64, h: i64, away: (f32, f32), a: Spot, b: Spot, d: Spot) {
+priv fn fill_face(mut px: [u64], w: i64, h: i64, away: (f32, f32), a: Spot, b: Spot, d: Spot) {
     let (bx, by, dx, dy) = (b.x - a.x, b.y - a.y, d.x - a.x, d.y - a.y)
     let area = bx * dy - by * dx
     // The ones that look away are behind the others.
@@ -205,6 +248,7 @@ priv fn fill_face(mut px: Vec<u32>, mut depth: Vec<f32>, w: i64, h: i64, away: (
     let x1 = std.num.min((ax + std.f32.max(0.0, std.f32.max(bx, dx)) + 0.5).to_i64(), w)
     let y0 = std.num.max((ay + std.f32.min(0.0, std.f32.min(by, dy)) + 0.5).to_i64(), 0)
     let y1 = std.num.min((ay + std.f32.max(0.0, std.f32.max(by, dy)) + 0.5).to_i64(), h)
+    if x0 >= x1 || y0 >= y1 { return }
     let one = 1.0 / area
     let (b_x, b_y, d_x, d_y) = (dy * one, 0.0 - dx * one, 0.0 - by * one, bx * one)
     let u = x0.to_f32() + 0.5 - ax
@@ -215,15 +259,14 @@ priv fn fill_face(mut px: Vec<u32>, mut depth: Vec<f32>, w: i64, h: i64, away: (
         for x in x0..x1 {
             let wa = 1.0 - wb - wd
             if wa >= 0.0 && wb >= 0.0 && wd >= 0.0 {
-                let deep = a.deep * wa + b.deep * wb + d.deep * wd
+                let deep = ((a.deep * wa + b.deep * wb + d.deep * wd + 4.0) * 268435456.0).to_u64() << 32
                 let i = (y * w + x).to_u64()
-                if deep > depth[i] {
-                    depth[i] = deep
+                if deep > px[i] {
                     let nx = (a.nx * wa + b.nx * wb + d.nx * wd).to_u32()
                     let ny = (a.ny * wa + b.ny * wb + d.ny * wd).to_u32()
                     let open = (a.open * wa + b.open * wb + d.open * wd).to_u32()
                     let pale = (a.pale * wa + b.pale * wb + d.pale * wd).to_u32()
-                    px[i] = 0x80000000 | pale << 24 | open << 16 | ny << 8 | nx
+                    px[i] = deep | (pale << 27 | open << 20 | ny << 10 | nx).to_u64()
                 }
             }
             wb += b_x
@@ -232,35 +275,41 @@ priv fn fill_face(mut px: Vec<u32>, mut depth: Vec<f32>, w: i64, h: i64, away: (
     }
 }
 
-// Four quarters make a pixel, and the pixel gets its light.
+// Four quarters make a pixel, and the pixel gets its light. `out` is whole rows of the canvas, `wide`
+// pixels each, from row `top` of the box on.
 @overflow(wrap)
-priv fn Studio.develop(t: Studio, mut c: Canvas, box: Rect) {
-    let w = (box.w * QUARTERS).to_u64()
-    for y in 0..box.h {
-        for x in 0..box.w {
-            let from = (y * QUARTERS).to_u64() * w + (x * QUARTERS).to_u64()
+priv fn Studio.develop(t: Studio, mut out: [u32], wide: u64, px: [u64], box: Rect, top: u64) {
+    let two = QUARTERS.to_u64()
+    let w = box.w.to_u64() * two
+    for row in 0..out.len() / wide {
+        let y = top + row
+        for x in 0..box.w.to_u64() {
+            let from = y * two * w + x * two
             let down = from + w
-            let four = [t.px[from], t.px[from + 1], t.px[down], t.px[down + 1]]
+            let four = [px[from], px[from + 1], px[down], px[down + 1]]
             if (four[0] | four[1] | four[2] | four[3]) == 0 { continue }
             let (sx, sy, open, pale, n): (u32, u32, u32, u32, u32) = (0, 0, 0, 0, 0)
             for i in 0..4u64 {
-                let q = four[i]
-                if q == 0 { continue }
-                sx += q & 255
-                sy += q >> 8 & 255
-                open += q >> 16 & 255
-                pale += q >> 24 & 127
+                if four[i] == 0 { continue }
+                let q = (four[i] & 0xffffffff).to_u32()
+                sx += q & 1023
+                sy += q >> 10 & 1023
+                open += q >> 20 & 127
+                pale += q >> 27 & 15
                 n += 1
             }
             let share = 1.0 / n.to_f32()
-            let (nx, ny) = ((sx.to_f32() * share - 128.0) / 127.0, (sy.to_f32() * share - 128.0) / 127.0)
+            let (nx, ny) = ((sx.to_f32() * share - 512.0) / 510.0, (sy.to_f32() * share - 512.0) / 510.0)
             let nz = std.f32.sqrt(std.f32.max(1.0 - nx * nx - ny * ny, 0.0))
-            let lit = moist(t.light.at(nx, ny))
-            if pale > 0 { lit = mix(lit, 0xff6a64, pale / n * 7 / 8) }
+            // The light is a table. A nudge of less than one entry hides the steps on a flat face.
+            let nudge = ((x * 5 + y * 3 & 7).to_f32() - 3.5) * 0.001
+            let lit = moist(t.light.at(nx + nudge, ny - nudge))
+            if pale > 0 { lit = mix(lit, 0xff6a64, pale * 7 / n) }
             // A soft lamp from the upper left gives the body its roundness.
             let soft = std.f32.clamp(0.52 + 0.42 * nz - 0.42 * nx - 0.55 * ny, 0.25, 1.15)
-            let bright = (0.12 + open.to_f32() * share * 0.00373) * soft
-            c.plot(box.x + x, box.y + y, mix(0x140206, lit, (std.f32.clamp(bright, 0.0, 1.0) * 256.0).to_u32()), n * 64)
+            let bright = (0.12 + open.to_f32() * share * 0.0075) * soft
+            let at = row * wide + box.x.to_u64() + x
+            out[at] = mix(out[at], mix(0x140206, lit, (std.f32.clamp(bright, 0.0, 1.0) * 256.0).to_u32()), n * 64)
         }
     }
 }

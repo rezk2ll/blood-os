@@ -32,13 +32,7 @@ pub fn Vitals.on(mut v: Vitals, e: Event, mut c: draw.Canvas, mut os: Os) needs 
             v.last = os.now
             v.live(std.f32.min(passed.to_f32() / 1000.0, 0.1), os.gauge.sum().0)
         }
-        .Draw => {
-            let left = if c.w > 700 { HEART_W } else { 0 }
-            c.fill(c.bounds(), PANEL)
-            if left > 0 { v.show_heart(mut c, mut os) }
-            draw_vitals(mut c, mut os, left)
-            return
-        }
+        .Draw => return
         .Press { x, y } => { if x < HEART_W && c.w > 700 { v.held = .Some((x, y)) } }
         .Drag { x, y } => {
             let .Some(from) = v.held else { return }
@@ -50,6 +44,13 @@ pub fn Vitals.on(mut v: Vitals, e: Event, mut c: draw.Canvas, mut os: Os) needs 
         _ => return
     }
     os.redraw = true
+}
+
+pub fn Vitals.show(mut v: Vitals, mut c: draw.Canvas, mut os: Os) needs { Cpu, std.tasks.Tasks } {
+    let left = if c.w > 700 { HEART_W } else { 0 }
+    c.fill(c.bounds(), PANEL)
+    if left > 0 { v.show_heart(mut c, mut os) }
+    draw_vitals(mut c, mut os, left)
 }
 
 priv fn Vitals.live(mut v: Vitals, dt: f32, cost: f32) {
@@ -71,7 +72,7 @@ priv fn wave(t: f32, at: f32, wide: f32, high: f32) -> f32 {
     high * std.f32.exp(0.0 - d * d)
 }
 
-priv fn Vitals.show_heart(mut v: Vitals, mut c: draw.Canvas, mut os: Os) {
+priv fn Vitals.show_heart(mut v: Vitals, mut c: draw.Canvas, mut os: Os) needs { std.tasks.Tasks } {
     let bed = draw.rect(0, 0, HEART_W, c.h)
     c.fill(bed, INK)
     c.fill(draw.rect(HEART_W - 1, 0, 1, c.h), EDGE)
@@ -79,7 +80,7 @@ priv fn Vitals.show_heart(mut v: Vitals, mut c: draw.Canvas, mut os: Os) {
     let sway = std.f32.sin((os.now % 100000).to_f32() * 0.0007) * 0.22
     let squeeze = draw.Squeeze.at(v.beat * 0.95)
     let at = draw.Posture { x: HEART_W.to_f32() * 0.52, y: (c.h - 100).to_f32() * 0.5 + size * 0.14, size, yaw: v.yaw + sway, pitch: v.pitch }
-    v.studio.show(mut c, v.heart, at, |x, y, z| squeeze.moves(y))
+    if os.wide { v.studio.show_wide(mut c, v.heart, at, |x, y, z| squeeze.moves(y)) } else { v.studio.show(mut c, v.heart, at, |x, y, z| squeeze.moves(y)) }
 
     let foot = (c.h - 34).to_f32()
     let first = 116.0f32
