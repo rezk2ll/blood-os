@@ -189,12 +189,15 @@ priv fn Vein.live(v: Vein) -> u64 {
     total
 }
 
+// Kept free, or on a full disk every small change would have all files written again.
+priv fn Vein.margin(v: Vein) -> u64 { v.half_size / 16 }
+
 priv fn Vein.append(mut v: Vein, kind: Kind, path: str, data: [u8], now: u64) fails { Refused } {
     let need = 1 + sectors(data.len())
-    if v.cursor + need > v.half_size {
-        if v.live() + need > v.half_size { fail Refused { why: "the disk is full" } }
-        v.compact()
-    }
+    // Throwing something away has to work on a full disk too.
+    let most = if kind == .Remove { v.half_size } else { v.half_size - v.margin() }
+    if v.live() + need > most { fail Refused { why: "the disk is full" } }
+    if v.cursor + need > v.half_size { v.compact() }
     v.writes.push(Write { at: v.half * v.half_size + v.cursor, bytes: record(kind, v.generation, v.sequence, path, data, now) })
     v.sequence += 1
     v.cursor += need
@@ -212,6 +215,15 @@ priv fn Vein.compact(mut v: Vein) {
         v.cursor += 1 + sectors(n.data.len())
     }
     v.writes.push(Write { at: base, bytes: record(.Head, v.generation, 0, "", b"", 0) })
+}
+
+/// Lays the files out anew for another, empty disk of `size` sectors.
+pub fn Vein.resettle(mut v: Vein, size: u64) fails { Refused } {
+    if v.live() > size / 2 { fail Refused { why: "the files do not fit on that disk" } }
+    v.writes.clear()
+    v.half = 1
+    v.half_size = size / 2
+    v.compact()
 }
 
 /// Joins `path` onto `folder` and resolves `.` and `..`.
@@ -327,5 +339,8 @@ pub fn Vein.free_path(v: Vein, path: str) -> str {
     out
 }
 
-/// Bytes of log left before it has to be rewritten, and the size of one half.
-pub fn Vein.space(v: Vein) -> (u64, u64) { ((v.half_size - v.live()) * SECTOR, v.half_size * SECTOR) }
+/// Bytes left for files, and how many there are in all.
+pub fn Vein.space(v: Vein) -> (u64, u64) {
+    let most = v.half_size - v.margin()
+    (most.saturating_sub(v.live()) * SECTOR, most * SECTOR)
+}

@@ -46,6 +46,20 @@ test "a full log moves to the other half and keeps the files" {
     }
 }
 
+test "files settle on a disk of another size" {
+    let v = Vein.format(SIZE)
+    v.make_folder("/home", 1)?
+    for i in 0..9u64 { v.write("/home/a.txt", "$i", i)? }
+    let wide: Vec<u8> = Vec.filled(SIZE * 4 * SECTOR, 0u8)
+    v.resettle(SIZE * 4)?
+    v.store(mut wide.slice_mut(0, wide.len()))
+    let .Some(w) = load(wide) else { assert false; return }
+    assert w.read("/home/a.txt")?.to_str()? == "8"
+    assert w.space().1 == (SIZE * 2 - SIZE / 8) * SECTOR
+    w.write("/home/b.txt", b"on", 9)?
+    assert (try { w.resettle(6)?; "" } catch { Refused { why } => why }) == "the files do not fit on that disk"
+}
+
 test "a power cut at any byte leaves the old or the new state" {
     for start in [3u64, 29] {
         let disk: Vec<u8> = Vec.filled(SIZE * SECTOR, 0u8)
@@ -96,6 +110,16 @@ test "refusals" {
     assert v.writes.len() == 1
     v.make_folder("/a", 0)?
     assert (try { v.rename("/a", "/a/b", 0)?; "" } catch { Refused { why } => why }) == "a folder cannot move into itself"
+}
+
+test "a full disk still lets go of files" {
+    let v = Vein.format(SIZE)
+    let n: u64 = 0
+    while try { v.write("/$n", b"x", 0)?; true } catch { Refused { .. } => false } { n += 1 }
+    assert n > 9 && v.space().0 < 2 * SECTOR
+    v.remove("/0", 0)?
+    v.write("/new", b"y", 0)?
+    assert v.read("/new")?.to_str()? == "y"
 }
 
 test "copies" {

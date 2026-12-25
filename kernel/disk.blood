@@ -2,7 +2,7 @@ namespace kernel
 
 // Where the filesystem lives on the boot disk, past the kernel image.
 const FILES_LBA: u64 = 32768
-const FILES_SECTORS: u64 = 98304
+const FILES_SECTORS: u64 = 524288
 
 const ATA: u16 = 0x1f0
 
@@ -16,6 +16,8 @@ const BATCH: u64 = 256
 const PATIENCE: u64 = 3000
 /// A flush may have to wait for everything else the machine writes.
 const FLUSH_PATIENCE: u64 = 60000
+/// Bytes that may wait for the disk, a little over all files once, before a change has to wait too.
+const MOST_WAITING: u64 = 0xa000000
 
 @derive(Copy, Eq)
 priv enum DiskStage { Rest, Moving, Flushing }
@@ -139,6 +141,12 @@ pub fn Disk.pump(mut d: Disk) needs { Cpu } {
     }
 }
 
+priv fn Disk.waiting(d: Disk) -> u64 {
+    let total: u64 = 0
+    for w in d.queue { total += w.bytes.len() }
+    total
+}
+
 priv fn Disk.command(mut d: Disk, lba: u64, count: u64, command: u8) needs { Cpu } {
     d.settle(0, PATIENCE)
     Cpu.out8(ATA + 6, (0xe0 | (lba >> 24) & 0xf).to_u8())
@@ -246,6 +254,7 @@ pub fn Files.sync(mut f: Files) needs { Cpu } {
         if f.disk.engine == 0 { f.disk.write(FILES_LBA + w.at, w.bytes) } else if f.disk.present { f.disk.queue.push(w.clone()) }
     }
     f.disk.pump()
+    while f.disk.present && f.disk.waiting() > MOST_WAITING { f.disk.pump(); Cpu.wait() }
 }
 
 /// Waits until everything is on the disk, before the machine stops.

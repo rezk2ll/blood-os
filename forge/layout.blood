@@ -70,4 +70,5 @@ pub const STAGE2_LBA: u64 = 1
 pub const STAGE2_SECTORS: u64 = 32
 pub const KERNEL_LBA: u64 = 64
 pub const DISK_LBA: u64 = 32768
-pub const IMAGE_SECTORS: u64 = 131072
+pub const FILES_SECTORS: u64 = 524288
+pub const IMAGE_SECTORS: u64 = DISK_LBA + FILES_SECTORS

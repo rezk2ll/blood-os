@@ -71,16 +71,20 @@ priv fn build() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Too
     let elf = std.sys.Fs.read("build/kernel.elf")?
     let assets = bundle(ASSETS)?
     let image = disk_image(load_kernel(elf.view_of()), assets.view_of())?
-    keep_files(mut image)
+    keep_files(mut image)?
     std.sys.Fs.write("build/bloodos.img", image)?
 }
 
 // A new kernel goes under the files of the image it replaces. Delete the image to start clean.
-priv fn keep_files(mut image: Vec<u8>) needs { std.sys.Fs } {
+priv fn keep_files(mut image: Vec<u8>) needs { std.sys.Fs } fails { vein.Refused } {
     let old = try { std.sys.Fs.read("build/bloodos.img")? } catch { std.sys.IoError { .. } => return }
-    if old.len() != image.len() { return }
     let from = DISK_LBA * 512
-    let _ = std.slice.copy_from(mut image.slice_mut(from, image.len()), old.view_of()[from..])
+    if old.len() == image.len() { let _ = std.slice.copy_from(mut image.slice_mut(from, image.len()), old.view_of()[from..]); return }
+    // An image from before the disk had this size.
+    if old.len() <= from { return }
+    let .Some(fs) = vein.load(old.view_of()[from..]) else { return }
+    fs.resettle(FILES_SECTORS)?
+    fs.store(mut image.slice_mut(from, image.len()))
 }
 
 // A count, then per file a 48-byte name, its offset in the bundle and its size, then the files.
@@ -142,7 +146,7 @@ priv fn boot(window: bool) needs { std.sys.Process } fails { ToolFailed, std.sys
     let args: Vec<str> = [
         // QEMU takes the first accelerator that works.
         "-accel", "kvm", "-accel", "tcg",
-        "-machine", "pc", "-m", "512M", "-cpu", "max", "-smp", "${cores()}",
+        "-machine", "pc", "-m", "1G","-cpu", "max", "-smp", "${cores()}",
         // Enough for two frames of the largest screen.
         "-vga", "none", "-device", "VGA,vgamem_mb=32",
         "-drive", "file=build/bloodos.img,format=raw,if=ide,index=0",
