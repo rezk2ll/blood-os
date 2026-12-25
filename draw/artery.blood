@@ -8,8 +8,8 @@ namespace draw
 ///
 /// How far away a pixel is goes in its top byte, which no screen looks at.
 pub struct Artery {
-    /// Slope around, slope along, paleness and nothing, for every spot of the wall.
-    wall: Vec<f32>
+    /// Slope around, slope along and paleness for every spot of the wall, in one number each.
+    wall: Vec<i32>
     ramp: Vec<u32>
     /// What the tile corners see: distance, turn, and how the light falls on three axes.
     corners: Vec<f32>
@@ -24,7 +24,11 @@ pub struct Swim { along: f32, x: f32, y: f32, lean: f32, pulse: f32 }
 
 const SPOTS: u64 = 512
 /// The first spot of a row is there again at its end, and the first row below the last one.
-const ROW: u64 = (SPOTS + 1) * 4
+const ROW: u64 = SPOTS + 1
+/// The steepest slope a spot can hold, and how finely: eleven bits for each slope, nine for the paleness.
+const STEEPEST: f32 = 2.0
+const SLOPES: f32 = 1024.0
+const PALES: f32 = 384.0
 const SPOT: f32 = 0.012271846
 const TILE_W: u64 = 8
 const TILE_H: u64 = 8
@@ -87,9 +91,10 @@ priv fn knit(u: f32, v: f32, wide: u32, high: u32, seed: u32) -> f32 {
 }
 
 pub fn Artery.new() -> Artery {
-    let a = Artery { wall: Vec.filled((SPOTS + 1) * ROW, 0.0f32), ramp: Vec.with_capacity(RAMP), corners: [], w: 0, h: 0 }
+    let a = Artery { wall: Vec.filled((SPOTS + 1) * ROW, 0i32), ramp: Vec.with_capacity(RAMP), corners: [], w: 0, h: 0 }
     for i in 0..RAMP { a.ramp.push(tone(i.to_f32() / (RAMP - 1).to_f32())) }
     let high: Vec<f32> = Vec.with_capacity(SPOTS * SPOTS)
+    let pale: Vec<f32> = Vec.with_capacity(SPOTS * SPOTS)
     for j in 0..SPOTS {
         let v = j.to_f32() / SPOTS.to_f32()
         for i in 0..SPOTS {
@@ -102,22 +107,24 @@ pub fn Artery.new() -> Artery {
             let twig = 1.0 - std.f32.abs(knit(sv, su, 15, 15, 5) * 2.0 - 1.0)
             let line = smooth(0.86, 1.0, vein) + 0.6 * smooth(0.88, 1.0, twig)
             high.push(0.20 * fold + 0.055 * knit(su, sv, 26, 22, 6) + 0.018 * knit(u, v, 64, 64, 7) + 0.03 * line)
-            a.wall[j * ROW + i * 4 + 2] = 0.72 + 0.34 * knit(u, v, 9, 9, 8) - 0.42 * std.f32.min(line, 1.0)
+            pale.push(0.72 + 0.34 * knit(u, v, 9, 9, 8) - 0.42 * std.f32.min(line, 1.0))
         }
     }
     // Up close a spot covers many pixels, and a sharp ridge would look like a string of beads.
     for _ in 0..5u64 { high = rounded(high) }
     for j in 0..SPOTS {
         for i in 0..SPOTS {
-            let at = j * ROW + i * 4
-            a.wall[at] = (high[j * SPOTS + (i + 1) % SPOTS] - high[j * SPOTS + (i + SPOTS - 1) % SPOTS]) / (2.0 * SPOT)
-            a.wall[at + 1] = (high[(j + 1) % SPOTS * SPOTS + i] - high[(j + SPOTS - 1) % SPOTS * SPOTS + i]) / (2.0 * SPOT)
+            let around = (high[j * SPOTS + (i + 1) % SPOTS] - high[j * SPOTS + (i + SPOTS - 1) % SPOTS]) / (2.0 * SPOT)
+            let onward = (high[(j + 1) % SPOTS * SPOTS + i] - high[(j + SPOTS - 1) % SPOTS * SPOTS + i]) / (2.0 * SPOT)
+            a.wall[j * ROW + i] = slope_bits(around) | slope_bits(onward) << 11 | (pale[j * SPOTS + i] * PALES).to_i32() << 22
         }
-        for l in 0..4u64 { a.wall[j * ROW + SPOTS * 4 + l] = a.wall[j * ROW + l] }
+        a.wall[j * ROW + SPOTS] = a.wall[j * ROW]
     }
     for i in 0..ROW { a.wall[SPOTS * ROW + i] = a.wall[i] }
     a
 }
+
+priv fn slope_bits(slope: f32) -> i32 { ((std.f32.clamp(slope, 0.0 - STEEPEST, STEEPEST) / STEEPEST + 1.0) * (SLOPES - 1.0)).to_i32() }
 
 // Averages every height with the ones around it.
 priv fn rounded(high: Vec<f32>) -> Vec<f32> {
@@ -197,7 +204,10 @@ priv fn Look.meet(k: Look, dx: simd<f32, 8>, dy: simd<f32, 8>) -> Met {
         py = dy * z - by
         d = std.simd.f32x8.sqrt(px * px + py * py)
         let wide = all(1.0) + all(0.07) * waves(z * all(0.16) + all(k.s.pulse))
-        z = std.simd.f32x8.min(std.simd.f32x8.max(z + (wide - d) * steep, all(0.0)), all(FURTHEST))
+        let next = std.simd.f32x8.min(std.simd.f32x8.max(z + (wide - d) * steep, all(0.0)), all(FURTHEST))
+        let there = std.simd.f32x8.reduce_max(std.simd.f32x8.abs(next - z)) < 0.002
+        z = next
+        if there { break }
     }
     // Which way the wall faces, bends included.
     let (ax, ay) = k.bend(z + all(0.2))
@@ -380,30 +390,43 @@ const SKIN: f32 = 4.5
 // Both slopes and the paleness of eight spots of the wall.
 @inline
 @overflow(wrap)
-priv fn feel(wall: Vec<f32>, u: simd<f32, 8>, v: simd<f32, 8>) -> (simd<f32, 8>, simd<f32, 8>, simd<f32, 8>) {
+priv fn feel(wall: Vec<i32>, u: simd<f32, 8>, v: simd<f32, 8>) -> (simd<f32, 8>, simd<f32, 8>, simd<f32, 8>) {
     let (i, j) = (std.simd.f32x8.to_i32(u), std.simd.f32x8.to_i32(v))
-    let (us, vs) = (std.simd.i32x8.to_array(i), std.simd.i32x8.to_array(j))
-    let fu = std.simd.f32x8.to_array(u - std.simd.i32x8.to_f32(i))
-    let fv = std.simd.f32x8.to_array(v - std.simd.i32x8.to_f32(j))
-    let hus: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    let hvs: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    let pales: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let wrap = std.simd.i32x8.splat((SPOTS - 1).to_i32())
+    let ats = std.simd.i32x8.to_array((j & wrap) * std.simd.i32x8.splat(ROW.to_i32()) + (i & wrap))
+    let (a, b, c, d): ([i32; 8], [i32; 8], [i32; 8], [i32; 8]) = ([0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0])
     for l in 0..8u64 {
-        let at = (vs[l].to_u64() & (SPOTS - 1)) * ROW + (us[l].to_u64() & (SPOTS - 1)) * 4
-        // Two spots beside each other in one go, and the two below them.
-        let above = std.simd.f32x8.load_slice(wall, at)
-        let pair = std.simd.f32x8.to_array(above + (std.simd.f32x8.load_slice(wall, at + ROW) - above) * all(fv[l]))
-        hus[l] = pair[0] + (pair[4] - pair[0]) * fu[l]
-        hvs[l] = pair[1] + (pair[5] - pair[1]) * fu[l]
-        pales[l] = pair[2] + (pair[6] - pair[2]) * fu[l]
+        let at = ats[l].to_u64()
+        let four = wall.view_of()[at..at + ROW + 2]
+        a[l] = four[0]
+        b[l] = four[1]
+        c[l] = four[ROW]
+        d[l] = four[ROW + 1]
     }
-    (std.simd.f32x8.from_array(hus), std.simd.f32x8.from_array(hvs), std.simd.f32x8.from_array(pales))
+    let fu = u - std.simd.i32x8.to_f32(i)
+    let fv = v - std.simd.i32x8.to_f32(j)
+    let (va, vb, vc, vd) = (std.simd.i32x8.from_array(a), std.simd.i32x8.from_array(b), std.simd.i32x8.from_array(c), std.simd.i32x8.from_array(d))
+    let slope = all(STEEPEST / (SLOPES - 1.0))
+    (
+        among(va, vb, vc, vd, 0, fu, fv) * slope - all(STEEPEST), among(va, vb, vc, vd, 11, fu, fv) * slope - all(STEEPEST),
+        among(va, vb, vc, vd, 22, fu, fv) * all(1.0 / PALES),
+    )
+}
+
+// The eleven bits from `low` on of four spots around, each weighed.
+@inline
+priv fn among(a: simd<i32, 8>, b: simd<i32, 8>, c: simd<i32, 8>, d: simd<i32, 8>, low: i32, fu: simd<f32, 8>, fv: simd<f32, 8>) -> simd<f32, 8> {
+    let (by, bits) = (std.simd.i32x8.splat(low), std.simd.i32x8.splat(2047))
+    let (p, q) = (std.simd.i32x8.to_f32((a >> by) & bits), std.simd.i32x8.to_f32((b >> by) & bits))
+    let (r, s) = (std.simd.i32x8.to_f32((c >> by) & bits), std.simd.i32x8.to_f32((d >> by) & bits))
+    let above = p + (q - p) * fu
+    above + (r + (s - r) * fu - above) * fv
 }
 
 // Colors the first `n` of eight pixels in a row.
 @inline
 @overflow(wrap)
-priv fn shade(wall: Vec<f32>, ramp: Vec<u32>, z: simd<f32, 8>, turn: simd<f32, 8>, out: simd<f32, 8>, round: simd<f32, 8>, on: simd<f32, 8>, along: f32, mut px: [u32], from: u64, n: u64) {
+priv fn shade(wall: Vec<i32>, ramp: Vec<u32>, z: simd<f32, 8>, turn: simd<f32, 8>, out: simd<f32, 8>, round: simd<f32, 8>, on: simd<f32, 8>, along: f32, mut px: [u32], from: u64, n: u64) {
     let u = std.simd.f32x8.max(turn, all(0.0)) * all(SPOTS.to_f32())
     let v = (z + all(along)) * all(1.0 / SPOT)
     let felt = feel(wall, u, v)
