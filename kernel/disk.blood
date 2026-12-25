@@ -6,22 +6,126 @@ const FILES_SECTORS: u64 = 98304
 
 const ATA: u16 = 0x1f0
 
-/// The primary IDE disk, driven by programmed I/O. `present` turns false on the first error, and the
-/// files then live in memory only.
-pub struct Disk { present: bool }
+// Low memory the boot loader is done with: what the controller reads and writes by itself, as two
+// pieces because none may cross 64 KiB, and the list that names them.
+const DISK_BUFFER: u64 = 0x20000
+const DISK_LIST: u64 = 0x7000
+const PIECE: u64 = 0x10000
+/// The most sectors one command moves.
+const BATCH: u64 = 256
+const PATIENCE: u64 = 3000
+/// A flush may have to wait for everything else the machine writes.
+const FLUSH_PATIENCE: u64 = 60000
 
-priv fn Disk.settle(mut d: Disk, want: u8) needs { Cpu } {
+@derive(Copy, Eq)
+priv enum DiskStage { Rest, Moving, Flushing }
+
+/// The primary IDE disk. Writes wait in a queue and go out while the desktop runs. `present` turns
+/// false on the first error, and the files then live in memory only.
+pub struct Disk {
+    present: bool
+    /// The port of the part that moves data by itself, or 0 when the processor has to do it.
+    engine: u16
+    queue: Vec<vein.Write>
+    /// How much of the first write in the queue is out.
+    done: u64
+    stage: DiskStage
+    since: u64
+}
+
+priv fn Disk.find() -> Disk needs { Cpu } {
+    Cpu.out8(ATA + 0x206, 2)
+    let d = Disk { present: true, engine: 0, queue: [], done: 0, stage: .Rest, since: 0 }
+    let .Some(controller) = find_device(0x8086, [0x7010u32, 0x7111]) else { return d }
+    controller.enable()
+    d.engine = (controller.get(0x20) & 0xfffc).to_u16()
+    let trial: Vec<u8> = Vec.filled(512, 0u8)
+    d.read(FILES_LBA, mut trial)
+    if !d.present { d.present = true; d.engine = 0 }
+    d
+}
+
+priv fn Disk.settle(mut d: Disk, want: u8, patience: u64) needs { Cpu } {
     for _ in 0..4u64 { let _ = Cpu.in8(ATA + 0x206) }
     let started = now_ms()
     while d.present {
         let status = Cpu.in8(ATA + 7)
         if status & 0x80 == 0 && status & want == want { return }
-        if status == 0xff || status & 0x80 == 0 && status & 0x21 != 0 || now_ms() - started > 3000 { d.present = false }
+        if status == 0xff || status & 0x80 == 0 && status & 0x21 != 0 || now_ms() - started > patience { d.present = false }
+    }
+}
+
+// Has the engine move `count` sectors to the buffer or from it.
+priv fn Disk.start(mut d: Disk, lba: u64, count: u64, reading: bool) needs { Cpu } {
+    let bytes = count * 512
+    Cpu.out8(d.engine, 0)
+    Cpu.poke32(DISK_LIST, DISK_BUFFER.to_u32())
+    Cpu.poke32(DISK_LIST + 4, if bytes > PIECE { 0 } else { (bytes & 0xffff).to_u32() | 0x80000000 })
+    Cpu.poke32(DISK_LIST + 8, (DISK_BUFFER + PIECE).to_u32())
+    Cpu.poke32(DISK_LIST + 12, (bytes.saturating_sub(PIECE) & 0xffff).to_u32() | 0x80000000)
+    Cpu.out32(d.engine + 4, DISK_LIST.to_u32())
+    Cpu.out8(d.engine + 2, Cpu.in8(d.engine + 2) | 6)
+    d.command(lba, count, if reading { 0xc8 } else { 0xca })
+    Cpu.out8(d.engine, if reading { 9 } else { 1 })
+    d.stage = .Moving
+    d.since = now_ms()
+}
+
+// Whether the engine is done, for better or worse.
+priv fn Disk.moved(mut d: Disk) -> bool needs { Cpu } {
+    let engine = Cpu.in8(d.engine + 2)
+    let status = Cpu.in8(ATA + 7)
+    if engine & 2 == 0 && (engine & 1 != 0 || status & 0x80 != 0) {
+        if now_ms() - d.since < FLUSH_PATIENCE { return false }
+        d.present = false
+    }
+    Cpu.out8(d.engine, 0)
+    if engine & 2 != 0 || status & 0x21 != 0 { d.present = false }
+    d.stage = .Rest
+    true
+}
+
+/// Takes the queue as far as it goes without waiting.
+pub fn Disk.pump(mut d: Disk) needs { Cpu } {
+    while d.present && d.queue.len() > 0 {
+        match d.stage {
+            .Rest => {
+                let all = d.queue[0].bytes.len() / 512
+                if d.done == all {
+                    if d.queue.len() > 1 && !d.queue[0].turns_over() && !d.queue[1].turns_over() {
+                        let _ = d.queue.try_remove(0)
+                        d.done = 0
+                        continue
+                    }
+                    Cpu.out8(ATA + 7, 0xe7)
+                    d.stage = .Flushing
+                    d.since = now_ms()
+                    return
+                }
+                let count = std.num.min(all - d.done, BATCH)
+                Cpu.copy_out(DISK_BUFFER, d.queue[0].bytes.view_of()[d.done * 512..(d.done + count) * 512], count * 512)
+                d.start(FILES_LBA + d.queue[0].at + d.done, count, false)
+                d.done += count
+                return
+            }
+            .Moving => { if !d.moved() { return } }
+            .Flushing => {
+                let status = Cpu.in8(ATA + 7)
+                if status & 0x80 != 0 {
+                    if now_ms() - d.since > FLUSH_PATIENCE { d.present = false }
+                    return
+                }
+                if status & 0x21 != 0 { d.present = false; return }
+                let _ = d.queue.try_remove(0)
+                d.done = 0
+                d.stage = .Rest
+            }
+        }
     }
 }
 
 priv fn Disk.command(mut d: Disk, lba: u64, count: u64, command: u8) needs { Cpu } {
-    d.settle(0)
+    d.settle(0, PATIENCE)
     Cpu.out8(ATA + 6, (0xe0 | (lba >> 24) & 0xf).to_u8())
     Cpu.out8(ATA + 2, (count & 0xff).to_u8())
     Cpu.out8(ATA + 3, (lba & 0xff).to_u8())
@@ -34,38 +138,44 @@ pub fn Disk.read(mut d: Disk, lba: u64, mut to: Vec<u8>) needs { Cpu } {
     let done: u64 = 0
     let all = to.len() / 512
     while done < all && d.present {
-        let batch = std.num.min(all - done, 256)
+        let batch = std.num.min(all - done, BATCH)
+        if d.engine != 0 {
+            d.start(lba + done, batch, true)
+            while !d.moved() {}
+            Cpu.copy_in(mut to.slice_mut(done * 512, (done + batch) * 512), DISK_BUFFER, batch * 512)
+            done += batch
+            continue
+        }
         d.command(lba + done, batch, 0x20)
         for i in done..done + batch {
-            d.settle(8)
+            d.settle(8, PATIENCE)
             if d.present { Cpu.disk_in(ATA, mut to.slice_mut(i * 512, i * 512 + 512), 256) }
         }
         done += batch
     }
 }
 
-pub fn Disk.write(mut d: Disk, lba: u64, from: Vec<u8>) needs { Cpu } {
+// For a machine without the engine: the processor hands over every word, and nothing else happens.
+priv fn Disk.write(mut d: Disk, lba: u64, from: Vec<u8>) needs { Cpu } {
     let done: u64 = 0
     let all = from.len() / 512
     while done < all && d.present {
-        let batch = std.num.min(all - done, 256)
+        let batch = std.num.min(all - done, BATCH)
         d.command(lba + done, batch, 0x30)
         for i in done..done + batch {
-            d.settle(8)
+            d.settle(8, PATIENCE)
             if d.present { Cpu.disk_out(ATA, from.view_of()[i * 512..i * 512 + 512], 256) }
         }
         done += batch
     }
-    // Flush after every record, because the log's order on the platter is what makes it safe.
-    if d.present { Cpu.out8(ATA + 7, 0xe7); d.settle(0) }
+    if d.present { Cpu.out8(ATA + 7, 0xe7); d.settle(0, FLUSH_PATIENCE) }
 }
 
 /// The filesystem and the disk under it.
 pub struct Files { fs: vein.Vein, disk: Disk }
 
 pub fn Files.mount() -> Files needs { Cpu } {
-    Cpu.out8(ATA + 0x206, 2)
-    let disk = Disk { present: true }
+    let disk = Disk.find()
     let first: Vec<u8> = Vec.filled(512, 0u8)
     let second: Vec<u8> = Vec.filled(512, 0u8)
     disk.read(FILES_LBA, mut first)
@@ -85,6 +195,7 @@ pub fn Files.mount() -> Files needs { Cpu } {
         disk.read(FILES_LBA + at + 1, mut data)
         if !fs.replay(head, data.view_of()[0..size]) { break }
     }
+    fs.carry_on()
     let files = Files { fs, disk }
     files.bring_programs()
     files
@@ -104,10 +215,17 @@ priv fn Files.bring_programs(mut f: Files) needs { Cpu } {
     f.sync()
 }
 
-/// Puts on the disk whatever the filesystem changed. Call it after every change.
+/// Sends to the disk whatever the filesystem changed. Call it after every change.
 pub fn Files.sync(mut f: Files) needs { Cpu } {
-    for w in f.fs.writes { f.disk.write(FILES_LBA + w.at, w.bytes) }
-    f.fs.writes.clear()
+    while f.fs.writes.try_remove(0) is .Some(w) {
+        if f.disk.engine == 0 { f.disk.write(FILES_LBA + w.at, w.bytes) } else if f.disk.present { f.disk.queue.push(w.clone()) }
+    }
+    f.disk.pump()
+}
+
+/// Waits until everything is on the disk, before the machine stops.
+pub fn Files.finish(mut f: Files) needs { Cpu } {
+    while f.disk.present && f.disk.queue.len() > 0 { f.disk.pump(); Cpu.wait() }
 }
 
 priv fn Files.seed(mut f: Files) needs { Cpu } {

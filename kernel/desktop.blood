@@ -354,7 +354,7 @@ priv fn Desk.serve(mut d: Desk) needs { Cpu, std.tasks.Tasks } {
             .Remind { text } => { d.notice = text; d.notice_at = d.os.now; d.pressing = true }
             .Spell { text } => d.spelled = text
             .PowerOff => { if d.may_stop() { d.keep_session(); d.running = false } }
-            .Reboot => { if d.may_stop() { d.keep_session(); Cpu.reset() } }
+            .Reboot => { if d.may_stop() { d.keep_session(); d.os.files.finish(); Cpu.reset() } }
             .Rite => d.rite = .Some(Rite.begin(mut d.os, d.screen.w, d.screen.h))
             .Moon => d.moon.rise()
         }

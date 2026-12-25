@@ -37,6 +37,7 @@ priv fn run() needs { Cpu, std.tasks.Tasks } {
     }
     let _ = std.sync.Mutex.into_inner(move tide)
     desk.leave()
+    desk.os.files.finish()
     log("bloodos: goodbye")
     power_off()
     Cpu.cli()
@@ -47,6 +48,7 @@ priv fn run() needs { Cpu, std.tasks.Tasks } {
 priv fn Desk.beat(mut d: Desk, mut input: Input, tide: std.sync.Mutex<Tide>) -> bool needs { Cpu, std.tasks.Tasks } {
     d.os.sound.feed()
     d.os.cable.pump()
+    d.os.files.disk.pump()
     input.poll(mut d)
     if !input.alt && !d.super_.0 { d.stop_turning(true) }
     let start = Cpu.tsc()

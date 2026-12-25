@@ -21,10 +21,16 @@ pub fn Device.enable(d: Device) needs { Cpu } { d.set(4, d.get(4) & 0xffff | 7) 
 pub fn find_device(vendor: u32, ids: [u32]) -> Option<Device> needs { Cpu } {
     for bus in 0..8u32 {
         for slot in 0..32u32 {
-            let d = Device { at: 0x80000000 | (bus << 16) | (slot << 11) }
-            let id = d.get(0)
-            if id & 0xffff != vendor { continue }
-            for want in ids { if id >> 16 == want { return .Some(d) } }
+            let first = Device { at: 0x80000000 | (bus << 16) | (slot << 11) }
+            if first.get(0) == 0xffffffff { continue }
+            // A device with one function may answer for all eight.
+            let functions: u32 = if first.get(12) & 0x800000 != 0 { 8 } else { 1 }
+            for function in 0..functions {
+                let d = Device { at: first.at | (function << 8) }
+                let id = d.get(0)
+                if id & 0xffff != vendor { continue }
+                for want in ids { if id >> 16 == want { return .Some(d) } }
+            }
         }
     }
     .None

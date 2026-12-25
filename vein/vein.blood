@@ -17,6 +17,10 @@ pub struct Entry { name: str, folder: bool, size: u64, changed: u64 }
 /// Bytes to put on the disk, starting at sector `at`.
 pub struct Write { at: u64, bytes: Vec<u8> }
 
+/// Whether this write makes the other half count. It has to reach the disk after all writes before
+/// it, and before any that follow. Others may land in any order: the log ends at the first gap.
+pub fn Write.turns_over(w: Write) -> bool { w.bytes[4] == 0 }
+
 /// Every change is a record appended to a log, and the tree in memory is that log replayed.
 /// The disk has two halves. When one fills up, the live files move to the other, whose head
 /// record goes last, so a power cut at any point leaves one complete log.
@@ -104,6 +108,7 @@ pub fn load(disk: [u8]) -> Option<Vein> {
         let .Some(n) = v.expects(head) else { break }
         if !v.replay(head, disk[from + SECTOR..from + SECTOR + n]) { break }
     }
+    v.carry_on()
     .Some(v)
 }
 
@@ -120,7 +125,7 @@ pub fn Vein.next(v: Vein) -> Option<u64> {
 
 /// How many bytes of data follow this record header; `.None` when the log ends here.
 pub fn Vein.expects(v: Vein, head: [u8]) -> Option<u64> {
-    if get32(head, 0) != MAGIC || get64(head, 8) != v.generation || get64(head, 16) != v.sequence { return .None }
+    if get32(head, 0) != MAGIC || get64(head, 8) != v.generation || get64(head, 16) < v.sequence { return .None }
     let size = get64(head, 24)
     if size > v.half_size * SECTOR || v.cursor + 1 + sectors(size) > v.half_size { return .None }
     .Some(size)
@@ -139,10 +144,14 @@ pub fn Vein.replay(mut v: Vein, head: [u8], data: [u8]) -> bool {
         4 => v.move_tree(path, std.text.from_utf8_lossy(data))
         _ => {}
     }
-    v.sequence += 1
+    v.sequence = get64(head, 16) + 1
     v.cursor += 1 + sectors(data.len())
     true
 }
+
+/// Call it once the log is replayed. Past the gap a power cut left there may be records that did
+/// land; numbers higher than theirs keep them from joining the log again.
+pub fn Vein.carry_on(mut v: Vein) { v.sequence += 1 << 32 }
 
 priv fn Vein.index(v: Vein, path: str) -> Option<u64> {
     for i in 0..v.nodes.len() { if v.nodes[i].path == path { return .Some(i) } }

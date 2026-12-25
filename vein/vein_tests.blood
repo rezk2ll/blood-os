@@ -70,6 +70,24 @@ test "a power cut at any byte leaves the old or the new state" {
     }
 }
 
+test "a record that never landed ends the log, for good" {
+    let disk: Vec<u8> = Vec.filled(SIZE * SECTOR, 0u8)
+    let v = Vein.format(SIZE)
+    v.write("/a", "1", 0)?
+    flush(mut v, mut disk, 1000000)
+    v.write("/a", "2", 0)?
+    v.write("/a", "3", 0)?
+    assert !v.writes[0].turns_over()
+    let _ = v.writes.try_remove(0)
+    flush(mut v, mut disk, 1000000)
+    let w = mount(disk)
+    assert w.read("/a")?.to_str()? == "1"
+    w.write("/b", "4", 0)?
+    flush(mut w, mut disk, 1000000)
+    let x = mount(disk)
+    assert x.read("/a")?.to_str()? == "1" && x.read("/b")?.to_str()? == "4"
+}
+
 test "refusals" {
     let v = Vein.format(SIZE)
     assert (try { v.write("/no/such", b"x", 0)?; "" } catch { Refused { why } => why }) == "/no: no such folder"
