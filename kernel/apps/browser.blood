@@ -73,6 +73,7 @@ const BOOKMARKS: str = "/home/bookmarks.txt"
 /// Pictures asked for at the same time. It leaves a line free for the next page.
 const AT_ONCE: u64 = 5
 const PICTURES_MOST: u64 = 100000000
+const CODE_PAD: i64 = 14
 
 pub fn Browser.new(path: str, mut os: Os) -> Browser {
     let b = Browser {
@@ -81,6 +82,17 @@ pub fn Browser.new(path: str, mut os: Os) -> Browser {
     }
     b.go(path, mut os)
     b
+}
+
+const CODE: [str; 24] = [".blood", ".lua", ".rs", ".c", ".h", ".cpp", ".js", ".ts", ".py", ".go", ".java", ".sh", ".css", ".json", ".toml", ".yml", ".yaml", ".zig", ".asm", ".sql", ".rb", ".php", ".xml", ".diff"]
+
+// A text by what its name says it is.
+priv fn page_of(place: str, data: [u8]) -> page.Page {
+    if place.ends_with(".html") { return page.read(data) }
+    let text = std.text.from_utf8_lossy(data)
+    if place.ends_with(".md") { return page.markdown(text) }
+    for end in CODE { if place.ends_with(end) { return page.code(text) } }
+    page.plain(text)
 }
 
 priv fn home(os: Os) -> str {
@@ -127,7 +139,7 @@ pub fn Browser.go(mut b: Browser, to: str, mut os: Os) {
         try {
             let data = os.files.fs.read(place)?
             if shell.is_picture(place) { b.show_picture(place, data, mut os); return }
-            b.show(place, if place.ends_with(".html") { page.read(data) } else if place.ends_with(".md") { page.markdown(std.text.from_utf8_lossy(data)) } else { page.plain(std.text.from_utf8_lossy(data)) }, mut os)
+            b.show(place, page_of(place, data), mut os)
         } catch { vein.Refused { why } => b.note = why }
         return
     }
@@ -206,7 +218,7 @@ priv fn Browser.hear(mut b: Browser, mut os: Os) needs { Cpu } {
     }
     else if a.kind.starts_with("text/html") || a.kind.starts_with("application/xhtml") || a.kind == "" { b.show(a.url, page.read(a.body), mut os) }
     else if a.kind.starts_with("image/") { b.show_picture(a.url, a.body, mut os) }
-    else if a.kind.starts_with("text/") || a.kind.contains("json") { b.show(a.url, page.plain(std.text.from_utf8_lossy(a.body)), mut os) }
+    else if a.kind.starts_with("text/") || a.kind.contains("json") || a.kind.contains("javascript") { b.show(a.url, page_of(a.url, a.body), mut os) }
     else { b.address.set(b.url); b.keep(a.url, a.body, mut os) }
 }
 
@@ -514,28 +526,40 @@ priv fn Browser.lay_out(mut b: Browser, wide: i64, os: Os) {
 
 /// The font, size and color of a piece.
 pub fn Browser.look_of(b: Browser, n: u64) -> (u64, u64, u32) {
-    let (bold, mono) = (b.page.pieces[n].bold || b.page.pieces[n].spot.top, b.page.pieces[n].mono)
+    let bold = b.page.pieces[n].bold || b.page.pieces[n].spot.top
     match b.page.pieces[n].head {
         1 => (HEAVY, 40u64, BLOOD)
         2 => (HEAVY, 28u64, BONE)
         3 => (BOLD, 17u64, BONE)
-        _ => (if bold { BOLD } else { MONO }, 14u64, if b.page.pieces[n].link != "" { WET } else if bold { BONE } else if mono { MUTED } else { TEXT })
+        _ => (if bold { BOLD } else { MONO }, 14u64, if b.page.pieces[n].link != "" { WET } else if bold || b.page.pieces[n].mono { BONE } else { TEXT })
     }
 }
 
 /// Sets the pieces `from` to `to` between two edges, line after line. Returns where the last line ends. A cell starts at its very top.
-pub fn Browser.flow(mut b: Browser, from: u64, to: u64, edge: i64, right: i64, top: i64, cell: bool, os: Os) -> i64 {
+pub fn Browser.flow(mut b: Browser, from: u64, to: u64, edge: i64, wall: i64, top: i64, cell: bool, os: Os) -> i64 {
     let x = edge
     let y = top
     let tall: i64 = 0
     let line = b.placed.len()
+    // Where the block of code that is open starts, or -1.
+    let code: i64 = -1
     for n in from..to {
         let indent = b.page.pieces[n].indent
+        let pre = b.page.pieces[n].pre
+        let right = if pre { wall - CODE_PAD } else { wall }
+        if !pre && code >= 0 {
+            b.settle(line, y, tall)
+            line = b.placed.len()
+            y += tall + CODE_PAD
+            tall = 0
+            b.set_code(edge, wall, code, y)
+            code = -1
+        }
         let gap = if cell && n == from { 0 } else { b.page.pieces[n].gap }
         let link = b.page.pieces[n].link.clone()
         let text = b.page.pieces[n].text.clone()
         let picture = b.page.pieces[n].picture.clone()
-        let left = edge + indent.to_i64() * 22
+        let left = edge + indent.to_i64() * 22 + if pre { CODE_PAD } else { 0 }
         let (font, size, color) = b.look_of(n)
         let high = size.to_i64() * 3 / 2
         // Cells whose table found no room for its columns follow each other like words.
@@ -548,6 +572,7 @@ pub fn Browser.flow(mut b: Browser, from: u64, to: u64, edge: i64, right: i64, t
             x = left
             tall = 0
         }
+        if pre && code < 0 { code = y; y += CODE_PAD; x = left }
         let field = b.page.pieces[n].field
         if field >= 0 {
             let (w, h) = b.field_size(field.to_u64(), right - left, os)
@@ -592,7 +617,7 @@ pub fn Browser.flow(mut b: Browser, from: u64, to: u64, edge: i64, right: i64, t
         let letter: u64 = 0
         for w in std.text.split(text, " ") {
             let room = os.type_.reach(font, size, w)
-            if !first { if x > left { run.push(" "); along += blank; x = from + std.f32.ceil(along).to_i64() } }
+            if !first { if x > left || pre { run.push(" "); along += blank; x = from + std.f32.ceil(along).to_i64() } }
             let glued = first && w != ""
             first = false
             if from.to_f32() + along + room > right.to_f32() && x > left {
@@ -611,7 +636,7 @@ pub fn Browser.flow(mut b: Browser, from: u64, to: u64, edge: i64, right: i64, t
                     continue
                 }
                 let count = pen.runes(run).len()
-                b.placed.push(Placed { x: from, y, w: x - from, h: high, size, font, color, text: std.mem.replace(mut run, ""), link: link.clone(), shot: -1, field: -1, piece: n, letter })
+                if run != "" { b.placed.push(Placed { x: from, y, w: x - from, h: high, size, font, color, text: std.mem.replace(mut run, ""), link: link.clone(), shot: -1, field: -1, piece: n, letter }) }
                 letter += count
                 b.settle(line, y, tall)
                 line = b.placed.len()
@@ -628,7 +653,13 @@ pub fn Browser.flow(mut b: Browser, from: u64, to: u64, edge: i64, right: i64, t
         if run != "" { b.placed.push(Placed { x: from, y, w: x - from, h: high, size, font, color, text: run, link, shot: -1, field: -1, piece: n, letter }) }
     }
     b.settle(line, y, tall)
+    if code >= 0 { tall += CODE_PAD; b.set_code(edge, wall, code, y + tall) }
     y + tall
+}
+
+priv fn Browser.set_code(mut b: Browser, left: i64, right: i64, from: i64, to: i64) {
+    b.bands.push(Band { x: left, y: from, w: right - left, h: to - from, color: PANEL })
+    b.bands.push(Band { x: left, y: from, w: 2, h: to - from, color: DRIED })
 }
 
 // A word can change its style halfway, which is no place to break it. Tells where in `placed` the word starts that the
@@ -690,8 +721,20 @@ priv fn Browser.draw(mut b: Browser, mut c: draw.Canvas, mut os: Os) {
             continue
         }
         if i.to_i64() == b.found { c.fill(draw.rect(x - 3, y, w + 6, h), DRIED) }
-        b.draw_marked(i, y, mut c, os)
         let (font, size, color) = (b.placed[i].font, b.placed[i].size, b.placed[i].color)
+        let (mono, pre) = (b.page.pieces[b.placed[i].piece].mono, b.page.pieces[b.placed[i].piece].pre)
+        if mono && size == 14 && b.found != i.to_i64() { c.fill(draw.rect(x - 3, y, w + 6, h - 2), RAISED) }
+        b.draw_marked(i, y, mut c, os)
+        if pre && !linked {
+            let runes = pen.runes(b.placed[i].text)
+            let at = x
+            for run in paint(runes, WEB) {
+                let word = ""
+                for k in run.0..run.1 { word.push_scalar(runes[k]) }
+                at = os.type_.text(mut c, font, size, at, y, word, run.2)
+            }
+            continue
+        }
         let end = os.type_.text(mut c, font, size, x, y, b.placed[i].text, color)
         if linked {
             if b.placed[i].text.ends_with(" ") { end -= os.type_.width(font, size, " ") }

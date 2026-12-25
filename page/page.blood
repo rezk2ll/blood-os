@@ -6,7 +6,9 @@ pub struct Piece {
     /// Where it leads, or empty.
     link: str
     bold: bool
+    /// A bit of code among words, or a line of a block of code.
     mono: bool
+    pre: bool
     /// 0 for body text, 1 to 3 for headings from big to small.
     head: u32
     /// Line breaks before it: 0 follows on, 1 starts a line, 2 leaves a gap.
@@ -29,7 +31,7 @@ priv fn blank() -> Page { Page { title: "", pieces: [], main: 0, forms: [], fiel
 /// A page that is nothing but a picture.
 pub fn picture(address: str) -> Page {
     let p = blank()
-    p.pieces.push(Piece { text: "", link: "", bold: false, mono: false, head: 0, gap: 0, indent: 0, picture: address.clone(), size: (0, 0), field: -1, spot: NOWHERE })
+    p.pieces.push(Piece { text: "", link: "", bold: false, mono: false, pre: false, head: 0, gap: 0, indent: 0, picture: address.clone(), size: (0, 0), field: -1, spot: NOWHERE })
     p
 }
 
@@ -58,11 +60,18 @@ pub struct Reader {
     grid: Grid
 }
 
+/// A file that is one block of code.
+pub fn code(text: str) -> Page {
+    let p = plain(text)
+    for i in 0..p.pieces.len() { p.pieces[i].pre = true }
+    p
+}
+
 pub fn plain(text: str) -> Page {
     let p = blank()
     for line in std.text.split(text, "\n") {
         if p.pieces.len() == MOST_PIECES { break }
-        p.pieces.push(Piece { text: line.clone(), link: "", bold: false, mono: true, head: 0, gap: 1, indent: 0, picture: "", size: (0, 0), field: -1, spot: NOWHERE })
+        p.pieces.push(Piece { text: line.clone(), link: "", bold: false, mono: false, pre: false, head: 0, gap: 1, indent: 0, picture: "", size: (0, 0), field: -1, spot: NOWHERE })
     }
     p
 }
@@ -125,7 +134,7 @@ pub fn Reader.flush(mut r: Reader) {
 }
 
 pub fn Reader.push(mut r: Reader, text: str, picture: str, size: (i64, i64)) {
-    r.page.pieces.push(Piece { text: text.clone(), link: r.link.clone(), bold: r.bold, mono: r.mono || r.pre, head: r.head, gap: r.gap, indent: r.indent, picture: picture.clone(), size, field: -1, spot: r.grid.spot })
+    r.page.pieces.push(Piece { text: text.clone(), link: r.link.clone(), bold: r.bold, mono: r.mono && !r.pre, pre: r.pre, head: r.head, gap: r.gap, indent: r.indent, picture: picture.clone(), size, field: -1, spot: r.grid.spot })
     r.gap = 0
 }
 
@@ -180,7 +189,7 @@ pub fn Reader.tag(mut r: Reader, b: [u8], from: u64) -> u64 {
         let past = seek(b, ">", close)
         return std.num.min(past + 1, b.len())
     }
-    if !closing && (name is "div" | "span" | "nav" | "ul" | "section" | "aside" | "table" | "dialog") && conceals(rest) {
+    if !closing && (name is "div" | "span" | "nav" | "ul" | "section" | "aside" | "table" | "dialog" || name == "a" && r.head > 0) && conceals(rest) {
         if close_of(b, name, after) is .Some(past) { r.unseen(b[after..past]); return past }
     }
     if !closing && name == "table" {
@@ -196,7 +205,7 @@ priv fn conceals(rest: [u8]) -> bool {
     if std.text.replace(attribute(rest, "style").lower(), " ", "").contains("display:none") { return true }
     let class = attribute(rest, "class")
     // What a page leaves out on paper is buttons and menus. The last four are what Wikipedia puts around an article's title.
-    for word in ["dropdown-content", "sr-only", "visually-hidden", "editsection", "noprint", "vector-toc-landmark", "portlet-lang", "vector-page-toolbar", "vector-column-end"] { if class.contains(word) { return true } }
+    for word in ["dropdown-content", "sr-only", "visually-hidden", "editsection", "headerlink", "noprint", "vector-toc-landmark", "portlet-lang", "vector-page-toolbar", "vector-column-end"] { if class.contains(word) { return true } }
     false
 }
 
@@ -225,7 +234,12 @@ pub fn Reader.style(mut r: Reader, name: str, closing: bool, rest: [u8]) {
         r.page.main = r.page.pieces.len()
         r.titled = false
     }
-    if name == "article" { r.turn(1); r.article = if closing { .None } else { .Some(r.page.pieces.len()) } }
+    if name == "article" {
+        r.turn(1)
+        r.article = if closing { .None } else { .Some(r.page.pieces.len()) }
+        // The readme of a project, which may have a picture for a title.
+        if !closing && !r.titled && attribute(rest, "class").contains("markdown-body") { r.page.main = r.page.pieces.len(); r.titled = true }
+    }
     // An article that holds the title of the page is what the page is about, whatever stands above it.
     if name == "h1" && !closing && !r.titled {
         r.titled = true
@@ -263,6 +277,8 @@ pub fn Reader.style(mut r: Reader, name: str, closing: bool, rest: [u8]) {
             if !closing { r.keep_space() }
             r.flush()
             r.link = if closing { "" } else { attribute(rest, "href") }
+            // Titles often lead to themselves, for whoever wants to copy the address.
+            if r.head > 0 && r.link.starts_with("#") { r.link = "" }
         }
         "img" => {
             // Pages that load pictures late, with a script, keep the address elsewhere until then.

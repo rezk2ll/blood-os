@@ -191,12 +191,24 @@ priv fn Editor.is_page(ed: Editor) -> bool { ed.path.ends_with(".md") || ed.path
 
 const KEYWORDS: [str; 40] = ["fn", "pub", "priv", "let", "mut", "move", "if", "else", "for", "in", "while", "loop", "match", "return", "break", "continue", "struct", "enum", "const", "namespace", "needs", "fails", "fail", "try", "catch", "provide", "test", "assert", "true", "false", "local", "function", "end", "then", "do", "nil", "and", "or", "not", "is"]
 
+/// Code on a page can be in any language, or be the output of a program, so words that are common in plain English are left out.
+const WEB: str = "code on a page"
+const WEB_KEYWORDS: [str; 44] = ["fn", "pub", "let", "mut", "const", "var", "function", "return", "if", "else", "elif", "while", "for", "match", "switch", "case", "struct", "enum", "class", "impl", "trait", "def", "import", "export", "async", "await", "static", "void", "int", "char", "bool", "string", "null", "nil", "None", "true", "false", "True", "False", "func", "package", "interface", "extends", "namespace"]
+
+// Whether a single quote opens a text rather than standing in the middle of a word.
+priv fn closes(line: Vec<u32>, at: u64) -> bool {
+    if at > 0 && pen.is_word(line[at - 1]) { return false }
+    for i in at + 1..line.len() { if line[i] == '\'' { return true } }
+    false
+}
+
 /// Colored runs of a line, as `(from, to, color)`.
 priv fn paint(line: Vec<u32>, path: str) -> Vec<(u64, u64, u32)> {
     let out: Vec<(u64, u64, u32)> = []
     let n = line.len()
     let lua = path.ends_with(".lua")
-    if !lua && !path.ends_with(".blood") {
+    let web = path == WEB
+    if !lua && !web && !path.ends_with(".blood") {
         let title = n > 0 && line[0] == '#' && path.ends_with(".md")
         out.push((0, n, if title { BLOOD } else { TEXT }))
         return out
@@ -205,20 +217,22 @@ priv fn paint(line: Vec<u32>, path: str) -> Vec<(u64, u64, u32)> {
     while i < n {
         let c = line[i]
         let from = i
-        if i + 1 < n && line[i + 1] == c && (c == '/' && !lua || c == '-' && lua) { out.push((i, n, MUTED)); return out }
-        if c == '"' {
+        // The two slashes in the middle of a web address start no comment.
+        if i + 1 < n && line[i + 1] == c && (c == '/' && !lua && !(web && i > 0 && line[i - 1] == ':') || c == '-' && lua) { out.push((i, n, MUTED)); return out }
+        if web && c == '#' && i + 1 < n && line[i + 1] == ' ' && (i == 0 || line[i - 1] == ' ') { out.push((i, n, MUTED)); return out }
+        if c == '"' || web && c == '\'' && closes(line, i) {
             i += 1
-            while i < n && line[i] != '"' { i += if line[i] == '\\' { 2 } else { 1 } }
+            while i < n && line[i] != c { i += if line[i] == '\\' { 2 } else { 1 } }
             i = std.num.min(i + 1, n)
             out.push((from, i, WET))
         } else if pen.is_word(c) {
             let word = ""
             while i < n && pen.is_word(line[i]) { word.push_scalar(line[i]); i += 1 }
-            let known = for k in KEYWORDS { if k == word { break true } } else { false }
+            let known = if web { for k in WEB_KEYWORDS { if k == word { break true } } else { false } } else { for k in KEYWORDS { if k == word { break true } } else { false } }
             out.push((from, i, if known { BLOOD } else if c <= '9' { WET } else if c <= 'Z' { BONE } else { TEXT }))
         } else {
-            while i < n && !pen.is_word(line[i]) && line[i] != '"' && (i == from || line[i] != '/' && line[i] != '-') { i += 1 }
-            out.push((from, i, MUTED))
+            while i < n && !pen.is_word(line[i]) && line[i] != '"' && (i == from || line[i] != '/' && line[i] != '-' && !(web && (line[i] == '#' || line[i] == '\''))) { i += 1 }
+            out.push((from, i, if web { TEXT } else { MUTED }))
         }
     }
     out

@@ -26,6 +26,16 @@ test "what is not text stays out" {
     assert p.pieces.len() == 1
 }
 
+test "titles do not lead to themselves" {
+    assert show("<h2><a href='#x'>Rules</a><a class=headerlink href='#x'>¶</a></h2>") == "#2 Rules"
+    assert show("<h2><a href='/x'>Rules</a></h2><a href='#y'>below</a>") == "#2 [Rules](/x)\n\n[below](#y)"
+}
+
+test "code keeps its shape" {
+    let p = read("a <code>b</code><pre><code>if x\n    y\n</code></pre>")
+    assert p.pieces[1].mono && !p.pieces[1].pre && p.pieces[2].pre && !p.pieces[2].mono && p.pieces[3].text == "    y"
+}
+
 test "pictures" {
     assert show("a <img src=x.png width=30 height='20px' alt='a cat'> b") == "a (x.png 30x20 a cat) b"
     assert show("<img src=x.gif width=1 height=1><img src='data:image/png;base64,xx'><img>") == ""
