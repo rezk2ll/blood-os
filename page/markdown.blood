@@ -1,0 +1,162 @@
+namespace page
+
+/// Reads Markdown by way of the HTML it stands for.
+pub fn markdown(text: str) -> Page {
+    let html = html_of(text)
+    let p = read(html)
+    for piece in p.pieces { if piece.head == 1 { p.title = piece.text.clone(); break } }
+    p
+}
+
+priv enum Block { None, Text, Items, Code, Table }
+
+priv fn html_of(text: str) -> str {
+    let out = ""
+    let block: Block = .None
+    let depth: u64 = 0
+    for raw in std.text.split(text.replace("\r", "").replace("\t", "    "), "\n") {
+        let line = raw.trim().clone()
+        if block is .Code {
+            if line.starts_with("```") { out.push("</pre>"); block = .None } else { out.push("${escape(raw)}\n") }
+            continue
+        }
+        let level = heading(line)
+        let item = item_at(line)
+        let table = line.starts_with("|")
+        // Anything but more of the same ends what was open.
+        let goes_on = (block is .Text && line != "" && level == 0 && item == 0 && !table && !line.starts_with("```")) || (block is .Items && line != "" && level == 0 && !table && !line.starts_with("```")) || (block is .Table && table)
+        if !goes_on {
+            if block is .Text { out.push("</p>") }
+            if block is .Items { for _ in 0..depth { out.push("</ul>") }; depth = 0 }
+            if block is .Table { out.push("</pre>") }
+            block = .None
+        }
+        if line == "" { continue }
+        if line.starts_with("```") { out.push("<pre>"); block = .Code; continue }
+        if table {
+            if !(block is .Table) { out.push("<pre>"); block = .Table }
+            out.push("${escape(line)}\n")
+        } else if level > 0 {
+            out.push("<h$level>${inline(line[level..].trim())}</h$level>")
+        } else if item > 0 {
+            let deep = (raw.len() - raw.trim_start().len()) / 2 + 1
+            while depth < deep { out.push("<ul>"); depth += 1 }
+            while depth > deep { out.push("</ul>"); depth -= 1 }
+            // Numbers are kept, since the bullet of a list says nothing about order.
+            out.push("<li>${if line.byte(0) >= '0' && line.byte(0) <= '9' { line[..item].clone() } else { "" }}${inline(line[item..])}")
+            block = .Items
+        } else if line == "---" || line == "***" {
+            out.push("<hr>")
+        } else {
+            if block is .None { out.push("<p>"); block = .Text } else { out.push(" ") }
+            let quoted: u64 = if line.starts_with("> ") { 2 } else { 0 }
+            out.push(inline(line[quoted..]))
+        }
+    }
+    if block is .Code | .Table { out.push("</pre>") }
+    out
+}
+
+priv fn heading(line: str) -> u64 {
+    let n: u64 = 0
+    while n < line.len() && n < 6 && line.byte(n) == '#' { n += 1 }
+    if n < line.len() && line.byte(n) == ' ' { n } else { 0 }
+}
+
+// Where the text of a list item starts, or 0 when the line is none.
+priv fn item_at(line: str) -> u64 {
+    if line.starts_with("- ") || line.starts_with("* ") || line.starts_with("+ ") { return 2 }
+    let n: u64 = 0
+    while n < line.len() && n < 4 && line.byte(n) >= '0' && line.byte(n) <= '9' { n += 1 }
+    if n > 0 && line[n..].starts_with(". ") { n + 2 } else { 0 }
+}
+
+priv fn escape(s: str) -> str {
+    let out = ""
+    let kept: u64 = 0
+    for i in 0..s.len() {
+        let safe = match s.byte(i) { '&' => "&amp;", '<' => "&lt;", '>' => "&gt;", '"' => "&quot;", _ => "" }
+        if safe == "" { continue }
+        out.push(s[kept..i])
+        out.push(safe)
+        kept = i + 1
+    }
+    out.push(s[kept..])
+    out
+}
+
+priv fn inline(s: str) -> str {
+    let out = ""
+    let bold = false
+    let kept: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        let from = i
+        let next = if i + 1 < s.len() { s.byte(i + 1) } else { 32u8 }
+        let mark = ""
+        if c == '\\' && (next == '*' || next == '`' || next == '[' || next == '\\' || next == '_') {
+            mark = escape(s[i + 1..i + 2])
+            i += 2
+        } else if c == '`' && next_at(s, "`", i + 1) is .Some(end) {
+            mark = "<code>${escape(s[i + 1..end])}</code>"
+            i = end + 1
+        } else if c == '*' && next == '*' {
+            bold = !bold
+            mark = if bold { "<b>" } else { "</b>" }
+            i += 2
+        } else if c == '*' && (next != ' ' || (i > 0 && s.byte(i - 1) != ' ')) {
+            i += 1
+        } else if (c == '[' || (c == '!' && next == '[')) && link_at(s, i + if c == '!' { 2 } else { 1 }) is .Some(l) {
+            let start = i + if c == '!' { 2 } else { 1 }
+            let name = s[start..l.0].clone()
+            let to = escape(s[l.0 + 2..l.1])
+            mark = if c == '!' { "<img alt=\"${escape(name)}\" src=\"$to\">" } else { "<a href=\"$to\">${inline(name)}</a>" }
+            i = l.1 + 1
+        } else if c == 'h' && (s[i..].starts_with("https://") || s[i..].starts_with("http://")) {
+            while i < s.len() && s.byte(i) > 32 && s.byte(i) != ')' && s.byte(i) != '>' { i += 1 }
+            let to = escape(s[from..i])
+            mark = "<a href=\"$to\">$to</a>"
+        } else { i += 1; continue }
+        out.push(escape(s[kept..from]))
+        out.push(mark)
+        kept = i
+    }
+    out.push(escape(s[kept..]))
+    if bold { out.push("</b>") }
+    out
+}
+
+// The bracket that closes a link's name and the parenthesis that closes its address.
+priv fn link_at(s: str, from: u64) -> Option<(u64, u64)> {
+    let name = next_at(s, "](", from) ?? return .None
+    let to = next_at(s, ")", name) ?? return .None
+    .Some((name, to))
+}
+
+priv fn next_at(s: str, word: str, from: u64) -> Option<u64> {
+    let at = s[from..].find(word) ?? return .None
+    .Some(from + at)
+}
+
+test "markdown becomes a page" {
+    assert html_of("# A *b*\n\ntext\nmore\n\n- one\n- two **x**\n  - deep\n\n1. first") == "<h1>A b</h1><p>text more</p><ul><li>one<li>two <b>x</b><ul><li>deep</ul></ul><ul><li>1. first"
+    assert inline("a `<b>` [x](/y) ![p](q.png) 2 * 3 \\* <i>") == "a <code>&lt;b&gt;</code> <a href=\"/y\">x</a> <img alt=\"p\" src=\"q.png\"> 2 * 3 * &lt;i&gt;"
+    assert html_of("```\na < b\n```\nend") == "<pre>a &lt; b\n</pre><p>end"
+    assert markdown("intro\n# Blood\nis thick").title == "Blood"
+}
+
+test "broken markdown does not kill it" {
+    for s in ["", "[", "[a](", "![", "**", "`", "```", "#", "# ", "|", "- ", "\\", "é*é`é[é](é", "http://"] { let _ = markdown(s) }
+    let seed: u32 = 9
+    let alphabet = "*`[]()!#- |\\1.h\nab"
+    for _ in 0..2000u32 {
+        let text = ""
+        for _ in 0..30u32 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223)
+            let at = ((seed >> 16) % alphabet.len().to_u32()).to_u64()
+            text.push(alphabet[at..at + 1])
+        }
+        let _ = markdown(text)
+    }
+}

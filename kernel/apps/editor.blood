@@ -183,9 +183,17 @@ priv fn Editor.shortcut(mut ed: Editor, c: u32, mut os: Os) needs { Cpu } {
         'c' => { if some { os.clip = ed.text.picked_string() } else { os.clip = "${ed.text.line(ed.text.at.row)}\n" } }
         'x' => { if some { os.clip = ed.text.picked_string(); ed.text.erase(.Left) } else { os.clip = ed.text.take_line() } }
         'v' => ed.text.put(os.clip)
+        'p' => {
+            if !ed.is_page() { return }
+            if ed.text.dirty { ed.save(mut os) }
+            os.requests.push(.Open { tool: .Browser, path: ed.path.clone() })
+        }
         _ => {}
     }
 }
+
+// Whether the browser shows it as more than plain text.
+priv fn Editor.is_page(ed: Editor) -> bool { ed.path.ends_with(".md") || ed.path.ends_with(".html") }
 
 const KEYWORDS: [str; 40] = ["fn", "pub", "priv", "let", "mut", "move", "if", "else", "for", "in", "while", "loop", "match", "return", "break", "continue", "struct", "enum", "const", "namespace", "needs", "fails", "fail", "try", "catch", "provide", "test", "assert", "true", "false", "local", "function", "end", "then", "do", "nil", "and", "or", "not", "is"]
 
@@ -260,7 +268,7 @@ priv fn Editor.draw_foot(ed: Editor, mut c: draw.Canvas, mut os: Os) {
     let y = c.h - FOOTER
     c.fill(draw.rect(0, y, c.w, FOOTER), INK)
     let (label, keys): (str, Vec<(str, str)>) = match ed.ask {
-        .Nothing => ("", [("ctrl s", "save"), ("ctrl f", "find"), ("ctrl z", "undo")])
+        .Nothing => ("", if ed.is_page() { [("ctrl s", "save"), ("ctrl f", "find"), ("ctrl p", "preview")] } else { [("ctrl s", "save"), ("ctrl f", "find"), ("ctrl z", "undo")] })
         .Find => ("find ", [("enter", "next"), ("shift enter", "previous"), ("esc", "close")])
         .Name => ("save as ", [("enter", "save"), ("esc", "cancel")])
         .Line => ("go to line ", [("enter", "go"), ("esc", "cancel")])

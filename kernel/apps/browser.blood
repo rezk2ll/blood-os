@@ -92,7 +92,7 @@ priv fn Browser.bookmark(mut b: Browser, mut os: Os) needs { Cpu } {
     if !had { out.push("${b.url} ${b.page.title}\n") }
     try {
         os.files.fs.write(BOOKMARKS, out, unix_time())?
-        b.note = if had { "forgotten" } else { "kept" }
+        b.note = if had { "Bookmark removed" } else { "Bookmark added" }
     } catch { vein.Refused { why } => b.note = why }
     os.files.sync()
 }
@@ -113,7 +113,7 @@ priv fn Browser.go(mut b: Browser, to: str, mut os: Os) {
         try {
             let data = os.files.fs.read(place)?
             if shell.is_picture(place) { b.show_picture(place, data, mut os); return }
-            b.show(place, if place.ends_with(".html") { page.read(data) } else { page.plain(std.text.from_utf8_lossy(data)) }, mut os)
+            b.show(place, if place.ends_with(".html") { page.read(data) } else if place.ends_with(".md") { page.markdown(std.text.from_utf8_lossy(data)) } else { page.plain(std.text.from_utf8_lossy(data)) }, mut os)
         } catch { vein.Refused { why } => b.note = why }
         return
     }
@@ -144,7 +144,7 @@ priv fn Browser.show_picture(mut b: Browser, url: str, data: [u8], mut os: Os) {
     b.show(url, page.picture(url), mut os)
     b.shots.push(Shot { url: url.clone(), picture: .None, ready: draw.Canvas.new(1, 1, 0), y: 0, tried: true, gone: false, opened: os.now })
     b.develop(0, data, os.now)
-    if b.shots[0].gone { b.note = "this picture cannot be shown" }
+    if b.shots[0].gone { b.note = "This picture cannot be shown" }
 }
 
 priv fn Browser.back(mut b: Browser, mut os: Os) {
@@ -179,7 +179,7 @@ priv fn Browser.keep(mut b: Browser, url: str, data: [u8], mut os: Os) needs { C
     try {
         if !os.files.fs.exists("/home/downloads") { os.files.fs.make_folder("/home/downloads", unix_time())? }
         os.files.fs.write("/home/downloads/$name", data, unix_time())?
-        b.note = "saved in downloads/$name"
+        b.note = "Saved to downloads/$name"
     } catch { vein.Refused { why } => b.note = why }
     os.files.sync()
 }
@@ -272,7 +272,7 @@ priv fn Browser.address_of(b: Browser, link: str) -> str fails { net.Refused } {
 
 priv fn Browser.follow(mut b: Browser, link: str, mut os: Os) {
     if link.starts_with("#") { return }
-    if link.contains(":") && !link.contains("/") { b.note = "that link is not a page"; return }
+    if link.contains(":") && !link.contains("/") { b.note = "This link does not lead to a page"; return }
     let to = try { b.address_of(link)? } catch { net.Refused { why } => { b.note = why; return } }
     b.ahead.clear()
     // Results of a search lead through a page that only a script gets past.
