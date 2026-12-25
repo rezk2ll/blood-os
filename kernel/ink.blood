@@ -1,16 +1,44 @@
 namespace kernel
 
-/// The liquid behind the windows. It moves and is drawn on the other cores, one frame ahead.
+/// What the next frame of the liquid has to take into account.
+pub struct Order {
+    splashes: Vec<Splash>
+    /// The pointer, or nothing when it is over a window, and whether it holds on to the liquid.
+    pointer: Option<(i64, i64)>
+    holding: bool
+    word: str
+    /// The word drawn as large as it will be, when it is a new one.
+    face: Option<draw.Canvas>
+    wallpaper: str
+    now: u64
+}
+
+/// Where the desk and the liquid meet. Neither ever waits for the other: the desk leaves an order
+/// when the last one is done, and shows the newest frame there is.
+pub struct Tide {
+    order: Option<Order>
+    /// An order is waiting or in the works.
+    busy: bool
+    over: bool
+    fresh: bool
+    canvas: draw.Canvas
+    pane: draw.Canvas
+}
+
+pub fn Tide.new(w: i64, h: i64) -> Tide {
+    Tide { order: .None, busy: false, over: false, fresh: false, canvas: draw.Canvas.new(w, h, INK), pane: draw.Canvas.new(w, h, INK) }
+}
+
+/// The liquid behind the windows.
 pub struct Ink {
     pool: pool.Pool
-    /// The frame in the making; the finished one is on the desk.
+    /// The frame in the making.
     canvas: draw.Canvas
     /// The same frame seen through the glass of a window.
     pane: draw.Canvas
     frost: draw.Frost
     /// Whether the last call to `work` drew a new frame.
     fresh: bool
-    splashes: Vec<Splash>
     hand: pool.Hand
     /// The wallpaper already painted when it does not move, or empty.
     dried: str
@@ -47,11 +75,45 @@ pub fn Ink.new(w: i64, h: i64) -> Ink {
         pool.Body { x: 420.0, y: 90.0, r: 13.0, roam_x: 170.0, roam_y: 30.0, pace: 0.45, phase: 2.5 }
         pool.Body { x: 740.0, y: 290.0, r: 11.0, roam_x: 80.0, roam_y: 100.0, pace: 0.4, phase: 1.5 }
     ]
-    Ink { pool: pool.Pool.new(w, h, move bodies, BEADS, INK), canvas: draw.Canvas.new(w, h, INK), pane: draw.Canvas.new(w, h, INK), frost: draw.Frost.new(w, h), fresh: false, splashes: [], hand: pool.Hand.away(), dried: "", awake: 0, word: "",next: .None }
+    let ink = Ink { pool: pool.Pool.new(w, h, move bodies, BEADS, INK), canvas: draw.Canvas.new(w, h, INK), pane: draw.Canvas.new(w, h, INK), frost: draw.Frost.new(w, h), fresh: false, hand: pool.Hand.away(), dried: "", awake: 0, word: "", next: .None }
+    ink.gather()
+    ink
 }
 
-/// Tells the liquid where the pointer is, and whether it holds on to it.
-pub fn Ink.touch(mut ink: Ink, x: i64, y: i64, holding: bool) {
+/// Fills orders until the desk is done with it. Only for a core that has nothing else to do.
+pub fn flow_on(tide: std.sync.Mutex<Tide>, bell: std.sync.Semaphore, w: i64, h: i64) needs { std.tasks.Tasks } {
+    let ink = Ink.new(w, h)
+    while !(tide.with { mut t => t.over }) {
+        ink.serve(tide)
+        std.sync.Semaphore.acquire(bell, 1)
+    }
+}
+
+/// Fills the order that waits, if there is one.
+pub fn Ink.serve(mut ink: Ink, tide: std.sync.Mutex<Tide>) needs { std.tasks.Tasks } {
+    let .Some(order) = tide.with { mut t => std.mem.replace(mut t.order, .None) } else { return }
+    ink.work(move order)
+    let fresh = ink.fresh
+    tide.with { mut t => {
+        if fresh {
+            std.mem.swap(mut t.canvas, mut ink.canvas)
+            std.mem.swap(mut t.pane, mut ink.pane)
+            t.fresh = true
+        }
+        t.busy = false
+    } }
+}
+
+/// `word` in letters as wide as a screen of this size, for the liquid to fill.
+pub fn face_of(word: str, w: i64, h: i64, mut type_: draw.Type) -> draw.Canvas {
+    let face = draw.Canvas.new(pool.WIDE.to_i64(), pool.WIDE.to_i64() * h / w, 0)
+    let size = std.num.min(face.w * 82 / std.num.max(type_.width(HEAVY, 100, word), 1), face.h * 6 / 10)
+    let x = (face.w - type_.width(HEAVY, size.to_u64(), word)) / 2
+    let _ = type_.text(mut face, HEAVY, size.to_u64(), x, face.h / 2 - size * 3 / 4, word, 0xffffff)
+    face
+}
+
+priv fn Ink.touch(mut ink: Ink, x: i64, y: i64, holding: bool) {
     let fx = x.to_f32() / ink.pool.scale
     let fy = y.to_f32() / ink.pool.scale
     let was = ink.hand
@@ -59,20 +121,11 @@ pub fn Ink.touch(mut ink: Ink, x: i64, y: i64, holding: bool) {
     ink.hand = pool.Hand { x: fx, y: fy, dx: if seen { fx - was.x } else { 0.0 }, dy: if seen { fy - was.y } else { 0.0 }, pull: if holding { 1.0 } else { 0.0 } }
 }
 
-pub fn Ink.splash(mut ink: Ink, s: Splash, now: u64) {
-    ink.splashes.push(s)
-    ink.awake = now + 6000
-}
-
-/// Draws the liquid together into letters as wide as the screen; no letters let it go.
-pub fn Ink.spell(mut ink: Ink, word: str, mut type_: draw.Type) {
+// Draws the liquid together into the letters of a word; no letters let it go.
+priv fn Ink.spell(mut ink: Ink, word: str, move face: Option<draw.Canvas>) {
     if word == ink.word { return }
     ink.word = word.clone()
-    if word == "" { ink.pool.flow.take_shape([]); return }
-    let face = draw.Canvas.new(pool.WIDE.to_i64(), ink.pool.flow.high.to_i64(), 0)
-    let size = std.num.min(face.w * 82 / std.num.max(type_.width(HEAVY, 100, word), 1), face.h * 6 / 10)
-    let x = (face.w - type_.width(HEAVY, size.to_u64(), word)) / 2
-    let _ = type_.text(mut face, HEAVY, size.to_u64(), x, face.h / 2 - size * 3 / 4, word, 0xffffff)
+    let .Some(face) = move face else { ink.pool.flow.take_shape([]); return }
     ink.pool.flow.take_shape(pool.spots(face, BEADS))
     // Letters that follow letters swap their moulds only once the old one is gone.
     if ink.pool.set == 0.0 { ink.pool.cast(face) } else { ink.next = .Some(move face) }
@@ -87,19 +140,23 @@ priv fn Ink.set(mut ink: Ink) {
     }
 }
 
-/// Rolls all of it into one ball.
-pub fn Ink.gather(mut ink: Ink) {
+// Rolls all of it into one ball.
+priv fn Ink.gather(mut ink: Ink) {
     let face = draw.Canvas.new(pool.WIDE.to_i64(), ink.pool.flow.high.to_i64(), 0)
     face.disc(face.w.to_f32() * 0.5, face.h.to_f32() * 0.5, 150.0, 0xffffff, 256)
     ink.pool.flow.place(pool.spots(face, BEADS))
 }
 
-/// Makes the next frame of the wallpaper: flowing, still, black, or a picture that hangs already.
-pub fn Ink.work(mut ink: Ink, wallpaper: str, now: u64) needs { std.tasks.Tasks } {
+// Makes the next frame of the wallpaper: flowing, still, black, or a picture the desk hung itself.
+priv fn Ink.work(mut ink: Ink, move order: Order) needs { std.tasks.Tasks } {
+    let wallpaper = order.wallpaper.clone()
     ink.fresh = false
-    let moving = wallpaper == "flowing" || ink.word != "" || (wallpaper == "still" && now < ink.awake)
-    if !moving && ink.dried == wallpaper { ink.splashes.clear(); return }
-    if wallpaper.starts_with("/") { ink.dried = ""; return }
+    ink.spell(order.word, std.mem.replace(mut order.face, .None))
+    if order.pointer is .Some(p) { ink.touch(p.0, p.1, order.holding) } else { ink.hand = pool.Hand.away() }
+    if order.splashes.len() > 0 { ink.awake = order.now + 6000 }
+    let moving = wallpaper == "flowing" || ink.word != "" || (wallpaper == "still" && order.now < ink.awake)
+    if !moving && ink.dried == wallpaper { return }
+    if !moving && wallpaper.starts_with("/") { ink.dried = ""; return }
     ink.fresh = true
     ink.dried = if moving { "" } else { wallpaper.clone() }
     if wallpaper == "black" {
@@ -107,15 +164,11 @@ pub fn Ink.work(mut ink: Ink, wallpaper: str, now: u64) needs { std.tasks.Tasks 
         ink.pane.fill(ink.pane.bounds(), INK)
         return
     }
-    for s in ink.splashes { ink.pool.flow.splash(s.x.to_f32() / ink.pool.scale, s.y.to_f32() / ink.pool.scale, s.force) }
-    ink.splashes.clear()
+    for s in order.splashes { ink.pool.flow.splash(s.x.to_f32() / ink.pool.scale, s.y.to_f32() / ink.pool.scale, s.force) }
     ink.set()
     ink.pool.step(ink.hand, 0.55)
     ink.pour()
 }
-
-/// `Ink.work` for a task, which can only reach the liquid through its lock.
-pub fn next_frame(ink: std.sync.Mutex<Ink>, wallpaper: str, now: u64) needs { std.tasks.Tasks } { ink.with { mut i => i.work(wallpaper, now) } }
 
 // Every core draws a band of the picture.
 priv fn Ink.pour(mut ink: Ink) needs { std.tasks.Tasks } {

@@ -16,21 +16,38 @@ priv fn run() needs { Cpu, std.tasks.Tasks } {
     let input = Input.start()
     let screen = Screen.find()
     log("screen ${screen.w}x${screen.h}")
-    let ink = std.sync.Mutex.new(Ink.new(screen.w, screen.h))
-    ink.with { mut i => i.gather() }
+    let (w, h) = (screen.w, screen.h)
+    let tide = std.sync.Mutex.new(Tide.new(w, h))
     let desk = Desk.new(screen)
     log("desktop up after ${now_ms()} ms")
-    while desk.running {
-        desk.os.sound.feed()
-        desk.os.cable.pump()
-        input.poll(mut desk)
-        let start = Cpu.tsc()
-        if desk.frame(ink) { desk.os.gauge.note(Cpu.tsc().saturating_sub(start)) } else { Cpu.wait() }
+    // With two cores the task pool has one worker, and then a fork runs where it was made.
+    if core_count() < 3 {
+        let ink = Ink.new(w, h)
+        while desk.running { if desk.beat(mut input, tide) { ink.serve(tide) } }
+    } else {
+        let bell = std.sync.Semaphore.new(0)
+        scope {
+            let liquid = fork { flow_on(tide, bell, w, h) }
+            while desk.running { if desk.beat(mut input, tide) { std.sync.Semaphore.release(bell, 1) } }
+            tide.with { mut t => t.over = true }
+            std.sync.Semaphore.release(bell, 1)
+            liquid.join_ok()
+        }
     }
-    let _ = std.sync.Mutex.into_inner(move ink)
+    let _ = std.sync.Mutex.into_inner(move tide)
     desk.leave()
     log("bloodos: goodbye")
     power_off()
     Cpu.cli()
     while !desk.running { Cpu.wait() }
+}
+
+// One turn of the main loop; true when the liquid has something to do.
+priv fn Desk.beat(mut d: Desk, mut input: Input, tide: std.sync.Mutex<Tide>) -> bool needs { Cpu, std.tasks.Tasks } {
+    d.os.sound.feed()
+    d.os.cable.pump()
+    input.poll(mut d)
+    let start = Cpu.tsc()
+    if d.frame(tide) { d.os.gauge.note(Cpu.tsc().saturating_sub(start)) } else { Cpu.wait() }
+    std.mem.replace(mut d.ordered, false)
 }
