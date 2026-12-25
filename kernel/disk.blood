@@ -292,8 +292,9 @@ const KEYS: str = "# Keys
 
 ## Files
 
-- N: new file
-- R: rename
+- Letters: go to a name
+- Ctrl+N: new file
+- F2: rename
 - Del: to the trash, Ctrl+Z: back again
 - Ctrl+C, Ctrl+X, Ctrl+V: copy, move, paste
 

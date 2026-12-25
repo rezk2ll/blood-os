@@ -12,6 +12,9 @@ pub struct Finder {
     renamed: str
     /// Where the last things thrown away were, and where they are now.
     thrown: Vec<(str, str)>
+    /// The start of a name typed so far, and when its last letter came.
+    typed: str
+    typed_at: u64
     peek: Peek
 }
 
@@ -33,6 +36,7 @@ struct Peek {
     note: str
 }
 
+const TYPED_MS: u64 = 900
 const REST_MS: u64 = 120
 const PEEK_MOST: u64 = 16000000
 
@@ -111,7 +115,35 @@ priv fn side_wide(window: i64) -> i64 { std.num.clamp(window * 2 / 5, 264, 480) 
 const TRASH: str = "/trash"
 
 pub fn Finder.new(path: str) -> Finder {
-    Finder { folder: if path == "" { "/home" } else { path.clone() }, picked: 0, top: 0, clicked: 0, naming: false, name: Entry.new("", 1), renamed: "", thrown: [], peek: Peek.none() }
+    Finder { folder: if path == "" { "/home" } else { path.clone() }, picked: 0, top: 0, clicked: 0, naming: false, name: Entry.new("", 1), renamed: "", thrown: [], typed: "", typed_at: 0, peek: Peek.none() }
+}
+
+// Goes to the next name that starts with what is typed. One letter again and again visits all names that start with it.
+priv fn Finder.jump(mut f: Finder, letter: u32, os: Os) {
+    if os.now > f.typed_at + TYPED_MS { f.typed = "" }
+    f.typed_at = os.now
+    let one = ""
+    one.push_scalar(letter)
+    one = one.lower()
+    if f.typed != one { f.typed.push(one) }
+    let all = os.files.fs.list(f.folder)
+    let from = f.picked + if f.typed == one { 1 } else { 0 }
+    for i in 0..all.len() {
+        let at = (from + i) % all.len()
+        if all[at].name.lower().starts_with(f.typed) { f.picked = at; return }
+    }
+}
+
+priv fn Finder.rename(mut f: Finder, here: str) {
+    f.naming = true
+    f.name.set(vein.base_name(here))
+    f.renamed = here.clone()
+    // What comes after the dot mostly stays.
+    let dot = f.name.string().rfind(".") ?? 0
+    if dot == 0 { f.name.text.pick_all(); return }
+    let col = pen.runes(f.name.string()[..dot].clone()).len()
+    f.name.text.go(pen.Spot { row: 0, col: 0 }, false)
+    f.name.text.go(pen.Spot { row: 0, col }, true)
 }
 
 /// The path of the file under the cursor, or nothing in an empty folder.
@@ -219,6 +251,7 @@ pub fn Finder.on(mut f: Finder, e: Event, mut c: draw.Canvas, mut os: Os) needs 
 priv fn Finder.key(mut f: Finder, press: KeyPress, count: u64, mut os: Os) needs { Cpu } {
     let here = f.chosen(os)
     if press.ctrl && press.key is .Char { c } {
+        if c == 'n' { f.naming = true; f.name.set(""); f.renamed = "" }
         if (c == 'c' || c == 'x') && here != "" { os.carried = Carried { path: here, cut: c == 'x' } }
         try {
             if c == 'v' { f.paste(mut os)? }
@@ -232,21 +265,10 @@ priv fn Finder.key(mut f: Finder, press: KeyPress, count: u64, mut os: Os) needs
         .Down => { if f.picked + 1 < count { f.picked += 1 } }
         .Enter | .Right => f.enter(mut os)
         .Backspace | .Left => f.up()
-        .Char { c } => {
-            if c == 'n' { f.naming = true; f.name.set(""); f.renamed = "" }
-            if c == 'r' && here != "" {
-                f.naming = true
-                f.name.set(vein.base_name(here))
-                f.renamed = here
-                // What comes after the dot mostly stays.
-                let dot = f.name.string().rfind(".") ?? 0
-                if dot > 0 {
-                    let col = pen.runes(f.name.string()[..dot].clone()).len()
-                    f.name.text.go(pen.Spot { row: 0, col: 0 }, false)
-                    f.name.text.go(pen.Spot { row: 0, col }, true)
-                } else { f.name.text.pick_all() }
-            }
-        }
+        .Home => f.picked = 0
+        .End => f.picked = std.num.max(count, 1) - 1
+        .F { n: 2 } => { if here != "" { f.rename(here) } }
+        .Char { c } => f.jump(c, os)
         .Delete => {
             if here == "" { return }
             try { f.throw(here, mut os)?; f.picked = std.num.min(f.picked, std.num.max(count, 2) - 2) } catch { vein.Refused { why } => os.requests.push(.Say { text: why }) }
@@ -340,6 +362,6 @@ priv fn Finder.draw(mut f: Finder, rows: u64, mut c: draw.Canvas, mut os: Os) {
         let _ = os.type_.text(mut c, MONO, 12, right, c.h - 21, tip, MUTED)
         f.name.draw(mut c, mut os, draw.rect(from, c.h - 25, right - from - 12, 22), 14, "", true, false)
     } else {
-        let _ = hints(mut c, mut os, 14, c.h - 23, [("enter", "open"), ("n", "new"), ("r", "rename"), ("del", "trash"), ("ctrl c x v", "copy, cut, paste"), ("ctrl z", "undo")])
+        let _ = hints(mut c, mut os, 14, c.h - 23, [("enter", "open"), ("ctrl n", "new"), ("f2", "rename"), ("del", "trash"), ("ctrl c x v", "copy, cut, paste"), ("ctrl z", "undo")])
     }
 }
