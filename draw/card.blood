@@ -8,7 +8,7 @@ pub struct Stand { x: f32, foot: f32, away: f32, turn: f32 }
 /// How far the eye is from the screen, in pixels.
 const EYE: f32 = 1100.0
 const ONE: f32 = 65536.0
-/// How much of its height a picture leaves in the floor.
+/// How much of its height a picture leaves in the floor, once it is standing.
 const MIRROR: f32 = 0.42
 
 pub fn Stand.toward(a: Stand, b: Stand, t: f32) -> Stand {
@@ -49,10 +49,13 @@ pub fn Canvas.stand(mut c: Canvas, k: Card, wide: f32, high: f32, s: Stand, alph
     let far = EYE + s.away
     let ratio = k.across.to_f32() / wide
     let half = wide * 0.5
+    let mirror = MIRROR * std.f32.min(s.away / 300.0, 1.0)
     // Turned away from you it loses light.
     let dark = (70.0 * std.f32.abs(sin)).to_u32()
     let line: Vec<u32> = Vec.filled(k.down, 0u32)
+    let strip = Strip { x: c.clip.x, top: c.clip.bottom(), bottom: 0, px: Vec.filled(c.h.to_u64() * STRIP, 0u32) }
     for x in c.clip.x..c.clip.right() {
+        if x - strip.x == STRIP.to_i64() { c.lay(mut strip); strip.x = x }
         let t = (x.to_f32() + 0.5 - mid_x) / EYE
         let along = (t * far - s.x) / (cos - t * sin)
         let deep = far + along * sin
@@ -69,49 +72,107 @@ pub fn Canvas.stand(mut c: Canvas, k: Card, wide: f32, high: f32, s: Stand, alph
         let foot = mid_y + s.foot * EYE / deep
         let tall = high * EYE / deep
         let step = (k.down.to_f32() / tall * ONE).to_i64()
-        c.column(x, foot - tall, foot, line, step, shown)
-        c.sunk(x, foot, tall * MIRROR, line, step, shown)
+        strip.column(c.clip, x, foot - tall, foot, line, step, shown)
+        strip.sunk(c.clip, x, foot, tall * mirror, line, step, shown)
     }
+    c.lay(mut strip)
+}
+
+const STRIP: u64 = 16
+
+/// A few columns side by side, on their way to the canvas. Going down a column of the canvas itself
+/// would miss the cache on every pixel. The top byte of a pixel is how much of it is covered.
+priv struct Strip { x: i64, top: i64, bottom: i64, px: Vec<u32> }
+
+@inline
+@overflow(wrap)
+priv fn covered(color: u32, part: u32) -> u32 { (color & 0xffffff) | std.num.min(part, 255) << 24 }
+
+@overflow(wrap)
+priv fn Canvas.lay(mut c: Canvas, mut s: Strip) {
+    let wide = std.num.min(STRIP, (c.clip.right() - s.x).to_u64())
+    let rb_mask = std.simd.u32x8.splat(0xff00ff)
+    let g_mask = std.simd.u32x8.splat(0xff00)
+    let shift = std.simd.u32x8.splat(8)
+    let top_byte = std.simd.u32x8.splat(24)
+    let half = std.simd.u32x8.splat(7)
+    let whole = std.simd.u32x8.splat(256)
+    for y in s.top..s.bottom {
+        let from = y.to_u64() * STRIP
+        let to = (y * c.w + s.x).to_u64()
+        if wide == STRIP {
+            for i in [0u64, 8] {
+                let over = std.simd.u32x8.load_slice(s.px, from + i)
+                let under = std.simd.u32x8.load_slice(c.px, to + i)
+                let part = over >> top_byte
+                let up = part + (part >> half)
+                let keep = whole - up
+                let rb = ((under & rb_mask) * keep + (over & rb_mask) * up) >> shift
+                let g = ((under & g_mask) * keep + (over & g_mask) * up) >> shift
+                std.simd.u32x8.store_slice((rb & rb_mask) | (g & g_mask), mut c.px, to + i)
+            }
+        } else {
+            for i in 0..wide { let over = s.px[from + i]; let part = over >> 24; c.px[to + i] = mix(c.px[to + i], over, part + (part >> 7)) }
+        }
+        for i in 0..STRIP { s.px[from + i] = 0 }
+    }
+    s.top = c.clip.bottom()
+    s.bottom = 0
 }
 
 // The part above the floor.
 @overflow(wrap)
-priv fn Canvas.column(mut c: Canvas, x: i64, head: f32, foot: f32, line: Vec<u32>, step: i64, shown: u32) {
+priv fn Strip.column(mut s: Strip, clip: Rect, x: i64, head: f32, foot: f32, line: Vec<u32>, step: i64, shown: u32) {
     let first = std.f32.floor(head).to_i64()
-    let last = std.num.min(std.f32.ceil(foot).to_i64(), c.clip.bottom())
+    let last = std.num.min(std.f32.ceil(foot).to_i64(), clip.bottom())
     let v = ((first.to_f32() + 0.5 - head) * step.to_f32()).to_i64() - 32768
     let end = (line.len().to_i64() - 1) << 16
     let y = first
-    if y < c.clip.y { v += (c.clip.y - y) * step; y = c.clip.y }
-    let to = (y * c.w + x).to_u64()
-    let row = c.w.to_u64()
+    if y < clip.y { v += (clip.y - y) * step; y = clip.y }
+    if y >= last { return }
+    s.top = std.num.min(s.top, y)
+    s.bottom = std.num.max(s.bottom, last)
+    let to = y.to_u64() * STRIP + (x - s.x).to_u64()
     while y < last {
+        // Whole pixels, away from both ends.
+        if y > first && shown >= 256 && v >= 0 {
+            let safe = std.num.min(last - 1, y + (end - 1 - v) / step)
+            while y < safe {
+                let i = (v >> 16).to_u64()
+                s.px[to] = 0xff000000 | mix(line[i], line[i + 1], (v >> 8 & 255).to_u32())
+                v += step
+                to += STRIP
+                y += 1
+            }
+        }
         let at = std.num.clamp(v, 0, end - 1)
         let i = (at >> 16).to_u64()
         let color = mix(line[i], line[i + 1], (at >> 8 & 255).to_u32())
         // Only the first and the last pixel are partly covered.
         let part = if y == first { ((1.0 - (head - first.to_f32())) * shown.to_f32()).to_u32() } else if y == last - 1 && y.to_f32() + 1.0 > foot { ((foot - y.to_f32()) * shown.to_f32()).to_u32() } else { shown }
-        c.px[to] = if part >= 256 { color } else { mix(c.px[to], color, part) }
+        s.px[to] = covered(color, part)
         v += step
-        to += row
+        to += STRIP
         y += 1
     }
 }
 
 // Below its foot it stands in the floor upside down, and fades.
 @overflow(wrap)
-priv fn Canvas.sunk(mut c: Canvas, x: i64, foot: f32, deep: f32, line: Vec<u32>, step: i64, shown: u32) {
+priv fn Strip.sunk(mut s: Strip, clip: Rect, x: i64, foot: f32, deep: f32, line: Vec<u32>, step: i64, shown: u32) {
     let first = std.f32.ceil(foot).to_i64()
-    let last = std.num.min((foot + deep).to_i64(), c.clip.bottom())
-    if first < c.clip.y { return }
+    let last = std.num.min((foot + deep).to_i64(), clip.bottom())
+    if first < clip.y || first >= last { return }
+    s.top = std.num.min(s.top, first)
+    s.bottom = std.num.max(s.bottom, last)
     let v = (line.len().to_i64() << 16) - step
     let fade = 256.0 / deep
     for y in first..last {
         let i = (std.num.max(v, 0) >> 16).to_u64()
         let left = ((foot + deep - y.to_f32()) * fade).to_u32()
         let part = shown * (left * left >> 8) * 115 >> 16
-        let to = (y * c.w + x).to_u64()
-        if part > 0 && i < line.len() { c.px[to] = mix(c.px[to], line[i], part) }
+        let to = y.to_u64() * STRIP + (x - s.x).to_u64()
+        if part > 0 && i < line.len() { s.px[to] = covered(line[i], part) }
         v -= step
     }
 }
@@ -140,8 +201,10 @@ test "a card that lies flat is where the window was" {
     c.stand(Card.of(Canvas.new(40, 20, 0xffffff)), 40.0, 20.0, Stand { x: 0.0, foot: 10.0, away: 0.0, turn: 0.0 }, 256)
     assert c.get(31, 31) == 0xffffff && c.get(68, 48) == 0xffffff
     assert c.get(28, 40) == 0 && c.get(71, 40) == 0 && c.get(50, 28) == 0
-    // And a faint reflection under it.
-    assert c.get(50, 51) != 0 && c.get(50, 51) < 0x808080 && c.get(50, 62) == 0
+    assert c.get(50, 51) == 0
+    // Standing further off, it leaves a faint reflection.
+    c.stand(Card.of(Canvas.new(40, 20, 0xffffff)), 40.0, 20.0, Stand { x: 0.0, foot: 10.0, away: 300.0, turn: 0.0 }, 256)
+    assert c.get(50, 52) != 0 && c.get(50, 52) < 0x808080 && c.get(50, 62) == 0
 }
 
 test "a turned card is nearer on one side, and may leave the screen" {
