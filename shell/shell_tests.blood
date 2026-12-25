@@ -59,6 +59,7 @@ test "open finds the tool for the thing" {
         ("open about", "about", ""), ("open a.md", "editor", "/home/a.md"), ("open c", "editor", "/home/c"), ("open b.html", "browser", "/home/b.html"),
         ("open /home", "files", "/home"), ("open a.org/b", "browser", "a.org/b"), ("open browser a.md", "browser", "/home/a.md"),
         ("open browser two words", "browser", "two words"), ("open editor new.txt", "editor", "/home/new.txt"), ("edit new.txt", "editor", "/home/new.txt"),
+        ("files", "files", ""), ("files /home", "files", "/home"), ("editor a.md", "editor", "/home/a.md"), ("browser two words", "browser", "two words"),
     ] {
         let acts = s.run(line, mut fs, known).acts
         assert acts.len() == 1
@@ -90,6 +91,7 @@ test "settings" {
     assert s.run("set wallpaper my cat.PNG", mut fs, facts()).acts.len() == 1
     assert load_settings(fs, boards).wallpaper == "/home/my cat.PNG"
     assert tool_for("/home/my cat.PNG", fs) == "pictures"
+    assert tool_for("/home/heart.STL", fs) == "pictures"
     want.turn("volume", false, boards)
     want.turn("keys", true, boards)
     want.turn("wallpaper", false, boards)

@@ -300,7 +300,11 @@ pub fn Shell.command(mut s: Shell, words: Vec<str>, input: str, piped: bool, mut
         if fs.is_folder(path) { fail vein.Refused { why: "$path: is a folder" } }
         return Reply { text: "", act: .Open { tool: "editor", path } }
     }
-    if words.len() == 1 && facts.tools.contains(name) { return Reply { text: "", act: .Open { tool: name.clone(), path: "" } } }
+    if facts.tools.contains(name) {
+        let all: Vec<str> = ["open"]
+        for w in words { all.push(w.clone()) }
+        return s.command(all, input, piped, mut fs, facts)?
+    }
     if std.text.lower(join(words, 0, " ")) == "blood for the blood god" { return Reply { text: "", act: .Rite } }
     if name == "blood" { return say("${RED}it is already in you.$PLAIN\n") }
     if name == "sudo" { return say("there is no root here. only a heart.\n") }
