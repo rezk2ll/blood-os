@@ -170,6 +170,7 @@ priv fn member(mut a: Asm) {
     a.set(32, .Ax, 0x20)
     a.ltr(.Ax)
     a.lidt(abs(GDT_AT + 0x50))
+    a.store_imm(32, at(.Bx, JOB_STATE), IDLE) // memory keeps its old jobs across a restart
 
     // The timer bounds every sleep, so that a wake-up nobody heard costs a few milliseconds.
     a.set(64, .Si, APIC)
