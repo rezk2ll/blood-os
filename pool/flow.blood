@@ -55,8 +55,9 @@ pub fn Flow.new(high: f32, move bodies: Vec<Body>, count: u64) -> Flow {
         let n = (count.to_f32() * b.r * b.r / whole).to_u64()
         for k in 0..n {
             let r = b.r * std.f32.sqrt((k.to_f32() + 0.5) / n.to_f32())
+            // The same way round as `crown`, or every bead would cross the ball to its place.
             let turn = k.to_f32() * 2.39996
-            beads.push(Bead { x: b.x + r * std.f32.cos(turn), y: b.y + r * std.f32.sin(turn), vx: 0.0, vy: 0.0, ax: 0.0, ay: 0.0, push: 0.0, near: 0.0, body: i.to_u32(), next: 0 })
+            beads.push(Bead { x: b.x + r * std.f32.sin(turn), y: b.y + r * std.f32.cos(turn), vx: 0.0, vy: 0.0, ax: 0.0, ay: 0.0, push: 0.0, near: 0.0, body: i.to_u32(), next: 0 })
         }
     }
     let rows = (high / REACH).to_u64() + 3
