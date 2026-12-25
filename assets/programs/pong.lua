@@ -34,10 +34,10 @@ end
 
 function draw()
   clear(INK)
-  for y = 8, height(), 24 do rect(width() / 2 - 1, y, 2, 12, DRIED) end
+  for y = 14, height(), 26 do bead(width() / 2, y, 3) end
   text(width() / 2 - 70, 10, score, BONE, 48, "heavy")
   text(width() / 2 + 46, 10, theirs, MUTED, 48, "heavy")
-  rect(20, me - 40, 10, 80, BLOOD)
-  rect(width() - 30, it - 40, 10, 80, BONE)
-  if ball then disc(ball.x, ball.y, 8, WET) end
+  vein(25, me - 34, 25, me + 34, 14)
+  vein(width() - 25, it - 34, width() - 25, it + 34, 14)
+  if ball then bead(ball.x, ball.y, 11) end
 end

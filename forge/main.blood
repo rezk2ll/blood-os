@@ -11,9 +11,9 @@ const USAGE: str = "usage: blood run forge -- <command>
   ls [folder]               list files inside the image, from /home on
   put files.. [--to folder] copy files of this machine into the image
   get path [file]           copy a file or a folder out of it"
-const ASSETS: [str; 10] = [
+const ASSETS: [str; 11] = [
     "fonts/openmono.ttf", "fonts/openmono-bold.ttf", "fonts/anton.ttf", "fonts/dejavu-mono.ttf", "fonts/droid-fallback.ttf", "certs/roots.crt",
-    "programs/veins.lua", "programs/pong.lua", "programs/words.lua", "music/artery.mp3",
+    "programs/veins.lua", "programs/pong.lua", "programs/words.lua", "programs/guide.md", "music/artery.mp3",
 ]
 
 pub fn main() -> u8 {

@@ -28,7 +28,7 @@ pub fn Vessel.new(path: str, mut os: Os) -> Vessel needs { Cpu } {
     let v = Vessel {
         path: path.clone(), script: .None, source: [], strokes: [], typed: "", past: [], recall: 0, broken: "", draws: false, ticks: false,
         size: Tool.Lua.size(), mouse: (0, 0), last: os.now, looked: os.now, tidied: os.now,
-        printed: if path == "" { ["${shell.RED}lua${shell.PLAIN}  a sum, say(\"hi\"), play(\"kick\")", "open a .lua file and it runs in a window like this", ""] } else { [] },
+        printed: if path == "" { ["${shell.RED}lua${shell.PLAIN}  a sum, say(\"hi\"), play(\"kick\")", "open a .lua file and it runs in a window like this", "all it can do: /home/programs/guide.md", ""] } else { [] },
     }
     v.start(mut os)
     v
@@ -235,6 +235,8 @@ priv fn lay(s: script.Stroke, mut c: draw.Canvas, mut os: Os) {
         .Disc { x, y, r, color } => c.disc(x, y, std.num.clamp(r, 0.0, 4000.0), color, 256)
         .Drop { x, y, r, color } => c.drop(x, y, std.num.clamp(r, 0.0, 4000.0), color, 256)
         .Line { x0, y0, x1, y1, width, color } => c.line(x0, y0, x1, y1, std.num.clamp(width, 0.5, 1000.0), color, 256)
+        .Vein { x0, y0, x1, y1, from, to } => c.vein(x0, y0, x1, y1, std.num.clamp(from, 0.5, 1000.0) * 0.5, std.num.clamp(to, 0.5, 1000.0) * 0.5)
+        .Bead { x, y, r } => c.ball(x, y, std.num.clamp(r, 0.5, 1000.0))
         .Text { x, y, text, color, size, font } => { let _ = os.type_.text(mut c, font, size, x, y, text, color) }
     }
 }

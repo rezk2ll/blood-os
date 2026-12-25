@@ -6,6 +6,9 @@ pub enum Stroke {
     Disc { x: f32, y: f32, r: f32, color: u32 }
     Drop { x: f32, y: f32, r: f32, color: u32 }
     Line { x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: u32 }
+    /// Round and lit, so without a color. `from` and `to` are widths.
+    Vein { x0: f32, y0: f32, x1: f32, y1: f32, from: f32, to: f32 }
+    Bead { x: f32, y: f32, r: f32 }
     Text { x: i64, y: i64, text: str, color: u32, size: u64, font: u64 }
 }
 
@@ -37,8 +40,8 @@ pub struct Script { vm: lua.Vm, world: World }
 
 pub struct Broken { why: str }
 
-const FUNCTIONS: [str; 20] = [
-    "clear", "rect", "disc", "drop", "line", "text", "width", "height", "mouse", "held",
+const FUNCTIONS: [str; 22] = [
+    "clear", "rect", "disc", "drop", "line", "vein", "bead", "text", "width", "height", "mouse", "held",
     "read", "write", "files", "remove", "say", "play", "open", "close", "now", "clock",
 ]
 
@@ -86,6 +89,14 @@ priv fn World.call(mut w: World, name: str, args: [lua.Value]) -> Vec<lua.Value>
         "rect" => w.strokes.push(.Rect { x: whole(number(args, 0, name)?), y: whole(number(args, 1, name)?), w: whole(number(args, 2, name)?), h: whole(number(args, 3, name)?), color: color(args, 4, name)? })
         "disc" => w.strokes.push(.Disc { x: number(args, 0, name)?.to_f32(), y: number(args, 1, name)?.to_f32(), r: number(args, 2, name)?.to_f32(), color: color(args, 3, name)? })
         "drop" => w.strokes.push(.Drop { x: number(args, 0, name)?.to_f32(), y: number(args, 1, name)?.to_f32(), r: number(args, 2, name)?.to_f32(), color: color(args, 3, name)? })
+        "vein" => {
+            let from = number_or(args, 4, name, 8.0)?
+            w.strokes.push(.Vein {
+                x0: number(args, 0, name)?.to_f32(), y0: number(args, 1, name)?.to_f32(), x1: number(args, 2, name)?.to_f32(), y1: number(args, 3, name)?.to_f32(),
+                from: from.to_f32(), to: number_or(args, 5, name, from)?.to_f32(),
+            })
+        }
+        "bead" => w.strokes.push(.Bead { x: number(args, 0, name)?.to_f32(), y: number(args, 1, name)?.to_f32(), r: number_or(args, 2, name, 8.0)?.to_f32() })
         "line" => w.strokes.push(.Line {
             x0: number(args, 0, name)?.to_f32(), y0: number(args, 1, name)?.to_f32(), x1: number(args, 2, name)?.to_f32(), y1: number(args, 3, name)?.to_f32(),
             color: color(args, 4, name)?, width: number_or(args, 5, name, 2.0)?.to_f32(),

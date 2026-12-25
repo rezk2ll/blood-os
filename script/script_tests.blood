@@ -52,6 +52,10 @@ test "a script draws, asks and is called again" {
     let asked = s.asks()
     assert (if asked[1] is .Say { text } { text.clone() } else { "" }) == "n is 2.5"
     assert s.strokes().len() == 0
+    let _ = s.start("bead(5, 6) vein(1, 2, 3, 4, 10)", mut fs)?
+    let round = s.strokes()
+    assert (if round[0] is .Bead { r, .. } { r } else { 0.0 }) == 8.0
+    assert (if round[1] is .Vein { to, .. } { to } else { 0.0 }) == 10.0
 }
 
 test "a typed line gives its value, and keeps what it sets" {

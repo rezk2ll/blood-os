@@ -225,26 +225,27 @@ pub fn Files.mount() -> Files needs { Cpu } {
 }
 
 priv fn Files.bring_all(mut f: Files) needs { Cpu } {
-    f.bring("programs", ["veins.lua", "pong.lua", "words.lua"])
-    f.bring("music", ["artery.mp3"])
+    f.bring("programs", "programs", ["veins.lua", "pong.lua", "words.lua"])
+    f.bring("guide", "programs", ["guide.md"])
+    f.bring("music", "music", ["artery.mp3"])
     if !f.fs.exists("/state/models") {
-        f.bring("models", [])
+        f.bring("models", "models", [])
         try { f.fs.write("/home/models/heart.stl", draw.Solid.heart(64).stl(), unix_time())? } catch { vein.Refused { why } => log("models: $why") }
         f.sync()
     }
 }
 
 // Once per disk: what was thrown away stays away.
-priv fn Files.bring(mut f: Files, folder: str, names: [str]) needs { Cpu } {
-    if f.fs.exists("/state/$folder") { return }
+priv fn Files.bring(mut f: Files, mark: str, folder: str, names: [str]) needs { Cpu } {
+    if f.fs.exists("/state/$mark") { return }
     let now = unix_time()
     try {
         for path in ["/state", "/home/$folder"] { if !f.fs.exists(path) { f.fs.make_folder(path, now)? } }
         for name in names {
             if !f.fs.exists("/home/$folder/$name") { f.fs.write("/home/$folder/$name", asset("$folder/$name"), now)? }
         }
-        f.fs.write("/state/$folder", b"", now)?
-    } catch { vein.Refused { why } => log("$folder: $why") }
+        f.fs.write("/state/$mark", b"", now)?
+    } catch { vein.Refused { why } => log("$mark: $why") }
     f.sync()
 }
 
