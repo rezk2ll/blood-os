@@ -35,12 +35,13 @@ pub fn Desk.show_bar(mut d: Desk) needs { Cpu } {
     d.canvas.fill(draw.rect(0, BAR - 1, d.screen.w, 1), EDGE)
     d.canvas.bead(20.0, 19.0, 6.0)
     let _ = d.os.type_.text(mut d.canvas, BOLD, 14, 36, 7, "blood os", BONE)
+    let lit = if d.turner.open { d.turner.ids[d.turner.picked] } else { d.focused }
     for id in d.tab_order() {
         let .Some(i) = d.find(id) else { continue }
         let at = d.tab_place(id)
         let hidden = d.windows[i].phase is .Hidden | .Hiding
         let _ = d.os.type_.text(mut d.canvas, MONO, 14, at.x + 15, 7, d.windows[i].tool.name(), if hidden { MUTED } else { BONE })
-        if id == d.focused { d.canvas.fill(draw.rect(at.x + 15, BAR - 3, at.w - 30, 2), BLOOD) }
+        if id == lit { d.canvas.fill(draw.rect(at.x + 15, BAR - 3, at.w - 30, 2), BLOOD) }
     }
     let time = clock_text()
     let wide = d.os.type_.width(BOLD, 14, time)
