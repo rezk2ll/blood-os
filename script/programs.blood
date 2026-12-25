@@ -1,0 +1,116 @@
+namespace script
+
+pub struct Program { name: str, source: str }
+
+/// What a new disk finds in /home/programs.
+pub fn programs() -> Vec<Program> {
+    [Program { name: "veins.lua", source: VEINS }, Program { name: "pong.lua", source: PONG }, Program { name: "words.lua", source: WORDS }]
+}
+
+const VEINS: str = r#"-- Veins that grow from wherever you press. Change a number, save, and watch.
+local tips, lines = {}, {}
+
+local function sprout(x, y, n)
+  for i = 1, n do
+    tips[#tips + 1] = { x = x, y = y, way = i / n * math.pi * 2 + math.random(), wide = 18 }
+  end
+end
+
+function press(x, y)
+  play("drip", 200 + y)
+  sprout(x, y, 5)
+end
+
+function key(k)
+  if k == "space" then tips, lines = {}, {} end
+end
+
+function tick(dt)
+  if #lines == 0 and #tips == 0 then sprout(width() / 2, height() / 2, 7) end
+  local alive = {}
+  for _, t in ipairs(tips) do
+    t.way = t.way + (math.random() - 0.5) * 0.7
+    local x, y = t.x + math.cos(t.way) * 9, t.y + math.sin(t.way) * 9
+    lines[#lines + 1] = { t.x, t.y, x, y, t.wide }
+    t.x, t.y, t.wide = x, y, t.wide * 0.97
+    if t.wide > 1.6 then alive[#alive + 1] = t end
+    if t.wide > 4 and math.random() < 0.05 then
+      alive[#alive + 1] = { x = x, y = y, way = t.way + 0.8, wide = t.wide * 0.7 }
+    end
+  end
+  tips = alive
+  while #lines > 4000 do table.remove(lines, 1) end
+end
+
+function draw()
+  clear(INK)
+  for _, l in ipairs(lines) do
+    vein(l[1], l[2], l[3], l[4], l[5], l[5] * 0.97)
+  end
+  for _, t in ipairs(tips) do bead(t.x, t.y, t.wide * 0.8) end
+  text(16, 12, "press anywhere. space cleans up", MUTED, 13)
+end
+"#
+
+const PONG: str = r#"-- Up and down to move. The machine is good, not perfect.
+local me, it, score, theirs = 200, 200, 0, 0
+local ball
+
+local function serve(way)
+  ball = { x = width() / 2, y = height() / 2, vx = 300 * way, vy = math.random(-160, 160) }
+end
+
+local function paddle(y, by)
+  return math.max(50, math.min(height() - 50, y + by))
+end
+
+function tick(dt)
+  if not ball then serve(1) end
+  if held("up") then me = paddle(me, -420 * dt) end
+  if held("down") then me = paddle(me, 420 * dt) end
+  local want = math.max(-270 * dt, math.min(270 * dt, ball.y - it))
+  it = paddle(it, want)
+
+  ball.x, ball.y = ball.x + ball.vx * dt, ball.y + ball.vy * dt
+  if ball.y < 10 then ball.y, ball.vy = 10, math.abs(ball.vy) end
+  if ball.y > height() - 10 then ball.y, ball.vy = height() - 10, -math.abs(ball.vy) end
+
+  local function bounce(y, way)
+    ball.vx = way * math.min(math.abs(ball.vx) * 1.06, 900)
+    ball.vy = ball.vy + (ball.y - y) * 5
+    play("kick")
+  end
+  if ball.vx < 0 and ball.x < 36 and ball.x > 14 and math.abs(ball.y - me) < 50 then bounce(me, 1) end
+  if ball.vx > 0 and ball.x > width() - 36 and ball.x < width() - 14 and math.abs(ball.y - it) < 50 then bounce(it, -1) end
+  if ball.x < -20 then theirs = theirs + 1 play("choir", 90) serve(-1) end
+  if ball.x > width() + 20 then score = score + 1 play("clap") serve(1) end
+end
+
+function draw()
+  clear(INK)
+  for y = 14, height(), 26 do bead(width() / 2, y, 3) end
+  text(width() / 2 - 70, 10, score, BONE, 48, "heavy")
+  text(width() / 2 + 46, 10, theirs, MUTED, 48, "heavy")
+  vein(25, me - 34, 25, me + 34, 14)
+  vein(width() - 25, it - 34, width() - 25, it + 34, 14)
+  if ball then bead(ball.x, ball.y, 11) end
+end
+"#
+
+const WORDS: str = r#"-- The words a text leans on. In the terminal: lua words.lua /home/readme.md
+local text = input or arg[1] and read(arg[1]) or read("/home/readme.md")
+if not text then error("no such file: " .. tostring(arg[1])) end
+
+local seen, all = {}, {}
+for word in text:lower():gmatch("%a+") do
+  if not seen[word] then all[#all + 1] = word end
+  seen[word] = (seen[word] or 0) + 1
+end
+table.sort(all, function(a, b)
+  if seen[a] == seen[b] then return a < b end
+  return seen[a] > seen[b]
+end)
+for i = 1, math.min(10, #all) do
+  print(string.format("%3d  %-12s %s", seen[all[i]], all[i], ('#'):rep(seen[all[i]])))
+end
+"#

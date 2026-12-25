@@ -67,6 +67,20 @@ test "a typed line gives its value, and keeps what it sets" {
     assert s.say("arg[2]", mut fs)? == "b"
 }
 
+test "the programs a new disk gets run" {
+    for p in programs() {
+        let fs = files()
+        fs.write("/home/readme.md", "blood is blood", 0)?
+        let s = Script.new("/home", 1)?
+        s.see(0, 16, (800, 600), (0, 0))
+        s.set("arg", list([]))?
+        let _ = s.start(p.source, mut fs)?
+        if p.name == "words.lua" { assert s.printed()[0].contains("blood"); continue }
+        for _ in 0..30 { s.call("tick", [real(0.016)], mut fs)?; s.call("draw", [], mut fs)? }
+        assert s.strokes().len() > 20
+    }
+}
+
 test "print, held keys and the end of patience" {
     let fs = files()
     let s = Script.new("/home", 1)?
