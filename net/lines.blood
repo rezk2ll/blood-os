@@ -27,6 +27,7 @@ pub fn Stack.call_id(mut s: Stack, id: u64) {
 
 /// Moves every request along and starts those there is room for.
 pub fn Stack.work(mut s: Stack) {
+    s.let_go()
     s.press_on()
     for i in 0..s.aside.len() { s.trade(i); s.press_on() }
     s.aside.retain({ j => j.stage != .Idle })
@@ -45,6 +46,7 @@ pub fn Stack.free_port(mut s: Stack) -> u32 {
         let port = 49152 + s.random() % 16000
         let taken = false
         for j in s.aside { if j.port == port { taken = true } }
+        for j in s.kept { if j.port == port { taken = true } }
         if !taken { return port }
     }
 }

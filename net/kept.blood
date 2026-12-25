@@ -1,0 +1,81 @@
+namespace net
+
+/// How many connections stay open with nothing to do, and for how long. Servers hang up after a few seconds anyway.
+const KEPT: u64 = 6
+const KEPT_MS: u64 = 8000
+
+/// Leaves the connection of the job open for whoever asks the same server next.
+pub fn Stack.rest(mut s: Stack) {
+    if s.kept.len() >= KEPT { s.shut(0) }
+    let k = Job.none()
+    k.url = s.job.url.clone()
+    k.server = s.job.server
+    k.port = s.job.port
+    k.next = s.job.next
+    k.expect = s.job.expect
+    k.since = s.now
+    k.talk = s.job.talk
+    s.job.talk = 0
+    s.kept.push(move k)
+}
+
+/// Closes a connection that rests.
+pub fn Stack.shut(mut s: Stack, i: u64) {
+    let .Some(k) = s.kept.try_remove(i) else { return }
+    let held = std.mem.replace(mut s.job, move k)
+    s.send_tcp(RST | ACK, [])
+    s.clear_job()
+    s.job = move held
+}
+
+/// Asks over a connection that rests. False when there is none to that server.
+pub fn Stack.resume(mut s: Stack) -> bool {
+    // A form must not be sent twice, and on an old connection there is no telling whether it arrived.
+    if s.job.ping || s.job.form is .Some(_) { return false }
+    for i in 0..s.kept.len() {
+        let u = s.kept[i].url.clone()
+        if u.host != s.job.url.host || u.port != s.job.url.port || u.secure != s.job.url.secure { continue }
+        let .Some(k) = s.kept.try_remove(i) else { return false }
+        s.job.server = k.server
+        s.job.port = k.port
+        s.job.next = k.next
+        s.job.expect = k.expect
+        s.job.talk = k.talk
+        s.job.again = true
+        s.job.stage = .Read
+        s.write_request()
+        if u.secure { s.seal_request() } else { let request = s.job.request.clone(); s.say(request) }
+        return true
+    }
+    false
+}
+
+/// Starts the job over when the server had left the connection it was asked on. False when that is not what went wrong.
+pub fn Stack.afresh(mut s: Stack) -> bool {
+    if !s.job.again || s.job.data.len() > 0 { return false }
+    let (id, hops, known, url) = (s.job.id, s.job.hops, s.job.known, s.job.url.clone())
+    s.clear_job()
+    // What else rests at that server has most likely been left as well.
+    let i = s.kept.len()
+    while i > 0 { i -= 1; if s.kept[i].url.host == url.host { s.shut(i) } }
+    s.job.id = id
+    s.job.hops = hops
+    s.job.known = known
+    s.job.url = move url
+    s.look_up()
+    true
+}
+
+/// Whether this belongs to a connection that rests. Whatever the server says there ends it.
+pub fn Stack.murmur(mut s: Stack, from: u32, t: [u8]) -> bool {
+    for i in 0..s.kept.len() {
+        if s.kept[i].port != at16(t, 2) || s.kept[i].server != from || s.kept[i].url.port != at16(t, 0) { continue }
+        if at16(t, 12) & (FIN | RST) != 0 || t.len > (at16(t, 12) >> 12).to_u64() * 4 { s.shut(i) }
+        return true
+    }
+    false
+}
+
+pub fn Stack.let_go(mut s: Stack) {
+    while s.kept.len() > 0 && s.now > s.kept[0].since + KEPT_MS { s.shut(0) }
+}

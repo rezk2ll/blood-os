@@ -180,6 +180,77 @@ test "requests run side by side" {
     assert s.job.stage == .Idle && s.aside.len() == 0
 }
 
+priv fn asked_last(s: Stack) -> str { std.text.from_utf8_lossy(part(last_body(s), 20, 2000)) }
+
+// Leaves the stack with one connection that rests.
+priv fn rested() -> (Stack, Peer) {
+    let (s, p) = online()
+    let id = s.fetch("10.0.2.2/one") ?? 0
+    s.tick(20)
+    serve(mut s, mut p, 100, SYN | ACK, "")
+    serve(mut s, mut p, 101, ACK, "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\none")
+    assert s.take(id) is .Some(_)
+    assert s.kept.len() == 1 && s.job.stage == .Idle
+    (s, p)
+}
+
+test "the next request takes the same connection" {
+    let (s, p) = rested()
+    let id = s.fetch("10.0.2.2/two") ?? 0
+    s.tick(30)
+    assert asked_last(s).starts_with("GET /two HTTP/1.1\r\n")
+    assert s.kept.len() == 0
+    let seq = s.job.expect
+    serve(mut s, mut p, seq, ACK, "HTTP/1.1 200 OK\r\nConnection: Close\r\nContent-Length: 3\r\n\r\ntwo")
+    let .Some(a) = s.take(id) else { assert false; return }
+    assert std.text.from_utf8_lossy(a.body) == "two"
+    assert s.kept.len() == 0
+}
+
+test "a connection the server left is replaced" {
+    for flags in [RST, FIN | ACK] {
+        let (s, p) = rested()
+        let id = s.fetch("10.0.2.2/two") ?? 0
+        s.tick(30)
+        let seq = s.job.expect
+        serve(mut s, mut p, seq, flags, "")
+        assert s.take(id) is .None
+        assert s.job.stage == .Connect
+        serve(mut s, mut p, 500, SYN | ACK, "")
+        assert asked_last(s).starts_with("GET /two ")
+        serve(mut s, mut p, 501, ACK, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\ntwo\r\n0\r\n\r\n")
+        let .Some(a) = s.take(id) else { assert false; return }
+        assert a.ok && a.id == id && std.text.from_utf8_lossy(a.body) == "two"
+        assert s.kept.len() == 1
+    }
+}
+
+test "forms and other servers get a connection of their own" {
+    let (s, _) = rested()
+    let _ = s.post("10.0.2.2/find", "q=1", false) ?? 0
+    s.tick(30)
+    assert s.job.stage == .Connect && s.kept.len() == 1
+    let _ = s.fetch("10.0.2.2:81/") ?? 0
+    s.tick(40)
+    assert s.kept.len() == 1 && s.aside.len() == 1
+}
+
+test "a connection does not rest for ever" {
+    let (s, _) = rested()
+    s.tick(20 + KEPT_MS)
+    assert s.kept.len() == 1
+    s.tick(30 + KEPT_MS)
+    assert s.kept.len() == 0
+    let (t, p) = rested()
+    let k = t.kept[0].clone()
+    p.stack.job.port = k.url.port
+    p.stack.job.url.port = k.port
+    p.stack.job.server = t.ip
+    p.stack.send_at(FIN | ACK, k.expect, [])
+    give(mut t, mut p)
+    assert t.kept.len() == 0
+}
+
 test "it remembers where a host is" {
     let (s, _) = online()
     s.note_name("blood.test", 0x01020304, 9999)

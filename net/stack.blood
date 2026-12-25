@@ -24,6 +24,8 @@ pub struct Stack {
     queue: Vec<Ask>
     job: Job
     aside: Vec<Job>
+    /// Connections left open after an answer, the oldest first.
+    kept: Vec<Job>
     names: Vec<Known>
     asked: u64
     /// Seconds between 1970 and the moment `now` was 0.
@@ -38,7 +40,7 @@ pub struct Stack {
 pub fn Stack.new(mac: [u8], seed: u32) -> Stack {
     Stack {
         mac: mac.to_vec(), ip: 0, mask: 0, router: 0, dns: 0, out: [], answers: [], now: 0, received: 0, sent: 0, seed: seed | 1,
-        neighbours: [], parked: [], offer: (0, 0), ask_at: 0, queue: [], job: Job.none(), aside: [], names: [], asked: 0,
+        neighbours: [], parked: [], offer: (0, 0), ask_at: 0, queue: [], job: Job.none(), aside: [], kept: [], names: [], asked: 0,
         epoch: 0, pool: [0; 32], stirred: false, pem: [], roots: .None, jar: Jar.new(),
     }
 }

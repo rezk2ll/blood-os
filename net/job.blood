@@ -38,6 +38,8 @@ priv struct Job {
     sealed: std.bytes.Bytes
     goodbye: bool
     trouble: str
+    /// It was asked on a connection that had rested, which the server may have left.
+    again: bool
 }
 
 const MOST: u64 = 8388608
@@ -52,7 +54,7 @@ const ACK: u32 = 16
 pub fn Job.none() -> Job {
     Job {
         id: 0, stage: .Idle, ping: false, url: Url { secure: false, host: "", port: 80, path: "/" }, form: .None, known: false, server: 0, since: 0, tries: 0, hops: 0, port: 0,
-        first: 0, next: 0, unheard: [], expect: 0, request: [], data: [], need: 0, talk: 0, sealed: std.bytes.Bytes.new(), goodbye: false, trouble: "",
+        first: 0, next: 0, unheard: [], expect: 0, request: [], data: [], need: 0, talk: 0, sealed: std.bytes.Bytes.new(), goodbye: false, trouble: "", again: false,
     }
 }
 
@@ -99,6 +101,7 @@ pub fn Stack.progress(s: Stack, id: u64) -> u64 {
 }
 
 pub fn Stack.finish(mut s: Stack, ok: bool, note: str, kind: str, move body: Vec<u8>) {
+    if !ok && s.afresh() { return }
     s.answers.push(Answer { id: s.job.id, ok, note: note.clone(), url: s.job.url.show(), kind: kind.clone(), body: move body })
     s.clear_job()
 }
@@ -168,6 +171,7 @@ pub fn Stack.again(mut s: Stack) {
 }
 
 pub fn Stack.look_up(mut s: Stack) {
+    if s.resume() { return }
     s.job.port = s.free_port()
     let host = s.job.url.host.clone()
     if read_ip(host) is .Some(ip) { s.found(ip) } else if s.recall(host) is .Some(ip) { s.found(ip) } else { s.enter(.Resolve) }
@@ -176,20 +180,24 @@ pub fn Stack.look_up(mut s: Stack) {
 pub fn Stack.found(mut s: Stack, ip: u32) {
     s.job.server = ip
     if s.job.ping { s.enter(.Echo); return }
+    s.write_request()
+    s.job.first = s.random()
+    s.job.next = s.job.first
+    s.enter(.Connect)
+}
+
+pub fn Stack.write_request(mut s: Stack) {
     let u = s.job.url.clone()
     let place = if u.port == u.usual_port() { u.host.clone() } else { "${u.host}:${u.port}" }
     s.job.request.clear()
     let form = s.job.form.clone()
-    s.job.request.push_str("${if form is .None { "GET" } else { "POST" }} ${u.path} HTTP/1.1\r\nHost: $place\r\nUser-Agent: blood-os\r\nAccept: */*\r\nAccept-Encoding: gzip\r\nConnection: close\r\n")
+    s.job.request.push_str("${if form is .None { "GET" } else { "POST" }} ${u.path} HTTP/1.1\r\nHost: $place\r\nUser-Agent: blood-os\r\nAccept: */*\r\nAccept-Encoding: gzip\r\n")
     let told = if s.job.known { s.jar.tell(u, s.epoch + s.now / 1000) } else { "" }
     if told != "" { s.job.request.push_str("Cookie: $told\r\n") }
     if form is .Some(f) {
         s.job.request.push_str("Content-Type: application/x-www-form-urlencoded\r\nContent-Length: ${f.len()}\r\n\r\n")
         s.job.request.push_str(f)
     } else { s.job.request.push_str("\r\n") }
-    s.job.first = s.random()
-    s.job.next = s.job.first
-    s.enter(.Connect)
 }
 
 pub fn Stack.send_query(mut s: Stack) {
@@ -282,6 +290,7 @@ pub fn Stack.send_at(mut s: Stack, flags: u32, seq: u32, body: [u8]) {
 }
 
 pub fn Stack.segment(mut s: Stack, from: u32, t: Vec<u8>) {
+    if s.murmur(from, t) { return }
     s.call_up(at16(t, 2))
     if from != s.job.server || at16(t, 2) != s.job.port || at16(t, 0) != s.job.url.port { return }
     let flags = at16(t, 12) & 63
@@ -338,7 +347,8 @@ pub fn Stack.answered(mut s: Stack, over: bool) {
             if over || s.job.trouble != "" { s.hang_up_with(if s.job.trouble != "" { s.job.trouble.clone() } else { "the answer was cut short" }) }
         }
         .Whole { reply } => {
-            if !over { s.send_tcp(RST | ACK, []) }
+            let quiet = !over && !s.job.goodbye && s.job.trouble == "" && s.job.unheard.len() == 0 && s.job.sealed.view_of().len == 0
+            if reply.stays && quiet { s.rest() } else if !over { s.send_tcp(RST | ACK, []) }
             if s.job.known { for line in reply.cookies { s.jar.keep(s.job.url, line, s.epoch + s.now / 1000) } }
             if reply.status.starts_with("3") && reply.moved != "" && s.job.hops < 5 {
                 // Only these two ask for the form again; after any other the answer is fetched.
