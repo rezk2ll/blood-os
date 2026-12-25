@@ -34,7 +34,7 @@ blood run forge -- get mine/notes
 - `files`: previews, copy and paste, and a trash you can undo from.
 - `pictures`: PNG, JPEG, GIF, SVG, WebP, BMP and QOI. Any of them can be the wallpaper.
 - `music`: MP3 and WAV, with liquid that moves to the sound. The wallpaper joins in.
-- `planner`: a calendar with reminders. `plan friday 9:30 call home` works from the terminal too.
+- `planner`: a calendar with reminders. `plan friday 9:30 call home` and `remind 10m tea` work from the terminal too.
 - `lua`: write a program in the editor and run it in a window, with drawing and sound.
 - `drums`, `bath` and `leech`: a drum machine, a tank to pour blood into, and a snake that drinks.
 - `vitals` and `settings`: frame times and memory, then sound, keyboard, time zone, wallpaper and screen size.

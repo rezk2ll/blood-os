@@ -136,6 +136,40 @@ pub fn Planner.due(p: Planner, from: u64, to: u64) -> Vec<str> {
     out
 }
 
+/// The minutes in "10m", "2h", "1h30m" or a bare "10".
+pub fn read_span(word: str) -> Option<u64> {
+    let (total, n) = (0u64, 0u64)
+    let open = false
+    for i in 0..word.len() {
+        let c = word.byte(i)
+        if c >= '0' && c <= '9' && n < 10000 { n = n * 10 + (c - 48).to_u64(); open = true; continue }
+        if !open || !(c == 'h' || c == 'm') { return .None }
+        total += n * if c == 'h' { 60 } else { 1 }
+        n = 0
+        open = false
+    }
+    if total + n == 0 { .None } else { .Some(total + n) }
+}
+
+/// The `remind` command: a chore that falls due after a while, or at the next time a clock shows it.
+priv fn remind(words: Vec<str>, mut fs: vein.Vein, facts: Facts) -> str fails { vein.Refused } {
+    let usage = "usage: remind 10m or 9:30, then of what"
+    if words.len() < 2 || facts.date.len() < 19 { fail vein.Refused { why: usage } }
+    let here = read_minute(facts.date[11..16]) ?? 0
+    let when: u64 = 0
+    if read_minute(words[1]) is .Some(at) { when = at + if at > here { 0 } else { 1440 } } else {
+        let span = read_span(words[1]) ?? fail vein.Refused { why: usage }
+        // A chore falls due on a whole minute, so go to the nearest.
+        let half = (facts.date[17..19].clone().parse_u64() ?? 0) / 30
+        when = here + span + half
+    }
+    let what = join(words, 2, " ")
+    let p = load_planner(fs)
+    p.chores.push(Chore { day: facts.today + when / 1440, at: .Some(when % 1440), done: false, text: if what == "" { "time is up" } else { what } })
+    p.save(mut fs, facts.now)?
+    "$RED${minute_text(when % 1440)}$PLAIN${if when < 1440 { "" } else { " ${WEEKDAYS[weekday(facts.today + when / 1440)]}" }}\n"
+}
+
 /// The `plan` command: alone it lists what lies ahead, with words it adds a chore.
 priv fn plan(words: Vec<str>, mut fs: vein.Vein, now: u64, today: u64) -> str fails { vein.Refused } {
     let p = load_planner(fs)

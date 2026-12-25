@@ -1,13 +1,13 @@
 namespace shell
 
-pub const COMMANDS: [(str, str); 48] = [
+pub const COMMANDS: [(str, str); 49] = [
     ("help", "list the commands"), ("ls", "list a folder"), ("cd", "go to a folder"), ("pwd", "print the current folder"),
     ("cat", "print files"), ("echo", "print words"), ("touch", "make an empty file"), ("mkdir", "make folders"),
     ("rm", "remove files and folders"), ("mv", "move or rename"), ("cp", "copy a file or a folder"), ("tree", "a folder and all below"),
     ("find", "paths holding a word"), ("grep", "lines holding a word"), ("head", "first lines"), ("tail", "last lines"),
     ("wc", "count lines, words, bytes"), ("sort", "sort lines"), ("uniq", "drop repeated lines"), ("rev", "reverse each line"),
     ("upper", "to upper case"), ("lower", "to lower case"), ("hex", "bytes of a file"), ("seq", "count up to a number"),
-    ("calc", "arithmetic"), ("date", "day and time"), ("plan", "the week ahead, or plan friday 9:30 call home"), ("uptime", "time since the last boot"), ("mem", "memory in use"),
+    ("calc", "arithmetic"), ("date", "day and time"), ("plan", "the week ahead, or plan friday 9:30 call home"), ("remind", "a notice later, like remind 10m tea"),("uptime", "time since the last boot"), ("mem", "memory in use"),
     ("df", "disk space"), ("pulse", "the machine at a glance"), ("history", "earlier lines"), ("clear", "clear the screen"),
     ("open", "a tool, a file or an address"), ("edit", "edit a file"), ("set", "volume, keyboard, time zone, wallpaper, screen"), ("say", "show a notice"),
     ("spell", "write a word with the wallpaper"), ("exit", "close the terminal"), ("reboot", "restart"), ("shutdown", "power off"),
@@ -216,6 +216,7 @@ pub fn Shell.command(mut s: Shell, words: Vec<str>, input: str, piped: bool, mut
     if name == "calc" { return say("${calculate(join(words, 1, " "))?}\n") }
     if name == "date" { return say("${facts.date}\n") }
     if name == "plan" { return say(plan(words, mut fs, facts.now, facts.today)?) }
+    if name == "remind" { return say(remind(words, mut fs, facts)?) }
     if name == "uptime" { return say("${facts.uptime}\n") }
     if name == "mem" { return say("${facts.memory}\n") }
     if name == "df" {
