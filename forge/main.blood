@@ -126,6 +126,12 @@ priv fn disk_image(k: Kernel, bundle: [u8]) -> Vec<u8> fails { TooBig, Undefined
     out.view_of().to_vec()
 }
 
+priv fn has_gtk() -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("qemu-system-x86_64")
+    for a in ["-display", "help"] { std.sys.arg(mut cmd, a.clone()) }
+    "${std.sys.Process.run_status(cmd)?.stdout}".contains("gtk")
+}
+
 priv fn boot(window: bool) needs { std.sys.Process } fails { ToolFailed, std.sys.IoError } {
     let args: Vec<str> = [
         // QEMU takes the first accelerator that works.
@@ -136,5 +142,7 @@ priv fn boot(window: bool) needs { std.sys.Process } fails { ToolFailed, std.sys
         "-serial", "file:build/serial.log",
     ]
     if !window { for a in ["-no-reboot", "-display", "none"] { args.push(a.clone()) } }
+    // Over the window the keyboard belongs to the machine, or the Super key would never arrive.
+    if window && has_gtk()? { for a in ["-display", "gtk,grab-on-hover=on"] { args.push(a.clone()) } }
     tool("qemu-system-x86_64", args)?
 }
