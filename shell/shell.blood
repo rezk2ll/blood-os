@@ -129,7 +129,8 @@ pub fn Shell.line(mut s: Shell, line: str, mut out: Outcome, mut fs: vein.Vein, 
         match t {
             .Word { text: word, glob } => {
                 if want_file { stages[last].into = word.clone(); want_file = false; continue }
-                if glob { for w in s.expand(word, fs) { stages[last].words.push(w.clone()) } } else { stages[last].words.push(word.clone()) }
+                let sum = stages[last].words.len() > 0 && stages[last].words[0] == "calc"
+                if glob && !sum { for w in s.expand(word, fs) { stages[last].words.push(w.clone()) } } else { stages[last].words.push(word.clone()) }
             }
             .Pipe => stages.push(Stage { words: [], into: "", onto: false })
             .Into => want_file = true
