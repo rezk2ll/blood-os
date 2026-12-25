@@ -8,7 +8,9 @@ A desktop operating system written from scratch in [Blood](https://blood-lang.or
 
 ## Try it
 
-Download `bloodos.zip` from the [latest release](https://github.com/rezk2ll/blood-os/releases/latest). It holds a disk image that is ready to boot. You need QEMU and a CPU with AVX2.
+The liquid, the artery and the heart also run in your browser, at [ferjani.dev/blood-os](https://ferjani.dev/blood-os).
+
+For the whole system, download `bloodos.zip` from the [latest release](https://github.com/rezk2ll/blood-os/releases/latest). It holds a disk image that is ready to boot. You need QEMU and a CPU with AVX2.
 
 ```sh
 unzip bloodos.zip
@@ -81,6 +83,7 @@ What does not touch hardware is a package of its own, tested on your machine:
 - on screen: `draw` (shapes, light, text), `pool` (the liquid), `eye` (pictures), `page` (HTML, Markdown and news feeds)
 - files and input: `vein` (the filesystem), `pen` (editing), `hand` (keyboard layouts)
 - the rest: `shell`, `script` (Lua), `sound`, `song` (MP3 and WAV), `net`
+- outside the system: `web` (the liquid, the artery and the heart, built for the browser)
 
 Everything shares one address space. Blood checks bounds and ownership, and that is all the isolation there is.
 
