@@ -155,8 +155,7 @@ priv fn Finder.enter(mut f: Finder, mut os: Os) {
     if f.picked >= all.len() { return }
     let path = vein.resolve(f.folder, all[f.picked].name)
     if all[f.picked].folder { f.folder = path; f.picked = 0; f.top = 0; return }
-    let name = shell.tool_for(path, os.files.fs)
-    for known in TOOLS { if known.name() == name { os.requests.push(.Open { tool: known, path: path.clone() }) } }
+    os.requests.push(.Open { tool: tool_of(path, os.files.fs), path })
 }
 
 priv fn Finder.up(mut f: Finder) { f.folder = vein.parent(f.folder); f.picked = 0; f.top = 0 }

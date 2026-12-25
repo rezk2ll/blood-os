@@ -93,6 +93,19 @@ test "copies" {
     assert v.free_path("/a") == "/a 2"
 }
 
+test "search" {
+    let v = Vein.format(4096)
+    for folder in ["/home", "/home/work", "/other"] { v.make_folder(folder, 0)? }
+    v.write("/home/work/old plan.md", b"", 5)?
+    v.write("/home/Plan.md", b"", 2)?
+    v.write("/home/plans.md", b"", 9)?
+    v.write("/other/plan.md", b"", 9)?
+    let hits = v.search("/home", "PLAN", 9)
+    assert hits.len() == 3
+    assert hits[0] == "/home/plans.md" && hits[1] == "/home/Plan.md" && hits[2] == "/home/work/old plan.md"
+    assert v.search("/home", "plan", 1).len() == 1 && v.search("/home", "work", 9).len() == 1
+}
+
 test "paths" {
     assert resolve("/home", "../etc/./x//y") == "/etc/x/y"
     assert resolve("/", "..") == "/"

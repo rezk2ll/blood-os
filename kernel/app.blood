@@ -87,6 +87,13 @@ pub enum Tool { Terminal, Files, Editor, Browser, Pictures, Planner, Drums, Bath
 
 const TOOLS: [Tool; 13] = [.Terminal, .Files, .Editor, .Browser, .Pictures, .Planner, .Lua, .Drums, .Bath, .Leech, .Vitals, .Settings, .About]
 
+/// The tool that shows what is at this path.
+pub fn tool_of(path: str, fs: vein.Vein) -> Tool {
+    let name = shell.tool_for(path, fs)
+    for t in TOOLS { if t.name() == name { return t } }
+    .Editor
+}
+
 pub fn Tool.name(t: Tool) -> str {
     match t {
         .Terminal => "terminal"

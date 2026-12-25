@@ -204,13 +204,22 @@ pub fn Desk.key(mut d: Desk, press: KeyPress) needs { Cpu } {
         return
     }
     if d.drawer.open && press.down {
-        if d.drawer.key(press, d.os.now) is .Some(tool) { d.open(tool, "") }
+        let choice = d.drawer.key(press, d.os.now, d.os.files.fs)
+        d.take(move choice)
         return
     }
     let .Some(top) = d.top() else { return }
     if press.down && press.alt && press.key is .F { n: 4 } { d.close(top); return }
     if press.down && press.key is .F { n: 11 } { d.toggle_full(top); return }
     d.windows[top].send(.Type { press }, mut d.os)
+}
+
+priv fn Desk.take(mut d: Desk, move choice: Option<Choice>) needs { Cpu } {
+    match move choice {
+        .Some(.Open { tool, path }) => d.open(tool, path)
+        .Some(.Copy { text }) => { d.os.clip = text.clone(); d.os.requests.push(.Say { text: "Copied $text" }) }
+        .None => {}
+    }
 }
 
 pub fn Desk.pointer_moved(mut d: Desk, dx: i64, dy: i64, left: bool, right: bool, wheel: i64) needs { Cpu } {
@@ -249,7 +258,8 @@ priv fn Desk.pressed(mut d: Desk, x: i64, y: i64) needs { Cpu } {
     }
     if y < BAR { d.bar_pressed(x); return }
     if d.drawer.open {
-        if d.drawer.hit(x, y) is .Some(tool) { d.open(tool, "") }
+        let choice = d.drawer.hit(x, y, d.os.files.fs)
+        d.take(move choice)
         d.drawer.toggle(d.os.now)
         return
     }

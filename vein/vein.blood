@@ -248,6 +248,22 @@ pub fn Vein.list(v: Vein, folder: str) -> Vec<Entry> {
     out
 }
 
+/// Paths below `folder` whose last part holds `word` in either case. Names that start with it come
+/// first, and of two alike the one changed last.
+pub fn Vein.search(v: Vein, folder: str, word: str, most: u64) -> Vec<str> {
+    let low = std.text.lower(word)
+    let hits: Vec<(u64, u64, str)> = []
+    for n in v.nodes {
+        if !n.path.starts_with("$folder/") { continue }
+        let name = std.text.lower(base_name(n.path))
+        if name.contains(low) { hits.push((if name.starts_with(low) { 0 } else { 1 }, 0xffffffffffff - std.num.min(n.changed, 0xffffffffffff), n.path.clone())) }
+    }
+    hits.sort()
+    let out: Vec<str> = []
+    for h in hits { if out.len() < most { out.push(h.2.clone()) } }
+    out
+}
+
 priv fn Vein.allow(v: Vein, path: str) fails { Refused } {
     if path.len() > PATH_MAX { fail Refused { why: "that path is too long" } }
     if !v.is_folder(parent(path)) { fail Refused { why: "${parent(path)}: no such folder" } }
