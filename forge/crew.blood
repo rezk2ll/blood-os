@@ -26,6 +26,8 @@ const JOB_OUTPUT: i64 = 0x118
 const BLOCK_IRQ_STACK: u64 = 0x4000
 const BLOCK_FAULT_STACK: u64 = 0x8000
 const BLOCK_THREAD: u64 = 0x1f000
+/// How far past the end of the heap memory is touched before anyone asks for it.
+const WARM_AHEAD: u64 = 64 << 20
 
 // What a core is doing. Bit 0 is set while it has a job.
 const IDLE: u64 = 0
@@ -182,13 +184,40 @@ priv fn member(mut a: Asm) {
     a.alu_mem(.Add, 32, abs(CPU_DATA + CREW_READY), 1)
 
     a.label("crew_idle")
+    a.call("warm_page")
     a.cli()
     a.load(32, .Ax, at(.Bx, JOB_STATE))
     a.alu_imm(.And, 32, .Ax, 1)
     a.jump_if(.Ne, "crew_work")
     a.sti()
+    a.test(32, .Dx, .Dx)
+    a.jump_if(.Ne, "crew_idle")
     a.hlt()
     a.jump("crew_idle")
+
+    // A virtual machine finds memory for its guest at the first touch, which can take milliseconds.
+    // Cores with nothing to do go ahead of the heap, so that no window waits for that. Leaves 0 in
+    // edx when there was nothing left to touch, and changes rax besides.
+    entry(mut a, "warm_page")
+    a.load(64, .Dx, abs(CPU_DATA + HEAP_NEXT))
+    a.alu_imm(.Add, 64, .Dx, WARM_AHEAD)
+    a.load(64, .Ax, abs(CPU_DATA + HEAP_END))
+    a.alu_imm(.Sub, 64, .Ax, 0x10000) // the cores may overshoot by a page each
+    a.alu(.Cmp, 64, .Dx, .Ax)
+    a.jump_if(.Be, "warm_until")
+    a.mov(64, .Dx, .Ax)
+    a.label("warm_until")
+    a.alu_load(.Cmp, 64, .Dx, abs(CPU_DATA + HEAP_WARM))
+    a.set(32, .Dx, 0)
+    a.jump_if(.Be, "warm_enough")
+    a.set(32, .Dx, 0x1000)
+    lock(mut a)
+    a.bytes(b"\x48\x0f\xc1\x14\x25") // xadd [disp32], rdx
+    a.dword(CPU_DATA + HEAP_WARM)
+    lock(mut a)
+    a.alu_mem(.Add, 32, at(.Dx, 0), 0)
+    a.label("warm_enough")
+    a.ret()
 
     a.label("crew_work")
     a.sti()
@@ -384,11 +413,23 @@ priv fn waiting(mut a: Asm) {
 
     a.set(64, .R9, 0xffff_ffff_ffff_ffff)
     a.test(64, .R8, .R8)
-    a.jump_if(.E, "futex_sleep")
+    a.jump_if(.E, "futex_warm")
     a.mov(64, .Di, .Cx)
     a.call("span_ms")
     a.mov(64, .Cx, .Di)
     a.mov(64, .R9, .Ax)
+    a.label("futex_warm")
+    a.byte(0x64) // fs:
+    a.alu_mem(.Cmp, 32, abs(MY_CORE), 0)
+    a.jump_if(.E, "futex_sleep") // the first core has a screen to draw
+    a.call("warm_page")
+    a.test(32, .Dx, .Dx)
+    a.jump_if(.E, "futex_sleep")
+    a.alu_load(.Cmp, 32, .Cx, at(A1, 0))
+    a.jump_if(.Ne, "futex_changed")
+    a.load(64, .Ax, abs(CPU_DATA + TICKS))
+    a.alu(.Cmp, 64, .Ax, .R9)
+    a.jump_if(.B, "futex_warm")
     a.label("futex_sleep")
     lock(mut a)
     a.alu_mem(.Add, 32, abs(CPU_DATA + SLEEPERS), 1)

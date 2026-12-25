@@ -56,6 +56,8 @@ pub const SLEEPERS: u64 = 0x998
 pub const TLS_FROM: u64 = 0x9a0
 pub const TLS_FILE: u64 = 0x9a8
 pub const TLS_WHOLE: u64 = 0x9b0
+/// The heap has been touched up to here.
+pub const HEAP_WARM: u64 = 0x9b8
 
 // Interrupts that cores send each other, past those of the two old controllers.
 pub const WAKE: u64 = 48

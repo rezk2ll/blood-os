@@ -95,6 +95,7 @@ priv fn find_heap(mut a: Asm) {
     a.jump_if(.Be, "heap_next")
     a.store(64, abs(CPU_DATA + HEAP_END), .Dx)
     a.store_imm(64, abs(CPU_DATA + HEAP_NEXT), HEAP_AT)
+    a.store_imm(64, abs(CPU_DATA + HEAP_WARM), HEAP_AT)
 }
 
 // GDT with a task segment whose interrupt stacks keep handlers off the kernel's red zone, and an
