@@ -1,0 +1,74 @@
+namespace page
+
+const RSS: str = "<?xml version=\"1.0\"?><!-- made by hand --><rss version=\"2.0\" xmlns:atom=\"x\"><channel><title>Hacker &amp; News</title><atom:link href=\"https://x.org/rss\" rel=\"self\"/><link>https://x.org/</link><item><title><![CDATA[Blood & bones <i>now</i>]]></title><link>https://x.org/a?b=1&amp;c=2</link><pubDate>Fri, 25 Dec 2026 10:30:00 +0100</pubDate><comments>https://x.org/talk</comments><description><![CDATA[<a href=\"https://x.org/talk\">Comments</a>]]></description></item><item><title>Two &amp;lt; three</title><guid>https://x.org/2</guid><description>&lt;p&gt;It was &lt;b&gt;long&lt;/b&gt; ago, in a land far away.&lt;/p&gt;</description></item></channel></rss>"
+const ATOM: str = "<feed xmlns='http://www.w3.org/2005/Atom'><title type='text'>Notes</title><link href='https://n.org/'/><entry><title>First</title><link rel='enclosure' href='https://n.org/a.mp3'/><link rel='alternate' href='https://n.org/first'/><updated>2026-12-25T09:30:00.123-05:00</updated><summary>s</summary></entry></feed>"
+
+test "a feed is known by its first element" {
+    assert is_feed(RSS)
+    assert is_feed(ATOM)
+    assert is_feed("\n<?xml version='1.0'?>\n<rdf:RDF xmlns='x'></rdf:RDF>")
+    assert !is_feed("<!DOCTYPE html><html><body>&lt;rss</body></html>")
+    assert !is_feed("no brackets at all")
+    assert !is_feed("")
+}
+
+test "stories of RSS" {
+    let f = read_feed(RSS)
+    assert f.title == "Hacker & News"
+    assert f.stories.len() == 2
+    assert f.stories[0].title == "Blood & bones now"
+    assert f.stories[0].link == "https://x.org/a?b=1&c=2"
+    assert f.stories[0].talk == "https://x.org/talk"
+    assert f.stories[0].about == ""
+    assert f.stories[0].when == 1798191000
+    assert f.stories[1].title == "Two < three"
+    assert f.stories[1].link == "https://x.org/2"
+    assert f.stories[1].about == "It was long ago, in a land far away."
+}
+
+test "stories of Atom" {
+    let f = read_feed(ATOM)
+    assert f.title == "Notes"
+    assert f.stories.len() == 1
+    assert f.stories[0].link == "https://n.org/first"
+    assert f.stories[0].when == 1798209000
+}
+
+test "moments" {
+    assert read_when("1970-01-02") == 86400
+    assert read_when("Thu, 01 Jan 1970 01:00:00 GMT") == 3600
+    assert read_when("1 Mar 2000 00:00 EST") == 951886800
+    assert read_when("yesterday") == 0
+    assert read_when("") == 0
+    assert read_when("2026-12-25Té") == 0
+    assert ago(1000, 1010) == "just now"
+    assert ago(1000, 1000 + 3700) == "1 hour ago"
+    assert ago(1000, 1000 + 86400 * 3) == "3 days ago"
+}
+
+test "a feed cut short is still read" {
+    for n in 0..RSS.len() { let _ = read_feed(RSS[..n]) }
+    for n in 0..ATOM.len() { let _ = read_feed(ATOM[..n]) }
+}
+
+test "stories without a date keep their order" {
+    let f = read_feed("<rss><title>x</title><item><title>a</title></item><item><title>b</title></item><item><title>c</title></item></rss>")
+    let two = newest([move f], 2)
+    assert two[0].title == "a"
+    assert two[1].title == "b"
+}
+
+test "long text is cut between words, or between letters" {
+    assert short("one two three", 9) == "one two…"
+    assert short("血血血血", 7) == "血血…"
+    assert short("short", 9) == "short"
+}
+
+test "the newest come first" {
+    let all = newest([read_feed(RSS), read_feed(ATOM)], 2)
+    assert all.len() == 2
+    assert all[0].from == "Notes"
+    assert all[1].from == "Hacker & News"
+    let line = all[1].line(1798191000 + 120, "x.org")
+    assert show(line) == "[Blood & bones now](https://x.org/a?b=1&c=2)\nx.org, 2 minutes ago [comments](https://x.org/talk)"
+}

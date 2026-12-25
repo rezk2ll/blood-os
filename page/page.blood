@@ -20,10 +20,10 @@ pub struct Piece {
     field: i64
 }
 
-/// `main` is the piece its real content starts at, past the menus.
-pub struct Page { title: str, pieces: Vec<Piece>, main: u64, forms: Vec<Form>, fields: Vec<Field> }
+/// `main` is the piece its real content starts at, past the menus. `feed` is where the site tells its news, or empty.
+pub struct Page { title: str, pieces: Vec<Piece>, main: u64, forms: Vec<Form>, fields: Vec<Field>, feed: str }
 
-priv fn blank() -> Page { Page { title: "", pieces: [], main: 0, forms: [], fields: [] } }
+priv fn blank() -> Page { Page { title: "", pieces: [], main: 0, forms: [], fields: [], feed: "" } }
 
 /// A page that is nothing but a picture.
 pub fn picture(address: str) -> Page {
@@ -215,6 +215,7 @@ pub fn Reader.style(mut r: Reader, name: str, closing: bool, rest: [u8]) {
         r.turn(2)
         r.page.main = r.page.pieces.len()
     }
+    if name == "link" && r.page.feed == "" && attribute(rest, "type").lower() is "application/rss+xml" | "application/atom+xml" { r.page.feed = attribute(rest, "href") }
     if name == "form" { r.open_form(closing, rest) }
     if r.cell && (name is "div" | "p" | "table" | "form" | "center") { return }
     match name {

@@ -71,7 +71,8 @@ priv fn item_at(line: str) -> u64 {
     if n > 0 && line[n..].starts_with(". ") { n + 2 } else { 0 }
 }
 
-priv fn escape(s: str) -> str {
+/// Text as HTML that shows it.
+pub fn escape(s: str) -> str {
     let out = ""
     let kept: u64 = 0
     for i in 0..s.len() {

@@ -29,7 +29,7 @@ blood run forge -- get mine/notes
 ## What is in it
 
 - `terminal`: pipes, redirects, globs, scripts and tab completion. `help` lists the commands.
-- `browser`: https, pictures, forms, cookies, bookmarks and downloads, on its own TCP stack.
+- `browser`: https, pictures, forms, cookies, bookmarks and downloads, on its own TCP stack. Press `F` to follow a site, and its news shows up on the start page.
 - `editor`: undo, find, and a page view for Markdown on `Ctrl+P`.
 - `files`: previews, copy and paste, and a trash you can undo from.
 - `pictures`: PNG, JPEG, GIF, SVG, WebP, BMP and QOI. Any of them can be the wallpaper.
@@ -78,7 +78,7 @@ flowchart LR
 
 What does not touch hardware is a package of its own, tested on your machine:
 
-- on screen: `draw` (shapes, light, text), `pool` (the liquid), `eye` (pictures), `page` (HTML and Markdown)
+- on screen: `draw` (shapes, light, text), `pool` (the liquid), `eye` (pictures), `page` (HTML, Markdown and news feeds)
 - files and input: `vein` (the filesystem), `pen` (editing), `hand` (keyboard layouts)
 - the rest: `shell`, `script` (Lua), `sound`, `song` (MP3 and WAV), `net`
 

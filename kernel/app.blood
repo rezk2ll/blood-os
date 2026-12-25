@@ -32,6 +32,7 @@ pub struct Os {
     files: Files
     sound: Speaker
     cable: Cable
+    news: News
     settings: shell.Settings
     clip: str
     carried: Carried

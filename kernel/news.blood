@@ -1,0 +1,93 @@
+namespace kernel
+
+/// The feeds someone follows, one a line like the bookmarks.
+const FEEDS: str = "/home/feeds.txt"
+const STALE_MS: u64 = 900000
+const FRONT_MOST: u64 = 40
+
+/// `asked` is the request under way, or 0, and `at` when the last answer came, or 0.
+struct Source { url: str, name: str, feed: page.Feed, asked: u64, at: u64, note: str }
+
+/// What the followed sites tell, for every browser window. `turn` goes up when there is more.
+pub struct News { sources: Vec<Source>, turn: u64 }
+
+pub fn News.new() -> News { News { sources: [], turn: 0 } }
+
+/// Lines of an address, a tab, and a title. Older files have a space there.
+pub fn Os.places(os: Os, path: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let data = try { os.files.fs.read(path)? } catch { _ => return out }
+    let all = std.text.from_utf8_lossy(data)
+    for line in std.text.split(all, "\n") {
+        let l = line.trim()
+        if l == "" { continue }
+        let at = l.find("\t") ?? (l.find(" ") ?? l.len())
+        let name = l[at..].trim().clone()
+        out.push((l[..at].clone(), if name == "" { l[..at].clone() } else { name }))
+    }
+    out
+}
+
+/// Adds an address to such a file, or takes it out. True when it is in there afterwards.
+pub fn Os.flip_place(mut os: Os, path: str, url: str, title: str) -> bool needs { Cpu } fails { vein.Refused } {
+    let out = ""
+    let had = false
+    for p in os.places(path) { if p.0 == url { had = true } else { out.push("${p.0}\t${p.1}\n") } }
+    if !had { out.push("$url\t$title\n") }
+    os.files.fs.write(path, out, unix_time())?
+    os.files.sync()
+    !had
+}
+
+/// Asks the followed sites for what is new, unless they answered a short while ago.
+pub fn Os.ask_news(mut os: Os) {
+    let all = os.places(FEEDS)
+    let had = std.mem.replace(mut os.news.sources, [])
+    for p in all {
+        let s = Source { url: p.0.clone(), name: p.1.clone(), feed: page.Feed { title: "", stories: [] }, asked: 0, at: 0, note: "" }
+        for i in 0..had.len() { if had[i].url == p.0 { std.mem.swap(mut s, mut had[i]); break } }
+        if s.asked == 0 && (s.at == 0 || s.note != "" || os.now > s.at + STALE_MS) {
+            try { s.asked = os.cable.stack.fetch(s.url)? } catch { net.Refused { why } => { s.note = why; s.at = os.now } }
+        }
+        os.news.sources.push(move s)
+    }
+    for s in had { if s.asked != 0 { os.cable.stack.drop_ask(s.asked) } }
+}
+
+// The start page has no address of its own, so the links in a feed have to be whole.
+priv fn rooted(move f: page.Feed, address: str) -> page.Feed {
+    let base = try { net.read_url(address)? } catch { net.Refused { .. } => return f }
+    for i in 0..f.stories.len() { if f.stories[i].link != "" { f.stories[i].link = base.join(f.stories[i].link) } }
+    f
+}
+
+pub fn Os.hear_news(mut os: Os) {
+    for i in 0..os.news.sources.len() {
+        if os.news.sources[i].asked == 0 { continue }
+        let .Some(a) = os.cable.stack.take(os.news.sources[i].asked) else { continue }
+        os.news.sources[i].asked = 0
+        os.news.sources[i].at = os.now
+        os.news.turn += 1
+        os.news.sources[i].note = if !a.ok { a.note.clone() } else if !page.is_feed(a.body) { "no news in there" } else { "" }
+        if os.news.sources[i].note == "" { os.news.sources[i].feed = rooted(page.read_feed(a.body), a.url) }
+    }
+}
+
+/// The time without asking the clock chip.
+pub fn Os.unix(os: Os) -> u64 { os.cable.stack.epoch + os.now / 1000 }
+
+/// The news as a part of the start page.
+pub fn Os.front(os: Os) -> str {
+    if os.news.sources.len() == 0 { return "<p><code>Press follow on a site that has news, and its stories show up here.</code></p>" }
+    let out = "<h2>NEWS</h2>"
+    let feeds: Vec<page.Feed> = []
+    let late = false
+    for s in os.news.sources {
+        feeds.push(s.feed.clone())
+        if s.asked != 0 && s.at == 0 { late = true }
+        if s.note != "" { out.push("<p><code>${page.escape("${s.name}: ${s.note}")}</code></p>") }
+    }
+    if late { out.push("<p><code>Asking the sites you follow.</code></p>") }
+    for s in page.newest(feeds, FRONT_MOST) { out.push("<p>${s.line(os.unix(), s.from)}</p>") }
+    out
+}

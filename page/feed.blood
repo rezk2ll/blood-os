@@ -1,0 +1,198 @@
+namespace page
+
+/// `when` is in seconds since 1970, or 0. `talk` leads to where people talk about it, if anywhere.
+pub struct Story { title: str, link: str, talk: str, about: str, when: u64, from: str }
+
+/// What a site has to tell, newest first in most of them.
+pub struct Feed { title: str, stories: Vec<Story> }
+
+const MOST_STORIES: u64 = 200
+const ABOUT_MOST: u64 = 280
+
+/// Whether this is RSS or Atom. Servers name them in many ways, so only the outermost element counts.
+pub fn is_feed(b: [u8]) -> bool {
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] != '<' { i += 1; if i > 64 && !is_space(b[i - 1]) { return false }; continue }
+        if i + 1 >= b.len() { return false }
+        if b[i + 1] == '?' || b[i + 1] == '!' {
+            let comment = seek(b[i..std.num.min(i + 4, b.len())], "<!--", 0) == 0
+            i = if comment { seek(b, "-->", i) + 3 } else { seek(b, ">", i) + 1 }
+            continue
+        }
+        let end = i + 1
+        while end < b.len() && !is_space(b[end]) && b[end] != '>' { end += 1 }
+        return words(b, i + 1, end).lower() is "rss" | "feed" | "rdf:rdf"
+    }
+    false
+}
+
+pub fn read_feed(b: [u8]) -> Feed {
+    let out: Vec<Story> = []
+    let entry = seek(b, "<entry", 0) < b.len()
+    let name = if entry { "entry" } else { "item" }
+    let first = seek(b, "<$name", 0)
+    let title = text_in(b[..first], "title")
+    let at = first
+    while at < b.len() && out.len() < MOST_STORIES {
+        let end = seek(b, "</$name", at)
+        let s = story(b[at..end])
+        s.from = title.clone()
+        if s.title != "" { out.push(move s) }
+        at = seek(b, "<$name", end)
+    }
+    Feed { title, stories: move out }
+}
+
+priv fn story(b: [u8]) -> Story {
+    let when: u64 = 0
+    for name in ["pubdate", "published", "dc:date", "updated"] { if when == 0 { when = read_when(text_in(b, name)) } }
+    let about = text_in(b, "description")
+    if about == "" { about = text_in(b, "summary") }
+    let title = text_in(b, "title")
+    let talk = text_in(b, "comments")
+    // Some hold nothing but the word that leads to the comments.
+    if about.len() < 24 { about = "" }
+    if title == "" { title = short(about, 80) }
+    Story { title, link: link_of(b), talk: if talk.starts_with("http") { talk } else { "" }, about: short(about, ABOUT_MOST), when, from: "" }
+}
+
+// Where the inside of the first element `name` starts and ends, and where its attributes start.
+priv fn inside(b: [u8], name: str, from: u64) -> Option<(u64, u64, u64)> {
+    let at = seek(b, "<$name", from)
+    while at < b.len() {
+        let after = at + 1 + name.len()
+        if after < b.len() && (is_space(b[after]) || b[after] == '>' || b[after] == '/') {
+            let open = std.num.min(seek(b, ">", after) + 1, b.len())
+            if open >= 2 && b[open - 2] == '/' { return .Some((open, open, after)) }
+            return .Some((open, seek(b, "</$name", open), after))
+        }
+        at = seek(b, "<$name", after)
+    }
+    .None
+}
+
+// The words in an element. What is in there may be HTML, wrapped or with its brackets written as entities.
+priv fn text_in(b: [u8], name: str) -> str {
+    let .Some((from, to, _)) = inside(b, name, 0) else { return "" }
+    let wrapped = seek(b[from..to], "<![cdata[", 0)
+    let html = if wrapped < to - from {
+        let start = from + wrapped + 9
+        words(b, start, std.num.min(seek(b, "]]>", start), to))
+    } else { decoded(b[from..to]) }
+    let out = ""
+    for p in read(html).pieces {
+        if p.picture != "" { continue }
+        if out != "" && p.gap > 0 { out.push(" ") }
+        out.push(p.text)
+    }
+    out.trim().clone()
+}
+
+priv fn link_of(b: [u8]) -> str {
+    let from: u64 = 0
+    while inside(b, "link", from) is .Some((open, close, rest)) {
+        let to = attribute(b[rest..open - 1], "href")
+        let rel = attribute(b[rest..open - 1], "rel")
+        if to != "" && (rel == "" || rel == "alternate") { return to }
+        if to == "" && close > open { return text_in(b[rest - 5..], "link") }
+        from = open
+    }
+    let id = text_in(b, "guid")
+    if id.starts_with("http") { id } else { "" }
+}
+
+// The first `most` bytes or so, cut between words.
+priv fn short(text: str, most: u64) -> str {
+    if text.len() <= most { return text.clone() }
+    let end = most
+    while end > most / 2 && text.byte(end) != 32 { end -= 1 }
+    // Chinese and Japanese put no spaces between words.
+    if text.byte(end) != 32 { end = most; while text.byte(end) >= 128 && text.byte(end) < 192 { end -= 1 } }
+    "${text[..end]}…"
+}
+
+const SHORT_MONTHS: str = "janfebmaraprmayjunjulaugsepoctnovdec"
+
+/// The moment in "Tue, 24 Dec 2026 10:00:00 +0100" or "2026-12-24T10:00:00Z", or 0.
+pub fn read_when(text: str) -> u64 {
+    let t = text.trim()
+    for i in 0..t.len() { if t.byte(i) > 127 { return 0 } }
+    if t.len() >= 10 && t.byte(4) == '-' {
+        let second: i64 = if t.len() >= 19 { pixels(t[11..13].clone()) * 3600 + pixels(t[14..16].clone()) * 60 + pixels(t[17..19].clone()) } else { 0 }
+        let zone = if t.len() > 19 { let tail = t[19..].clone(); let at = tail.find("+") ?? (tail.find("-") ?? tail.len()); tail[at..].clone() } else { "" }
+        return moment(pixels(t[0..4].clone()), pixels(t[5..7].clone()), pixels(t[8..10].clone()), second - shift(zone))
+    }
+    let parts: Vec<str> = []
+    for w in std.text.split(t, " ") { if w != "" && !w.ends_with(",") { parts.push(w.clone()) } }
+    if parts.len() < 4 || parts[1].len() < 3 { return 0 }
+    let month = SHORT_MONTHS.find(parts[1][0..3].clone().lower()) ?? 99
+    if month > 33 || month % 3 != 0 { return 0 }
+    let year = pixels(parts[2])
+    let clock: Vec<i64> = []
+    for w in std.text.split(parts[3], ":") { clock.push(pixels(w)) }
+    if clock.len() < 2 { return 0 }
+    let second = clock[0] * 3600 + clock[1] * 60 + if clock.len() > 2 { clock[2] } else { 0 }
+    moment(if year < 100 { year + 2000 } else { year }, (month / 3).to_i64() + 1, pixels(parts[0]), second - if parts.len() > 4 { shift(parts[4]) } else { 0 })
+}
+
+// The seconds a zone such as "+01:00", "-0500" or "EST" is ahead.
+priv fn shift(zone: str) -> i64 {
+    let west: i64 = match zone { "EST" | "CDT" => 5, "EDT" => 4, "CST" | "MDT" => 6, "MST" | "PDT" => 7, "PST" => 8, _ => 0 }
+    if west > 0 { return -west * 3600 }
+    if !zone.starts_with("+") && !zone.starts_with("-") { return 0 }
+    let n = pixels(std.text.replace(zone[1..].clone(), ":", ""))
+    let ahead = (n / 100 * 60 + n % 100) * 60
+    if zone.starts_with("-") { -ahead } else { ahead }
+}
+
+// Counts days from March, so that the odd one comes last.
+priv fn moment(year: i64, month: i64, day: i64, second: i64) -> u64 {
+    if year < 1970 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31 { return 0 }
+    let y = if month > 2 { year } else { year - 1 }
+    let days = y * 365 + y / 4 - y / 100 + y / 400 + ((month + 9) % 12 * 153 + 2) / 5 + day - 1 - 719468
+    std.num.max(days * 86400 + second, 0).to_u64()
+}
+
+/// How long ago, in words.
+pub fn ago(when: u64, now: u64) -> str {
+    let minutes = now.saturating_sub(when) / 60
+    let (n, unit) = if minutes < 60 { (minutes, "minute") } else if minutes < 1440 { (minutes / 60, "hour") } else { (minutes / 1440, "day") }
+    if n == 0 { "just now" } else if n == 1 { "1 $unit ago" } else { "$n ${unit}s ago" }
+}
+
+/// The feed as a page, with a few words about each story.
+pub fn Feed.page(f: Feed, now: u64) -> Page {
+    let out = "<title>${escape(f.title)}</title><h1>${escape(f.title)}</h1>"
+    for s in f.stories {
+        out.push("<p>${s.line(now, "")}")
+        if s.about != "" { out.push("<br>${escape(s.about)}") }
+        out.push("</p>")
+    }
+    read(out)
+}
+
+/// The story as HTML: its title, and under it who tells it and when.
+pub fn Story.line(s: Story, now: u64, from: str) -> str {
+    let out = if s.link == "" { "<b>${escape(s.title)}</b>" } else { "<a href=\"${address(s.link)}\">${escape(s.title)}</a>" }
+    let under = escape(from)
+    if s.when > 0 { under.push(if under == "" { ago(s.when, now) } else { ", ${ago(s.when, now)}" }) }
+    if under != "" || s.talk != "" { out.push("<br><code>$under</code>") }
+    if s.talk != "" { out.push("${if under == "" { "" } else { " " }}<a href=\"${address(s.talk)}\">comments</a>") }
+    out
+}
+
+priv fn address(link: str) -> str { std.text.replace(escape(link), "\"", "%22") }
+
+/// Stories of several feeds in one row, the newest first, `most` at the most. Those of one moment keep the order of their feed.
+pub fn newest(feeds: Vec<Feed>, most: u64) -> Vec<Story> {
+    let order: Vec<(u64, u64, u64)> = []
+    for f in 0..feeds.len() { for s in 0..feeds[f].stories.len() { order.push((feeds[f].stories[s].when, MOST_STORIES - s, f)) } }
+    order.sort()
+    let out: Vec<Story> = []
+    for k in 0..std.num.min(most, order.len()) {
+        let (_, left, f) = order[order.len() - 1 - k]
+        out.push(feeds[f].stories[MOST_STORIES - left].clone())
+    }
+    out
+}

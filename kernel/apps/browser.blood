@@ -58,6 +58,12 @@ pub struct Browser {
     /// Bytes of pictures the page holds.
     held: u64
     note: str
+    /// Where the site tells its news, or empty, whether it is followed, and where the word that says so starts.
+    feed: str
+    followed: bool
+    badge: i64
+    /// The turn of the news the start page shows.
+    edition: u64
 }
 
 const HOME: str = "<title>home</title><p>Type an address, or words to search for.</p><ul><li><a href='https://blood-lang.org/'>blood-lang.org</a><li><a href='https://news.ycombinator.com/'>Hacker News</a><li><a href='https://en.wikipedia.org/wiki/Special:Random'>A random Wikipedia article</a><li><a href='http://info.cern.ch/hypertext/WWW/TheProject.html'>The first web page</a><li><a href='/home/readme.md'>readme.md</a></ul>"
@@ -69,51 +75,37 @@ const PICTURES_MOST: u64 = 100000000
 
 pub fn Browser.new(path: str, mut os: Os) -> Browser {
     let b = Browser {
-        address: Entry.new("", 1), typing: true, finding: false, word: Entry.new("", 1), held_line: false, entries: [], focus: -1, held_field: false, menu: .None, marked: .None, marking: false, pressed: (0, 0), aim: "", clicked: 0, found: -1, url: "", past: [], ahead: [], page: page.read(home(os)), placed: [], shots: [],
-        wide: 0, tall: 0, scroll: 0.0, target: 0, waiting: 0, loading: [], held: 0, note: "",
+        address: Entry.new("", 1), typing: true, finding: false, word: Entry.new("", 1), held_line: false, entries: [], focus: -1, held_field: false, menu: .None, marked: .None, marking: false, pressed: (0, 0), aim: "", clicked: 0, found: -1, url: "", past: [], ahead: [], page: page.read(""), placed: [], shots: [],
+        wide: 0, tall: 0, scroll: 0.0, target: 0, waiting: 0, loading: [], held: 0, note: "", feed: "", followed: false, badge: 0, edition: 0,
     }
-    if path != "" { b.go(path, mut os) }
+    b.go(path, mut os)
     b
-}
-
-// Bookmarks are lines of an address, a space, and a title.
-priv fn bookmarks(os: Os) -> Vec<str> {
-    let out: Vec<str> = []
-    let data = try { os.files.fs.read(BOOKMARKS)? } catch { _ => return out }
-    let all = std.text.from_utf8_lossy(data)
-    for line in std.text.split(all, "\n") { if line.trim() != "" { out.push(line.trim().clone()) } }
-    out
 }
 
 priv fn home(os: Os) -> str {
     let out = HOME.clone()
-    let all = bookmarks(os)
-    if all.len() == 0 { return out }
-    out.push("<h2>KEPT</h2><ul>")
-    for line in all {
-        let at = line.find(" ") ?? line.len()
-        let name = line[at..].clone()
-        let title = std.text.replace(std.text.replace(name, "&", "&amp;"), "<", "&lt;")
-        let shown = if title.trim() == "" { line.clone() } else { title }
-        out.push("<li><a href=\"${line[..at]}\">$shown</a>")
+    let all = os.places(BOOKMARKS)
+    if all.len() > 0 {
+        out.push("<h2>KEPT</h2><ul>")
+        for p in all { out.push("<li><a href=\"${p.0}\">${page.escape(p.1)}</a>") }
+        out.push("</ul>")
     }
-    out.push("</ul>")
+    out.push(os.front())
     out
 }
 
 priv fn Browser.bookmark(mut b: Browser, mut os: Os) needs { Cpu } {
     if b.url == "" { return }
-    let out = ""
-    let had = false
-    for line in bookmarks(os) {
-        if line == b.url || line.starts_with("${b.url} ") { had = true } else { out.push("$line\n") }
-    }
-    if !had { out.push("${b.url} ${b.page.title}\n") }
+    try { b.note = if os.flip_place(BOOKMARKS, b.url, b.page.title)? { "Bookmark added" } else { "Bookmark removed" } } catch { vein.Refused { why } => b.note = why }
+}
+
+priv fn Browser.follow_news(mut b: Browser, mut os: Os) needs { Cpu } {
+    if b.feed == "" { b.note = "This page has no news to follow"; return }
     try {
-        os.files.fs.write(BOOKMARKS, out, unix_time())?
-        b.note = if had { "Bookmark removed" } else { "Bookmark added" }
+        b.followed = os.flip_place(FEEDS, b.feed, b.page.title)?
+        b.note = if b.followed { "Its stories are on the start page" } else { "" }
+        os.ask_news()
     } catch { vein.Refused { why } => b.note = why }
-    os.files.sync()
 }
 
 pub fn Browser.go(mut b: Browser, to: str, mut os: Os) {
@@ -122,6 +114,8 @@ pub fn Browser.go(mut b: Browser, to: str, mut os: Os) {
     b.waiting = 0
     b.note = ""
     if place == "" {
+        os.ask_news()
+        b.edition = os.news.turn
         b.show("", page.read(home(os)), mut os)
         b.typing = true
         return
@@ -152,6 +146,7 @@ priv fn Browser.show(mut b: Browser, url: str, move p: page.Page, mut os: Os) {
     if !b.typing || url == "" { b.address.set(url) }
     b.page = move p
     b.take_fields()
+    b.set_feed(os)
     b.marked = .None
     b.marking = false
     b.placed.clear()
@@ -161,6 +156,22 @@ priv fn Browser.show(mut b: Browser, url: str, move p: page.Page, mut os: Os) {
     b.wide = 0
     b.scroll = 0.0
     b.target = 0
+}
+
+priv fn Browser.set_feed(mut b: Browser, os: Os) {
+    b.feed = if b.page.feed == "" { "" } else { try { b.address_of(b.page.feed)? } catch { net.Refused { .. } => "" } }
+    b.followed = false
+    if b.feed != "" { for p in os.places(FEEDS) { if p.0 == b.feed { b.followed = true } } }
+}
+
+// Puts stories on the start page as they come in, without moving what is being read.
+priv fn Browser.freshen(mut b: Browser, os: Os) {
+    if b.url != "" || b.edition == os.news.turn { return }
+    b.edition = os.news.turn
+    b.page = page.read(home(os))
+    b.marked = .None
+    b.marking = false
+    b.wide = 0
 }
 
 priv fn Browser.show_picture(mut b: Browser, url: str, data: [u8], mut os: Os) {
@@ -187,7 +198,12 @@ priv fn Browser.hear(mut b: Browser, mut os: Os) needs { Cpu } {
     b.waiting = 0
     if a.body.len() == 0 { b.note = a.note.clone(); return }
     if !a.ok { b.note = a.note.clone() }
-    if a.kind.starts_with("text/html") || a.kind.starts_with("application/xhtml") || a.kind == "" { b.show(a.url, page.read(a.body), mut os) }
+    if !a.kind.starts_with("image/") && page.is_feed(a.body) {
+        let p = page.read_feed(a.body).page(os.unix())
+        p.feed = a.url.clone()
+        b.show(a.url, move p, mut os)
+    }
+    else if a.kind.starts_with("text/html") || a.kind.starts_with("application/xhtml") || a.kind == "" { b.show(a.url, page.read(a.body), mut os) }
     else if a.kind.starts_with("image/") { b.show_picture(a.url, a.body, mut os) }
     else if a.kind.starts_with("text/") || a.kind.contains("json") { b.show(a.url, page.plain(std.text.from_utf8_lossy(a.body)), mut os) }
     else { b.address.set(b.url); b.keep(a.url, a.body, mut os) }
@@ -266,6 +282,8 @@ pub fn Browser.on(mut b: Browser, e: Event, mut c: draw.Canvas, mut os: Os) need
         .Tick => {
             if b.waiting != 0 { b.hear(mut os); os.redraw = true }
             b.look(view, mut os)
+            os.hear_news()
+            b.freshen(os)
             os.keep_cookies()
             if b.play(view, os.now) || b.wide == 0 { os.redraw = true }
             let way = b.target.to_f32() - b.scroll
@@ -274,6 +292,7 @@ pub fn Browser.on(mut b: Browser, e: Event, mut c: draw.Canvas, mut os: Os) need
         }
         .Wheel { by } => if b.menu is .Some(m) { b.wheel_menu(m, by) } else { b.target -= by * 90 }
         .Press { x, y } => {
+            if y < TOP && b.feed != "" && x >= b.badge { b.follow_news(mut os); os.redraw = true; return }
             b.held_line = y < TOP && x >= 36
             b.held_field = false
             b.marking = false
@@ -397,6 +416,7 @@ priv fn Browser.key(mut b: Browser, press: KeyPress, view: i64, mut os: Os) need
         .End => b.target = b.tall
         .Backspace | .Left => b.back(mut os)
         .Right => b.forth(mut os)
+        .Char { c: 'f' } => b.follow_news(mut os)
         .Escape => b.marked = .None
         _ => {}
     }
@@ -621,6 +641,13 @@ priv fn Browser.draw(mut b: Browser, mut c: draw.Canvas, mut os: Os) {
     c.fill(draw.rect(0, 0, c.w, TOP - 1), PANEL)
     let _ = os.type_.text(mut c, MONO, 14, 14, 11, "◂", if b.past.len() > 0 { BLOOD } else { EDGE })
     let right = c.w - 14
+    if b.feed != "" {
+        let word = if b.followed { "following" } else { "follow" }
+        right -= os.type_.width(BOLD, 13, word)
+        let _ = os.type_.text(mut c, BOLD, 13, right, 12, word, if b.followed { MUTED } else { BLOOD })
+        right -= 16
+        b.badge = right + 8
+    }
     if b.note != "" {
         right -= os.type_.width(BOLD, 13, b.note)
         let _ = os.type_.text(mut c, BOLD, 13, right, 12, b.note, WET)

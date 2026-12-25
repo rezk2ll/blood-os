@@ -316,6 +316,7 @@ const KEYS: str = "# Keys
 - Ctrl+L: address
 - Ctrl+F: find
 - Ctrl+D: keep or forget the page
+- F: follow the site's news, or stop
 - Left, Right: back, forward
 - Tab, Shift+Tab: next field of a form, the one before
 - Drag the mouse, then Ctrl+C: copy
