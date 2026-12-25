@@ -305,4 +305,6 @@ const KEYS: str = "# Keys
 - Ctrl+F: find
 - Ctrl+D: keep or forget the page
 - Left, Right: back, forward
+- Tab, Shift+Tab: next field of a form, the one before
+- Drag the mouse, then Ctrl+C: copy
 "
