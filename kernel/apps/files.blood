@@ -11,16 +11,81 @@ pub struct Finder {
     renamed: str
     /// Where the last things thrown away were, and where they are now.
     thrown: Vec<(str, str)>
+    peek: Peek
+}
+
+/// What the side panel shows of the file under the cursor.
+struct Peek {
+    path: str
+    changed: u64
+    side: i64
+    /// When the cursor got there. Pictures wait until it rests, so that holding an arrow stays fast.
+    since: u64
+    done: bool
+    picture: Option<draw.Canvas>
+    text: str
+    note: str
+}
+
+const REST_MS: u64 = 120
+const PEEK_MOST: u64 = 16000000
+
+priv fn Peek.none() -> Peek { Peek { path: "", changed: 0, side: 0, since: 0, done: true, picture: .None, text: "", note: "" } }
+
+// Follows the cursor. True when there is something new to show.
+priv fn Finder.look(mut f: Finder, side: i64, os: Os) -> bool {
+    let all = os.files.fs.list(f.folder)
+    if f.picked >= all.len() {
+        let had = f.peek.path != ""
+        f.peek = Peek.none()
+        return had
+    }
+    let path = vein.resolve(f.folder, all[f.picked].name)
+    let changed = all[f.picked].changed
+    if path != f.peek.path || changed != f.peek.changed || side != f.peek.side {
+        f.peek = Peek.none()
+        f.peek.side = side
+        f.peek.path = path.clone()
+        f.peek.changed = changed
+        f.peek.since = os.now
+        f.peek.done = false
+        if all[f.picked].folder {
+            let count = os.files.fs.list(path).len()
+            f.peek.note = if count == 1 { "1 item" } else { "$count items" }
+            f.peek.done = true
+        } else if !shell.is_picture(path) {
+            let data = try { os.files.fs.read(path)? } catch { vein.Refused { .. } => [] }
+            f.peek.text = std.text.from_utf8_lossy(data.view_of()[..std.num.min(data.len(), 3000)])
+            f.peek.done = true
+        }
+        return true
+    }
+    if f.peek.done || os.now < f.peek.since + REST_MS { return false }
+    f.peek.done = true
+    if all[f.picked].size > PEEK_MOST { f.peek.note = "too large to preview"; return true }
+    try {
+        let p = eye.open(os.files.fs.read(path)?)?
+        let (w, h) = eye.within(p.w(), p.h(), side - 32, side - 32)
+        f.peek.picture = .Some(p.fit(w, h, p.ground()))
+        f.peek.note = "${p.w()} x ${p.h()}"
+    } catch {
+        vein.Refused { why } => f.peek.note = why
+        eye.Blind { why } => f.peek.note = why
+    }
+    true
 }
 
 /// The file waiting to be pasted, shared by all windows.
 pub struct Carried { path: str, cut: bool }
 
-const PEEK: i64 = 250
+const FILE_HIGH: i64 = 30
+
+priv fn side_wide(window: i64) -> i64 { std.num.clamp(window * 2 / 5, 264, 480) }
+
 const TRASH: str = "/trash"
 
 pub fn Finder.new(path: str) -> Finder {
-    Finder { folder: if path == "" { "/home" } else { path.clone() }, picked: 0, top: 0, clicked: 0, naming: .None, renamed: "", thrown: [] }
+    Finder { folder: if path == "" { "/home" } else { path.clone() }, picked: 0, top: 0, clicked: 0, naming: .None, renamed: "", thrown: [], peek: Peek.none() }
 }
 
 /// The path of the file under the cursor, or nothing in an empty folder.
@@ -97,15 +162,15 @@ priv fn Finder.enter(mut f: Finder, mut os: Os) {
 priv fn Finder.up(mut f: Finder) { f.folder = vein.parent(f.folder); f.picked = 0; f.top = 0 }
 
 pub fn Finder.on(mut f: Finder, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
-    let rows = std.num.max((c.h - 44 - 28) / 26, 1).to_u64()
+    let rows = std.num.max((c.h - 44 - 28) / FILE_HIGH, 1).to_u64()
     let count = os.files.fs.list(f.folder).len()
     match e {
         .Draw => { f.draw(rows, mut c, mut os); return }
-        .Tick => return
+        .Tick => { if f.look(side_wide(c.w), os) { os.redraw = true }; return }
         .Wheel { by } => f.top = std.num.clamp(f.top.to_i64() - by, 0, std.num.max(count.to_i64() - rows.to_i64(), 0)).to_u64()
         .Press { x, y } => {
-            if y < 40 { f.up() } else if x < c.w - PEEK {
-                let at = f.top + ((y - 44) / 26).to_u64()
+            if y < 40 { f.up() } else if x < c.w - side_wide(c.w) {
+                let at = f.top + ((y - 44) / FILE_HIGH).to_u64()
                 if at < count {
                     if at == f.picked && os.now - f.clicked < 400 { f.enter(mut os) }
                     f.picked = at
@@ -174,32 +239,51 @@ priv fn Finder.draw(f: Finder, rows: u64, mut c: draw.Canvas, mut os: Os) {
     let _ = os.type_.text(mut c, BOLD, 14, 36, 10, f.folder, BONE)
     c.fill(draw.rect(0, 39, c.w, 1), EDGE)
     let all = os.files.fs.list(f.folder)
-    let wide = c.w - PEEK
+    let side = side_wide(c.w)
+    let wide = c.w - side
     c.clip_to(draw.rect(0, 40, wide, c.h - 68))
     for r in 0..rows {
         let i = f.top + r
         if i >= all.len() { break }
-        let y = 44 + r.to_i64() * 26
+        let y = 44 + r.to_i64() * FILE_HIGH
         let on = i == f.picked
-        if on { mark(mut c, draw.rect(0, y, wide, 26)) }
-        let ink = if on { BONE } else if all[i].folder { WET } else { TEXT }
-        let _ = os.type_.text(mut c, if on { BOLD } else { MONO }, 14, 20, y + 4, "${all[i].name}${if all[i].folder { "/" } else { "" }}", ink)
+        if on { mark(mut c, draw.rect(0, y, wide, FILE_HIGH)) }
+        os.icons.show_kind(kind_of(vein.resolve(f.folder, all[i].name), os.files.fs), mut c, 14, y + 4, 256)
+        let _ = os.type_.text(mut c, if on { BOLD } else { MONO }, 14, 48, y + 6, all[i].name, if on { BONE } else { TEXT })
         if !all[i].folder {
             let size = shell.size_text(all[i].size)
-            let _ = os.type_.text(mut c, MONO, 12, wide - 28 - os.type_.width(MONO, 12, size), y + 6, size, MUTED)
+            let _ = os.type_.text(mut c, MONO, 12, wide - 28 - os.type_.width(MONO, 12, size), y + 8, size, MUTED)
         }
     }
-    if all.len() == 0 { let _ = os.type_.text(mut c, MONO, 14, 20, 50, "empty", MUTED) }
-    c.clip_to(draw.rect(wide, 40, PEEK, c.h - 68))
-    c.fill(draw.rect(wide, 40, PEEK, c.h), INK)
+    if all.len() == 0 { let _ = os.type_.text(mut c, MONO, 14, 20, 52, "This folder is empty.", MUTED) }
+    c.clip_to(draw.rect(wide, 40, side, c.h - 68))
+    c.fill(draw.rect(wide, 40, side, c.h), INK)
     c.fill(draw.rect(wide, 40, 1, c.h), EDGE)
-    if f.picked < all.len() && !all[f.picked].folder {
-        let data = try { os.files.fs.read(vein.resolve(f.folder, all[f.picked].name))? } catch { vein.Refused { .. } => [] }
-        let y: i64 = 50
-        for line in std.text.split(std.text.from_utf8_lossy(data.view_of()[..std.num.min(data.len(), 2000)]), "\n") {
-            if y > c.h { break }
-            let _ = os.type_.text(mut c, MONO, 11, wide + 12, y, line, MUTED)
-            y += 16
+    if f.picked < all.len() && f.peek.path != "" {
+        let foot = c.h - 28 - 48
+        c.clip_to(draw.rect(wide + 1, 40, side - 1, foot - 40))
+        if f.peek.picture is .Some(p) {
+            let (x, y) = (wide + (side - p.w) / 2, 40 + std.num.max((foot - 40 - p.h) / 2, 12))
+            c.blit(x, y, p, 256)
+            c.frame(draw.rect(x - 1, y - 1, p.w + 2, p.h + 2), EDGE)
+        } else if all[f.picked].folder {
+            os.icons.show(.Files, mut c, wide + (side - ICON) / 2, 40 + (foot - 40 - ICON) / 2, (0.0, 0.0), 256)
+        } else {
+            let y: i64 = 52
+            for line in std.text.split(f.peek.text, "\n") {
+                if y > foot { break }
+                let _ = os.type_.text(mut c, MONO, 11, wide + 16, y, line, 0x9a9a9a)
+                y += 16
+            }
+        }
+        c.clip_to(draw.rect(wide, 40, side, c.h - 68))
+        c.fill(draw.rect(wide + 1, foot, side, 48), PANEL)
+        c.fill(draw.rect(wide + 1, foot, side, 1), EDGE)
+        let what = if all[f.picked].folder { f.peek.note.clone() } else if f.peek.note != "" { "${shell.size_text(all[f.picked].size)}, ${f.peek.note}" } else { shell.size_text(all[f.picked].size) }
+        let _ = os.type_.text(mut c, MONO, 12, wide + 16, foot + 7, what, TEXT)
+        if f.peek.changed > 0 {
+            let t = f.peek.changed
+            let _ = os.type_.text(mut c, MONO, 12, wide + 16, foot + 25, "${shell.day_text(t / 86400)} ${shell.minute_text(t / 60 % 1440)}", MUTED)
         }
     }
     c.unclip()

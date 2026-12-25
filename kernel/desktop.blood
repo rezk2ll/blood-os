@@ -69,7 +69,7 @@ pub fn Desk.new(move screen: Screen) -> Desk needs { Cpu } {
     let h = screen.h
     let d = Desk {
         running: true, canvas: draw.Canvas.new(w, h, INK), wall: draw.Canvas.new(w, h, INK), glass: draw.Glass { pane: draw.Canvas.new(w, h, INK), clear: INK, pale: PANEL }, hung: "", splashes: [], spelled: "", spelling: "", ordered: false, drips: Drips.new(), screen,
-        os: Os { type_: load_type(), files: Files.mount(), sound: Speaker.start(), cable: Cable.plug(), settings: shell.Settings.new(), clip: "", carried: Carried { path: "", cut: false }, now: now_ms(), fps: 0, gauge: Gauge.new(), redraw: false, requests: [] },
+        os: Os { type_: load_type(), icons: Icons.new(), files: Files.mount(), sound: Speaker.start(), cable: Cable.plug(), settings: shell.Settings.new(), clip: "", carried: Carried { path: "", cut: false }, now: now_ms(), fps: 0, gauge: Gauge.new(), redraw: false, requests: [] },
         windows: [], next_id: 1, focused: 0, grab: .Nothing, drawer: Drawer.new(w), turner: Turner.new(), rite: .None, held: (false, false), super_: (false, false),
         moon: Moon.new(), touched: now_ms(),
         pointer: Pointer { x: w / 2, y: h / 2, left: false, right: false, wheel: 0 },

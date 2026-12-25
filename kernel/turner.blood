@@ -98,6 +98,6 @@ pub fn Desk.show_turner(mut d: Desk) {
     let tool = d.windows[at].tool
     let name = tool.name()
     let wide = d.os.type_.width(BOLD, 18, name)
-    d.drawer.icons.show(tool, mut d.canvas, screen.w / 2 - ICON / 2, screen.h - 146, (0.0, 0.0), 256)
+    d.os.icons.show(tool, mut d.canvas, screen.w / 2 - ICON / 2, screen.h - 146, (0.0, 0.0), 256)
     let _ = d.os.type_.text(mut d.canvas, BOLD, 18, (screen.w - wide) / 2, screen.h - 62, name, BONE)
 }

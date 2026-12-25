@@ -3,8 +3,26 @@ namespace kernel
 /// How wide an icon is on the screen.
 const ICON: i64 = 72
 
-/// One cast per tool, in the order of `TOOLS`, and the lamp they share.
-pub struct Icons { casts: Vec<draw.Relief>, light: draw.Light }
+/// How wide it is in a list.
+const SMALL: i64 = 22
+
+/// One cast per tool, in the order of `TOOLS`, one per kind of file, and the lamp they share.
+pub struct Icons { casts: Vec<draw.Relief>, small: Vec<draw.Relief>, light: draw.Light }
+
+@derive(Copy, Eq)
+pub enum Kind { Folder, Page, Picture, Site, Program }
+
+const KINDS: [Kind; 5] = [.Folder, .Page, .Picture, .Site, .Program]
+
+pub fn kind_of(path: str, fs: vein.Vein) -> Kind {
+    match shell.tool_for(path, fs) {
+        "files" => .Folder
+        "pictures" => .Picture
+        "browser" => .Site
+        "lua" => .Program
+        _ => .Page
+    }
+}
 
 pub fn Icons.new() -> Icons {
     let casts: Vec<draw.Relief> = []
@@ -13,7 +31,49 @@ pub fn Icons.new() -> Icons {
         t.carve(mut c)
         casts.push(draw.Relief.cast(c, 1.0))
     }
-    Icons { casts: move casts, light: draw.Light.new() }
+    let small: Vec<draw.Relief> = []
+    for k in KINDS {
+        let c = draw.Canvas.new(SMALL * 3, SMALL * 3, 0)
+        k.carve(mut c)
+        small.push(draw.Relief.cast(c, 1.0))
+    }
+    Icons { casts: move casts, small: move small, light: draw.Light.new() }
+}
+
+pub fn Icons.show_kind(all: Icons, k: Kind, mut c: draw.Canvas, x: i64, y: i64, alpha: u32) {
+    for i in 0..KINDS.len() { if KINDS[i] == k { c.relief(x, y, all.small[i], all.light, (0.0, 0.0), alpha) } }
+}
+
+priv fn Kind.carve(k: Kind, mut c: draw.Canvas) {
+    match k {
+        .Folder => {
+            c.fill(draw.rect(4, 11, 24, 12), FULL)
+            c.fill(draw.rect(4, 17, 58, 12), FULL)
+            c.fill(draw.rect(2, 32, 62, 25), FULL)
+        }
+        .Page => {
+            c.fill(draw.rect(12, 3, 42, 60), FULL)
+            for y in [15i64, 28, 41] { c.fill(draw.rect(21, y, 24, 5), 0) }
+        }
+        .Picture => {
+            c.fill(draw.rect(2, 8, 62, 50), FULL)
+            c.fill(draw.rect(10, 16, 46, 34), 0)
+            c.disc(22.0, 26.0, 6.0, FULL, 256)
+            c.line(12.0, 48.0, 30.0, 38.0, 9.0, FULL, 256)
+            c.line(30.0, 42.0, 48.0, 26.0, 9.0, FULL, 256)
+            c.line(48.0, 28.0, 52.0, 46.0, 9.0, FULL, 256)
+        }
+        .Site => {
+            oval(mut c, 11.0, 11.0, 9.0, 9.0, 2.8)
+            c.line(33.0, 8.0, 33.0, 58.0, 7.0, FULL, 256)
+            c.line(8.0, 33.0, 58.0, 33.0, 7.0, FULL, 256)
+        }
+        .Program => {
+            c.disc(29.0, 37.0, 25.0, FULL, 256)
+            c.disc(38.0, 28.0, 8.5, 0, 256)
+            c.disc(57.0, 10.0, 8.0, FULL, 256)
+        }
+    }
 }
 
 pub fn Icons.show(all: Icons, t: Tool, mut c: draw.Canvas, x: i64, y: i64, lamp: (f32, f32), alpha: u32) {

@@ -28,6 +28,7 @@ pub enum Request {
 /// Everything apps share.
 pub struct Os {
     type_: draw.Type
+    icons: Icons
     files: Files
     sound: Speaker
     cable: Cable

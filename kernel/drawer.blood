@@ -1,7 +1,7 @@
 namespace kernel
 
 /// The launcher: a line to type on, and the tools that match.
-pub struct Drawer { open: bool, since: u64, picked: u64, filter: str, middle: i64, icons: Icons }
+pub struct Drawer { open: bool, since: u64, picked: u64, filter: str, middle: i64 }
 
 const LINE_HIGH: i64 = 58
 const ACROSS: u64 = 5
@@ -9,7 +9,7 @@ const CELL_WIDE: i64 = 128
 const CELL_HIGH: i64 = 124
 const DRAWER_WIDE: i64 = 672
 
-pub fn Drawer.new(wide: i64) -> Drawer { Drawer { open: false, since: 0, picked: 0, filter: "", middle: wide / 2, icons: Icons.new() } }
+pub fn Drawer.new(wide: i64) -> Drawer { Drawer { open: false, since: 0, picked: 0, filter: "", middle: wide / 2 } }
 
 pub fn Drawer.toggle(mut d: Drawer, now: u64) {
     d.open = !d.open
@@ -98,7 +98,7 @@ pub fn Drawer.show(d: Drawer, mut c: draw.Canvas, glass: draw.Glass, mut os: Os,
         let away_x = (pointer.x - x - ICON / 2).to_f32()
         let away_y = (pointer.y - y - ICON / 2).to_f32()
         let far = std.f32.sqrt(away_x * away_x + away_y * away_y) + 160.0
-        d.icons.show(shown[i], mut c, x, y - if picked { 3 } else { 0 }, (away_x / far * 0.3, away_y / far * 0.3), 256)
+        os.icons.show(shown[i], mut c, x, y - if picked { 3 } else { 0 }, (away_x / far * 0.3, away_y / far * 0.3), 256)
         let name = shown[i].name()
         let font = if picked { BOLD } else { MONO }
         let _ = os.type_.text(mut c, font, 14, r.x + (CELL_WIDE - os.type_.width(font, 14, name)) / 2, r.y + 94, name, if picked { BONE } else { TEXT })
