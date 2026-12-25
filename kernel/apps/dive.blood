@@ -20,10 +20,18 @@ pub struct Dive {
     beat: f32
     echoed: bool
     struck: u64
+    /// When the last red cell was caught, and what flies off it.
+    fed: u64
+    spray: Vec<Fleck>
     last: u64
     seed: u32
 }
 
+/// A drop on its way out of the picture. Places are in heights of the window, from its middle.
+@derive(Copy)
+priv struct Fleck { x: f32, y: f32, dx: f32, dy: f32, size: f32, age: f32 }
+
+const FLECK_LASTS: f32 = 0.55
 const DEEPEST: f32 = 28.0
 const RED_CELLS: u64 = 64
 const DIVE_FILE: str = "/home/notes/dive.txt"
@@ -33,7 +41,7 @@ pub fn Dive.new(os: Os) -> Dive {
     let d = Dive {
         artery: draw.Artery.new(), cells: draw.Cells.new(), stream: [], swim: draw.Swim { along: 0.0, x: 0.0, y: 0.0, lean: 0.0, pulse: 0.0 },
         drift: (0.0, 0.0), held: [false, false, false, false], pull: .None, mood: .Waiting, lives: 3, caught: 0, best: best_of(DIVE_FILE, os),
-        beat: 0.0, echoed: false, struck: 0, last: os.now, seed: (os.now & 0xffff).to_u32() + 1,
+        beat: 0.0, echoed: false, struck: 0, fed: 0, spray: [], last: os.now, seed: (os.now & 0xffff).to_u32() + 1,
     }
     for i in 0..RED_CELLS { let c = d.spawn(false); c.along = i.to_f32() * DEEPEST / RED_CELLS.to_f32() + 0.5; d.stream.push(c) }
     d
@@ -121,6 +129,16 @@ priv fn Dive.flow(mut d: Dive, dt: f32, mut os: Os) needs { Cpu } {
     let off = std.f32.sqrt(d.swim.x * d.swim.x + d.swim.y * d.swim.y)
     if off > 0.72 { d.swim.x *= 0.72 / off; d.swim.y *= 0.72 / off }
 
+    for i in 0..d.spray.len() {
+        let f = d.spray[i]
+        f.age += dt
+        f.x += f.dx * dt
+        f.y += f.dy * dt
+        f.dy += 1.1 * dt
+        d.spray[i] = f
+    }
+    while d.spray.len() > 0 && d.spray[0].age > FLECK_LASTS { let _ = d.spray.try_remove(0) }
+
     let whites: u64 = 0
     for i in 0..d.stream.len() {
         let c = d.stream[i].clone()
@@ -139,7 +157,11 @@ priv fn Dive.flow(mut d: Dive, dt: f32, mut os: Os) needs { Cpu } {
         }
         if away < CLOSE && before >= CLOSE && alive {
             let miss = std.f32.sqrt((c.x - d.swim.x) * (c.x - d.swim.x) + (c.y - d.swim.y) * (c.y - d.swim.y))
-            if miss < c.size + if c.white { 0.1 } else { 0.2 } { d.meet(c.white, mut os); c.along -= 1.0 }
+            if miss < c.size + if c.white { 0.1 } else { 0.3 } {
+                if !c.white { d.burst(c.x - d.swim.x, c.y - d.swim.y) }
+                d.meet(c.white, mut os)
+                c.along -= 1.0
+            }
         }
         if c.along < d.swim.along - 0.2 { c = d.spawn(false) }
         d.stream[i] = c
@@ -154,9 +176,20 @@ priv fn Dive.flow(mut d: Dive, dt: f32, mut os: Os) needs { Cpu } {
     }
 }
 
+// A cell breaks on the swimmer, on the side it came from.
+priv fn Dive.burst(mut d: Dive, x: f32, y: f32) {
+    for _ in 0..14u64 {
+        let turn = d.chance() * 6.2831853
+        let fast = 0.35 + d.chance() * 0.9
+        let (dx, dy) = (std.f32.cos(turn), std.f32.sin(turn))
+        d.spray.push(Fleck { x: x * 0.5 + dx * 0.05, y: y * 0.5 + dy * 0.05, dx: dx * fast + x, dy: dy * fast + y - 0.2, size: 0.008 + d.chance() * 0.016, age: 0.0 })
+    }
+}
+
 priv fn Dive.meet(mut d: Dive, white: bool, mut os: Os) needs { Cpu } {
     if !white {
         d.caught += 1
+        d.fed = os.now
         os.sound.mixer.now(.Drip, 380.0 + (d.caught % 12).to_f32() * 45.0, 0.6)
         return
     }
@@ -211,10 +244,19 @@ priv fn Dive.show(mut d: Dive, mut c: draw.Canvas, mut os: Os) {
     for i in 0..d.stream.len() { if d.stream[i].along > s.along { order.push((((d.stream[i].along - s.along) * 1000.0).to_u64(), i)) } }
     order.sort()
     for i in 0..order.len() { d.cells.show(mut c, d.artery, s, d.stream[order[order.len() - 1 - i].1]) }
+    let high = c.h.to_f32()
+    for i in 0..d.spray.len() {
+        let f = d.spray[i]
+        let left = 1.0 - f.age / FLECK_LASTS
+        if left > 0.0 { c.bead(c.w.to_f32() * 0.5 + f.x * high, high * (0.5 + f.y), f.size * high * left) }
+    }
     if hurt { c.shade(c.bounds(), BLOOD, ((700 - ago) * 150 / 700).to_u32()) }
 
     if d.mood != .Waiting {
-        let _ = os.type_.text(mut c, HEAVY, 40, 20, 8, "${d.caught}", BONE)
+        // The number jumps with every catch.
+        let since = os.now.saturating_sub(d.fed)
+        let jump = if d.fed != 0 && since < 200 { (200 - since) / 12 } else { 0 }
+        let _ = os.type_.text(mut c, HEAVY, 40 + jump, 20, 8, "${d.caught}", if jump > 0 { WET } else { BONE })
         for i in 0..3u64 {
             let x = c.w.to_f32() - 26.0 - i.to_f32() * 26.0
             if i < d.lives { c.bead(x, 34.0, 8.0) } else { c.drop(x, 34.0, 8.0, INK, 150) }
