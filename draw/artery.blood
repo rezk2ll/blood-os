@@ -431,23 +431,70 @@ priv fn thick(r2: f32) -> f32 { 2.0 * std.f32.sqrt(std.f32.max(1.0 - r2, 0.0)) *
 
 priv fn inside(x: f32, y: f32, z: f32) -> f32 { thick(x * x + y * y) - std.f32.abs(z) }
 
+// Where the view meets a red cell, from the front to the back in steps this long, or 9 beside it.
+priv fn front(x: f32, y: f32, cs: f32, sn: f32, step: f32) -> f32 {
+    let k = 1.05f32
+    while k > -1.05 {
+        if inside(x, y * cs + k * sn, k * cs - y * sn) > 0.0 { return k }
+        k -= step
+    }
+    9.0
+}
+
+const RIM: u64 = 32
+
+// How far the outline of a red cell is from its middle, over a quarter turn. The other three are the same.
+priv fn rim_of(cs: f32, sn: f32) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i in 0..RIM + 1 {
+        let turn = i.to_f32() / RIM.to_f32() * 1.5707963
+        let (x, y) = (std.f32.cos(turn), std.f32.sin(turn))
+        let (lo, hi) = (0.0f32, 1.05f32)
+        for _ in 0..9u64 {
+            let m = (lo + hi) * 0.5
+            if front(x * m, y * m, cs, sn, 0.01) < 2.0 { lo = m } else { hi = m }
+        }
+        out.push(lo)
+    }
+    out
+}
+
+// How far the outline is in this direction, and how much that changes with the turn.
+priv fn rim_at(rim: Vec<f32>, x: f32, y: f32) -> (f32, f32) {
+    let at = std.f32.atan2(std.f32.abs(y), std.f32.abs(x)) / 1.5707963 * RIM.to_f32()
+    let i = std.num.min(at.to_u64(), RIM - 1)
+    let by = rim[i + 1] - rim[i]
+    (rim[i] + by * (at - i.to_f32()), by * RIM.to_f32() / 1.5707963)
+}
+
+// How much of a spot this far inside the outline is covered. It fades over four spots, so that a cell
+// drawn large still knows where between two of them the outline runs.
+priv fn within(far: f32, slope: f32, long: f32) -> f32 {
+    let straight = far * long / std.f32.sqrt(long * long + slope * slope)
+    std.f32.clamp(0.5 + straight * FACE.to_f32() / 2.2 * 0.25, 0.0, 1.0)
+}
+
+/// How far out the outermost spot with a slope of its own is. The ones around it take the slope from there.
+const LIP: f32 = 0.985
+
 pub fn Cells.new() -> Cells {
     let faces: Vec<f32> = Vec.with_capacity((TILTS + 1) * FACE * FACE * 3)
     for t in 0..TILTS {
         let tilt = t.to_f32() / (TILTS - 1).to_f32() * 1.5707963
         let (cs, sn) = (std.f32.cos(tilt), std.f32.sin(tilt))
+        let rim = rim_of(cs, sn)
         for j in 0..FACE {
             for i in 0..FACE {
                 let x = (i.to_f32() + 0.5) / FACE.to_f32() * 2.2 - 1.1
                 let y = (j.to_f32() + 0.5) / FACE.to_f32() * 2.2 - 1.1
-                // Along the view, from the front to the back, turned into the frame of the cell.
-                let hit = 9.0f32
-                let k = 1.05f32
-                while k > -1.05 {
-                    if inside(x, y * cs + k * sn, k * cs - y * sn) > 0.0 { hit = k; break }
-                    k -= 0.05
-                }
-                if hit > 2.0 { for _ in 0..3u64 { faces.push(0.0) }; continue }
+                let d = std.f32.sqrt(x * x + y * y)
+                let (edge, slope) = rim_at(rim, x, y)
+                let cover = within(edge - d, slope, edge)
+                let pull = std.f32.min(edge * LIP / d, 1.0)
+                x *= pull
+                y *= pull
+                let hit = front(x, y, cs, sn, 0.05)
+                if hit > 2.0 { faces.push(x / (d * pull)); faces.push(y / (d * pull)); faces.push(cover); continue }
                 let (lo, hi) = (hit, hit + 0.05)
                 for _ in 0..6u64 {
                     let m = (lo + hi) * 0.5
@@ -462,7 +509,7 @@ pub fn Cells.new() -> Cells {
                 let long = std.f32.sqrt(nx * nx + ny * ny + nz * nz)
                 faces.push(nx / long)
                 faces.push((ny * cs - nz * sn) / long)
-                faces.push(1.0)
+                faces.push(cover)
             }
         }
     }
@@ -472,20 +519,24 @@ pub fn Cells.new() -> Cells {
             let y = (j.to_f32() + 0.5) / FACE.to_f32() * 2.2 - 1.1
             let d = std.f32.sqrt(x * x + y * y)
             let turn = std.f32.atan2(y, x)
-            let edge = 0.95 + 0.05 * std.f32.cos(turn * 13.0 + 2.0 * std.f32.sin(turn * 3.0))
-            if d > edge { for _ in 0..3u64 { faces.push(0.0) }; continue }
+            let wave = turn * 13.0 + 2.0 * std.f32.sin(turn * 3.0)
+            let edge = 0.95 + 0.05 * std.f32.cos(wave)
+            let cover = within(edge - d, 0.05 * std.f32.sin(wave) * (13.0 + 6.0 * std.f32.cos(turn * 3.0)), edge)
+            let pull = std.f32.min(edge * LIP / d, 1.0)
+            x *= pull
+            y *= pull
             // Knobs all over, on a grid laid over the ball.
-            let z = std.f32.sqrt(std.f32.max(1.0 - d * d, 0.0))
+            let z = std.f32.sqrt(std.f32.max(1.0 - x * x - y * y, 0.0))
             let (u, v) = (std.f32.asin(std.f32.clamp(x, -1.0, 1.0)) * 6.0, std.f32.asin(std.f32.clamp(y, -1.0, 1.0)) * 6.0)
             faces.push(x + 0.55 * std.f32.sin(u) * z)
             faces.push(y + 0.55 * std.f32.sin(v) * z)
-            faces.push(1.0)
+            faces.push(cover)
         }
     }
     Cells { faces: softened(softened(faces)), light: Light.new() }
 }
 
-// Averages every spot with its neighbours, which rounds off the stairs along the outlines.
+// Averages every spot with its neighbours, or the light would show the steps between them.
 priv fn softened(faces: Vec<f32>) -> Vec<f32> {
     let out = faces.clone()
     for t in 0..TILTS + 1 {
@@ -516,6 +567,13 @@ pub fn Artery.place(a: Artery, s: Swim, along: f32, x: f32, y: f32) -> Option<(f
     .Some((a.w.to_f32() * 0.5 + (dx * cs + dy * sn) * lens, a.h.to_f32() * 0.5 + (dy * cs - dx * sn) * lens, lens / z, z))
 }
 
+// A value of the faces between four spots, each weighed.
+@inline
+priv fn Cells.spot(all: Cells, at: u64, four: (f32, f32, f32, f32)) -> f32 {
+    let next = at + FACE * 3
+    all.faces[at] * four.0 + all.faces[at + 3] * four.1 + all.faces[next] * four.2 + all.faces[next + 3] * four.3
+}
+
 /// Draws one cell where the wall does not hide it. Draw the far ones first.
 priv fn Cells.show_band(all: Cells, mut px: [u32], top: u64, a: Artery, s: Swim, cell: Cell) {
     let .Some(p) = a.place(s, cell.along, cell.x, cell.y) else { return }
@@ -530,7 +588,10 @@ priv fn Cells.show_band(all: Cells, mut px: [u32], top: u64, a: Artery, s: Swim,
     // One that is about to hit the eye fades instead.
     let near = std.f32.clamp((z - 0.15) * 3.0, 0.0, 1.0)
     let tilt = std.f32.abs(part(cell.tilt * 0.5) * 2.0 - 1.0) * (TILTS - 1).to_f32()
-    let from = (if cell.white { TILTS } else { (tilt + 0.5).to_u64() }) * FACE * FACE * 3
+    // A small one takes the nearest tilt. On a large one the jump to the next would show.
+    let blends = !cell.white && r > 14.0 && tilt < (TILTS - 1).to_f32()
+    let from = (if cell.white { TILTS } else if blends { tilt.to_u64() } else { (tilt + 0.5).to_u64() }) * FACE * FACE * 3
+    let more = tilt - std.f32.floor(tilt)
     let turn = cell.turn + s.lean
     let (cs, sn) = (std.f32.cos(turn), std.f32.sin(turn))
     let scale = FACE.to_f32() / (2.2 * r)
@@ -549,14 +610,17 @@ priv fn Cells.show_band(all: Cells, mut px: [u32], top: u64, a: Artery, s: Swim,
             let (i, j) = (u.to_u64(), v.to_u64())
             let (fu, fv) = (u - i.to_f32(), v - j.to_f32())
             let at = from + (j * FACE + i) * 3
-            let next = at + FACE * 3
-            let (wp, wq, wr, wt) = ((1.0 - fu) * (1.0 - fv), fu * (1.0 - fv), (1.0 - fu) * fv, fu * fv)
-            let there = all.faces[at + 2] * wp + all.faces[at + 5] * wq + all.faces[next + 2] * wr + all.faces[next + 5] * wt
+            let four = ((1.0 - fu) * (1.0 - fv), fu * (1.0 - fv), (1.0 - fu) * fv, fu * fv)
+            let there = all.spot(at + 2, four)
+            if blends { there += (all.spot(at + 2 + FACE * FACE * 3, four) - there) * more }
             if there <= 0.5 - band * 0.5 { continue }
             let pixel = ((y - first) * a.w + x).to_u64()
             if px[((known - first) * a.w + x).to_u64()] >> 24 < far { continue }
-            let fu2 = (all.faces[at] * wp + all.faces[at + 3] * wq + all.faces[next] * wr + all.faces[next + 3] * wt) / there
-            let fv2 = (all.faces[at + 1] * wp + all.faces[at + 4] * wq + all.faces[next + 1] * wr + all.faces[next + 4] * wt) / there
+            let (fu2, fv2) = (all.spot(at, four), all.spot(at + 1, four))
+            if blends {
+                fu2 += (all.spot(at + FACE * FACE * 3, four) - fu2) * more
+                fv2 += (all.spot(at + 1 + FACE * FACE * 3, four) - fv2) * more
+            }
             let nx = fu2 * cs - fv2 * sn
             let ny = fu2 * sn + fv2 * cs
             let color: u32 = if cell.white {
