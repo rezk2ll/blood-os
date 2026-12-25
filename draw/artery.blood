@@ -1,0 +1,522 @@
+namespace draw
+
+/// The inside of an artery, seen by someone who swims in it.
+///
+/// The artery has a radius of 1. It bends and swells with every heartbeat, so the eye walks along
+/// a ray until it meets the wall. It does this for the corners of small tiles and blends in between,
+/// except where one bend hides another.
+pub struct Artery {
+    /// Slope around, slope along, paleness and nothing, for every spot of the wall.
+    wall: Vec<f32>
+    ramp: Vec<u32>
+    /// What the tile corners see: distance, turn, and how the light falls on three axes.
+    corners: Vec<f32>
+    row: Vec<f32>
+    /// How far away every pixel is.
+    depth: Vec<f32>
+    w: i64
+    h: i64
+}
+
+/// Where the swimmer is: how far along, how far off the middle, how much it leans, and how far the
+/// pulse has travelled.
+@derive(Copy)
+pub struct Swim { along: f32, x: f32, y: f32, lean: f32, pulse: f32 }
+
+const SPOTS: u64 = 512
+/// The first spot of a row is there again at its end, and the first row below the last one.
+const ROW: u64 = (SPOTS + 1) * 4
+const SPOT: f32 = 0.012271846
+const TILE_W: u64 = 8
+const TILE_H: u64 = 8
+const LARGE: u64 = 500000
+const SEEN: u64 = 5
+const FURTHEST: f32 = 30.0
+const STEPS: u64 = 26
+/// Wide enough to feel the walls pass.
+const LENS: f32 = 0.62
+/// The light that the stream itself sends back from afar.
+const HAZE: f32 = 0.13
+const LAMP: [f32; 3] = [-0.42, -0.5, 0.1]
+
+// How wide it bends to the side and up, how often, and from where.
+const BENDS: [(f32, f32, f32); 4] = [(2.3, 0.031, 0.0), (0.55, 0.083, 0.3), (1.7, 0.037, 0.21), (0.5, 0.071, 0.65)]
+
+/// How far the middle of the artery has moved to the side and down at this distance.
+pub fn middle(at: f32) -> (f32, f32) {
+    let v: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    for i in 0..4u64 { v[i] = BENDS[i].0 * wave(at * BENDS[i].1 + BENDS[i].2) }
+    (v[0] + v[1], v[2] + v[3])
+}
+
+@inline
+priv fn part(x: f32) -> f32 { x - std.f32.floor(x) }
+
+// A sine of whole turns, near enough, and the same for eight at a time.
+priv fn wave(turns: f32) -> f32 {
+    let t = part(turns) - 0.5
+    let p = t * (std.f32.abs(t) * 16.0 - 8.0)
+    p * (0.775 + 0.225 * std.f32.abs(p))
+}
+
+@inline
+priv fn all(x: f32) -> simd<f32, 8> { std.simd.f32x8.splat(x) }
+
+@inline
+priv fn waves(turns: simd<f32, 8>) -> simd<f32, 8> {
+    let whole = std.simd.i32x8.to_f32(std.simd.f32x8.to_i32(turns))
+    let t = turns - whole - all(0.5)
+    let p = t * (std.simd.f32x8.abs(t) * all(16.0) - all(8.0))
+    p * (all(0.775) + all(0.225) * std.simd.f32x8.abs(p))
+}
+
+// Random values on a grid that repeats after `wide` by `high`, blended in between.
+priv fn knit(u: f32, v: f32, wide: u32, high: u32, seed: u32) -> f32 {
+    let x = u * wide.to_f32()
+    let y = v * high.to_f32()
+    let (fx, fy) = (std.f32.floor(x), std.f32.floor(y))
+    let ix = (fx + (wide * 8).to_f32()).to_u32()
+    let iy = (fy + (high * 8).to_f32()).to_u32()
+    let tx = smooth(0.0, 1.0, x - fx)
+    let ty = smooth(0.0, 1.0, y - fy)
+    let sum = 0.0f32
+    for k in 0..4u32 {
+        let n = hash(((ix + (k & 1)) % wide) | ((iy + (k >> 1)) % high) << 10 | seed << 20)
+        sum += (n & 0xffff).to_f32() / 65535.0 * if k & 1 == 1 { tx } else { 1.0 - tx } * if k >> 1 == 1 { ty } else { 1.0 - ty }
+    }
+    sum
+}
+
+pub fn Artery.new() -> Artery {
+    let a = Artery { wall: Vec.filled((SPOTS + 1) * ROW, 0.0f32), ramp: Vec.with_capacity(RAMP), corners: [], row: [], depth: [], w: 0, h: 0 }
+    for i in 0..RAMP { a.ramp.push(tone(i.to_f32() / (RAMP - 1).to_f32())) }
+    let high: Vec<f32> = Vec.with_capacity(SPOTS * SPOTS)
+    for j in 0..SPOTS {
+        let v = j.to_f32() / SPOTS.to_f32()
+        for i in 0..SPOTS {
+            let u = i.to_f32() / SPOTS.to_f32()
+            let su = u + (knit(u, v, 5, 6, 1) - 0.5) * 0.12
+            let sv = v + (knit(u, v, 6, 5, 2) - 0.5) * 0.12
+            // Long folds with the stream, softer lumps, and a fine grain.
+            let fold = knit(su, sv, 16, 5, 3)
+            let vein = 1.0 - std.f32.abs(knit(su, sv, 7, 7, 4) * 2.0 - 1.0)
+            let twig = 1.0 - std.f32.abs(knit(sv, su, 15, 15, 5) * 2.0 - 1.0)
+            let line = smooth(0.86, 1.0, vein) + 0.6 * smooth(0.88, 1.0, twig)
+            high.push(0.20 * fold + 0.055 * knit(su, sv, 26, 22, 6) + 0.018 * knit(u, v, 64, 64, 7) + 0.03 * line)
+            a.wall[j * ROW + i * 4 + 2] = 0.72 + 0.34 * knit(u, v, 9, 9, 8) - 0.42 * std.f32.min(line, 1.0)
+        }
+    }
+    for j in 0..SPOTS {
+        for i in 0..SPOTS {
+            let at = j * ROW + i * 4
+            a.wall[at] = (high[j * SPOTS + (i + 1) % SPOTS] - high[j * SPOTS + (i + SPOTS - 1) % SPOTS]) / (2.0 * SPOT)
+            a.wall[at + 1] = (high[(j + 1) % SPOTS * SPOTS + i] - high[(j + SPOTS - 1) % SPOTS * SPOTS + i]) / (2.0 * SPOT)
+        }
+        for l in 0..4u64 { a.wall[j * ROW + SPOTS * 4 + l] = a.wall[j * ROW + l] }
+    }
+    for i in 0..ROW { a.wall[SPOTS * ROW + i] = a.wall[i] }
+    a
+}
+
+pub fn Artery.fit(mut a: Artery, w: i64, h: i64) {
+    if a.w == w && a.h == h { return }
+    a.w = w
+    a.h = h
+    a.depth = Vec.filled((w * h).to_u64(), 0.0f32)
+    a.corners = Vec.filled(a.across() * (h.to_u64() / TILE_H + 2) * SEEN, 0.0f32)
+    a.row = Vec.filled(a.across() * SEEN, 0.0f32)
+}
+
+// How many corners a row has, rounded up to what eight at a time need.
+priv fn Artery.across(a: Artery) -> u64 { (a.w.to_u64() / TILE_W + 2 + 7) / 8 * 8 }
+
+priv fn Artery.skips(a: Artery) -> bool { a.depth.len() > LARGE }
+
+/// How far the eye is from the screen, in pixels.
+pub fn Artery.lens(a: Artery) -> f32 { std.f32.max(a.h.to_f32(), a.w.to_f32() * 0.6) * LENS }
+
+/// The artery as one swimmer sees it.
+@derive(Copy)
+priv struct Look {
+    s: Swim
+    phase: [f32; 4]
+    start: (f32, f32)
+    aim: (f32, f32)
+}
+
+/// Where the swimmer looks: a little ahead, into the bend.
+priv fn aim_of(along: f32) -> (f32, f32) {
+    let here = middle(along)
+    let there = middle(along + 2.5)
+    ((there.0 - here.0) / 2.5, (there.1 - here.1) / 2.5)
+}
+
+priv fn Look.of(s: Swim) -> Look {
+    let phase: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    for i in 0..4u64 { phase[i] = part(s.along * BENDS[i].1 + BENDS[i].2) }
+    Look { s, phase, start: middle(s.along), aim: aim_of(s.along) }
+}
+
+// Off the middle of the artery at distance z, for eight rays.
+@inline
+priv fn Look.bend(k: Look, z: simd<f32, 8>) -> (simd<f32, 8>, simd<f32, 8>) {
+    let x = all(BENDS[0].0) * waves(z * all(BENDS[0].1) + all(k.phase[0])) + all(BENDS[1].0) * waves(z * all(BENDS[1].1) + all(k.phase[1]))
+    let y = all(BENDS[2].0) * waves(z * all(BENDS[2].1) + all(k.phase[2])) + all(BENDS[3].0) * waves(z * all(BENDS[3].1) + all(k.phase[3]))
+    (x - all(k.start.0 + k.s.x) - z * all(k.aim.0), y - all(k.start.1 + k.s.y) - z * all(k.aim.1))
+}
+
+/// What eight rays meet: distance, where around, and the light on three axes.
+@derive(Copy)
+priv struct Met { z: simd<f32, 8>, x: simd<f32, 8>, y: simd<f32, 8>, out: simd<f32, 8>, round: simd<f32, 8>, on: simd<f32, 8> }
+
+@inline
+priv fn Look.meet(k: Look, dx: simd<f32, 8>, dy: simd<f32, 8>) -> Met {
+    let steep = all(1.0) / (std.simd.f32x8.sqrt(dx * dx + dy * dy) + all(0.26))
+    let z = all(0.0)
+    let (px, py, d) = (z, z, z)
+    for _ in 0..STEPS {
+        let (bx, by) = k.bend(z)
+        px = dx * z - bx
+        py = dy * z - by
+        d = std.simd.f32x8.sqrt(px * px + py * py)
+        let wide = all(1.0) + all(0.07) * waves(z * all(0.16) + all(k.s.pulse))
+        z = std.simd.f32x8.min(std.simd.f32x8.max(z + (wide - d) * steep, all(0.0)), all(FURTHEST))
+    }
+    // Which way the wall faces, bends included.
+    let (ax, ay) = k.bend(z + all(0.2))
+    let (bx, by) = k.bend(z)
+    let inv = all(1.0) / std.simd.f32x8.max(d, all(0.05))
+    let nx = all(0.0) - px * inv
+    let ny = all(0.0) - py * inv
+    let tip = all(0.0) - (nx * (ax - bx) + ny * (ay - by)) * all(5.0)
+    // Halfway between the way to the lamp and the way to the eye.
+    let lx = all(LAMP[0]) - dx * z
+    let ly = all(LAMP[1]) - dy * z
+    let lz = all(LAMP[2]) - z
+    let li = all(1.0) / std.simd.f32x8.sqrt(lx * lx + ly * ly + lz * lz + all(0.001))
+    let vi = all(1.0) / std.simd.f32x8.sqrt(dx * dx + dy * dy + all(1.0))
+    let hx = lx * li - dx * vi
+    let hy = ly * li - dy * vi
+    let hz = lz * li - vi
+    let hi = all(1.0) / std.simd.f32x8.sqrt(hx * hx + hy * hy + hz * hz + all(0.001))
+    Met { z, x: px, y: py, out: (nx * hx + ny * hy + tip * hz) * hi, round: (ny * hx - nx * hy) * hi, on: hz * hi }
+}
+
+/// Draws the wall, and remembers how far away it is.
+pub fn Artery.show(mut a: Artery, mut c: Canvas, s: Swim) {
+    if a.w != c.w || a.h != c.h { return }
+    let k = Look.of(s)
+    let lens = 1.0 / a.lens()
+    let (cs, sn) = (std.f32.cos(s.lean) * lens, std.f32.sin(s.lean) * lens)
+    let (half_w, half_h) = (a.w.to_f32() * 0.5, a.h.to_f32() * 0.5)
+    let across = a.across()
+    let rows = a.h.to_u64() / TILE_H + 2
+    let steps: simd<f32, 8> = std.simd.f32x8.from_array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
+    for j in 0..rows {
+        let y = (j * TILE_H).to_f32() - half_h
+        let i: u64 = 0
+        while i < across {
+            let x = (all(i.to_f32()) + steps) * all(TILE_W.to_f32()) - all(half_w)
+            let m = k.meet(x * all(cs) - all(y * sn), x * all(sn) + all(y * cs))
+            let at = (j * SEEN) * across + i
+            std.simd.f32x8.store_slice(m.z, mut a.corners, at)
+            std.simd.f32x8.store_slice(m.out, mut a.corners, at + across * 2)
+            std.simd.f32x8.store_slice(m.round, mut a.corners, at + across * 3)
+            std.simd.f32x8.store_slice(m.on, mut a.corners, at + across * 4)
+            for l in 0..8u64 { a.corners[at + across + l] = turn_of(std.simd.f32x8.lane(m.x, l), std.simd.f32x8.lane(m.y, l)) }
+            i += 8
+        }
+    }
+    let w = a.w.to_u64()
+    // The map repeats, so only the rest counts; small numbers keep their precision.
+    let along = part(s.along / (SPOT * SPOTS.to_f32())) * SPOT * SPOTS.to_f32()
+    // On a large canvas every other row is made up from its neighbours.
+    let skips = a.skips()
+    for y in 0..a.h.to_u64() {
+        if skips && y % 2 == 1 && y + 1 < a.h.to_u64() { continue }
+        let j = y / TILE_H
+        let up = j * SEEN * across
+        let down = up + SEEN * across
+        let t = all((y % TILE_H).to_f32() / TILE_H.to_f32())
+        let i: u64 = 0
+        while i < SEEN * across {
+            let from = std.simd.f32x8.load_slice(a.corners, up + i)
+            let by = std.simd.f32x8.load_slice(a.corners, down + i) - from
+            if i >= across && i < across * 2 { by = short(by) }
+            std.simd.f32x8.store_slice(from + by * t, mut a.row, i)
+            i += 8
+        }
+        let line = c.px.slice_mut(y * w, y * w + w)
+        let far = a.depth.slice_mut(y * w, y * w + w)
+        for tile in 0..(w + TILE_W - 1) / TILE_W {
+            let x0 = tile * TILE_W
+            let n = std.num.min(TILE_W, w - x0)
+            let (p, q) = (up + tile, down + tile)
+            let (z0, z1, z2, z3) = (a.corners[p], a.corners[p + 1], a.corners[q], a.corners[q + 1])
+            let near = std.f32.min(std.f32.min(z0, z1), std.f32.min(z2, z3))
+            let most = std.f32.max(std.f32.max(z0, z1), std.f32.max(z2, z3))
+            if most > near * 1.5 + 0.2 && near < 16.0 {
+                let ry = y.to_f32() - half_h
+                let rx = all(x0.to_f32() - half_w) + steps
+                let m = k.meet(rx * all(cs) - all(ry * sn), rx * all(sn) + all(ry * cs))
+                let turns: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                for l in 0..8u64 { turns[l] = turn_of(std.simd.f32x8.lane(m.x, l), std.simd.f32x8.lane(m.y, l)) }
+                shade(a.wall, a.ramp, m.z, std.simd.f32x8.from_array(turns), m.out, m.round, m.on, along, mut line, mut far, x0, n)
+                continue
+            }
+            let turn = a.row[across + tile]
+            let by = a.row[across + tile + 1] - turn
+            by -= std.f32.floor(by + 0.5)
+            shade(
+                a.wall, a.ramp, between(a.row, tile, steps), all(turn) + steps * all(by * 0.125), between(a.row, across * 2 + tile, steps),
+                between(a.row, across * 3 + tile, steps), between(a.row, across * 4 + tile, steps), along, mut line, mut far, x0, n,
+            )
+        }
+        if skips && y % 2 == 0 && y > 1 { c.fill_in(y - 1) }
+    }
+}
+
+// Makes a row the average of the one above and the one below.
+@overflow(wrap)
+priv fn Canvas.fill_in(mut c: Canvas, y: u64) {
+    let w = c.w.to_u64()
+    let but_last = std.simd.u32x8.splat(0xfefefe)
+    let one = std.simd.u32x8.splat(1)
+    let i: u64 = 0
+    while i + 8 <= w {
+        let above = std.simd.u32x8.load_slice(c.px, (y - 1) * w + i)
+        let below = std.simd.u32x8.load_slice(c.px, (y + 1) * w + i)
+        std.simd.u32x8.store_slice((above & below) + (((above ^ below) & but_last) >> one), mut c.px, y * w + i)
+        i += 8
+    }
+    while i < w { c.px[y * w + i] = mix(c.px[(y - 1) * w + i], c.px[(y + 1) * w + i], 128); i += 1 }
+}
+
+// The short way around between two turns.
+@inline
+priv fn short(by: simd<f32, 8>) -> simd<f32, 8> {
+    let less = std.simd.f32x8.select(by > all(0.5), by - all(1.0), by)
+    std.simd.f32x8.select(less < all(-0.5), less + all(1.0), less)
+}
+
+@inline
+priv fn turn_of(x: f32, y: f32) -> f32 { std.f32.atan2(y, x) * 0.15915494 + 2.0 }
+
+// How much of what is this far away comes through.
+@inline
+priv fn clear_to(z: f32) -> f32 { 1.0 / (1.0 + z * 0.07 + z * z * z * 0.0012) }
+
+// Eight values on the way from one corner to the next.
+@inline
+priv fn between(row: Vec<f32>, at: u64, steps: simd<f32, 8>) -> simd<f32, 8> { all(row[at]) + steps * all((row[at + 1] - row[at]) * 0.125) }
+
+// Colors the first `n` of eight pixels in a row.
+@inline
+@overflow(wrap)
+priv fn shade(wall: Vec<f32>, ramp: Vec<u32>, z: simd<f32, 8>, turn: simd<f32, 8>, out: simd<f32, 8>, round: simd<f32, 8>, on: simd<f32, 8>, along: f32, mut line: [u32], mut far: [f32], x0: u64, n: u64) {
+    let u = std.simd.f32x8.max(turn, all(0.0)) * all(SPOTS.to_f32())
+    let v = (z + all(along)) * all(1.0 / SPOT)
+    let (i, j) = (std.simd.f32x8.to_i32(u), std.simd.f32x8.to_i32(v))
+    let (us, vs) = (std.simd.i32x8.to_array(i), std.simd.i32x8.to_array(j))
+    let fu = std.simd.f32x8.to_array(u - std.simd.i32x8.to_f32(i))
+    let fv = std.simd.f32x8.to_array(v - std.simd.i32x8.to_f32(j))
+    let hus: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let hvs: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let pales: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for l in 0..8u64 {
+        let at = (vs[l].to_u64() & (SPOTS - 1)) * ROW + (us[l].to_u64() & (SPOTS - 1)) * 4
+        // Two spots beside each other in one go, and the two below them.
+        let above = std.simd.f32x8.load_slice(wall, at)
+        let pair = std.simd.f32x8.to_array(above + (std.simd.f32x8.load_slice(wall, at + ROW) - above) * all(fv[l]))
+        hus[l] = pair[0] + (pair[4] - pair[0]) * fu[l]
+        hvs[l] = pair[1] + (pair[5] - pair[1]) * fu[l]
+        pales[l] = pair[2] + (pair[6] - pair[2]) * fu[l]
+    }
+    let one = all(1.0)
+    // Far away the folds are smaller than a pixel and would only sparkle.
+    let calm = one / (one + z * z * all(0.02))
+    let hu = std.simd.f32x8.from_array(hus) * calm
+    let hv = std.simd.f32x8.from_array(hvs) * calm
+    let face = std.simd.f32x8.max((out - hu * round - hv * on) / std.simd.f32x8.sqrt(one + hu * hu + hv * hv), all(0.0))
+    let fog = one / (one + z * all(0.07) + z * z * z * all(0.0012))
+    let f2 = face * face
+    let f4 = f2 * f2
+    let f16 = f4 * f4 * f4 * f4
+    let light = fog * (std.simd.f32x8.from_array(pales) * (all(0.10) + all(0.56) * f2) + all(0.60) * f16 * f4) + (one - fog) * all(HAZE)
+    let tones = std.simd.i32x8.to_array(std.simd.f32x8.to_i32(std.simd.f32x8.clamp(light, 0.0, 1.0) * all((RAMP - 1).to_f32())))
+    let zs = std.simd.f32x8.to_array(z)
+    for l in 0..n { line[x0 + l] = ramp[tones[l].to_u64()]; far[x0 + l] = zs[l] }
+}
+
+/// How things that swim along look: red cells, dented on both sides, and a white one with knobs.
+pub struct Cells {
+    /// Where the surface faces and how much of it is there, tilt after tilt.
+    faces: Vec<f32>
+    light: Light
+}
+
+const TILTS: u64 = 12
+const FACE: u64 = 72
+
+/// Something in the stream: `along` the artery, `x` and `y` off its middle.
+@derive(Copy)
+pub struct Cell { along: f32, x: f32, y: f32, size: f32, tilt: f32, turn: f32, white: bool }
+
+// Half as thick as a red cell is this far from its middle. Measured on real ones (Evans and Fung, 1972).
+priv fn thick(r2: f32) -> f32 { 2.0 * std.f32.sqrt(std.f32.max(1.0 - r2, 0.0)) * (0.0518 + 0.5007 * r2 - 0.2807 * r2 * r2) }
+
+priv fn inside(x: f32, y: f32, z: f32) -> f32 { thick(x * x + y * y) - std.f32.abs(z) }
+
+pub fn Cells.new() -> Cells {
+    let faces: Vec<f32> = Vec.with_capacity((TILTS + 1) * FACE * FACE * 3)
+    for t in 0..TILTS {
+        let tilt = t.to_f32() / (TILTS - 1).to_f32() * 1.5707963
+        let (cs, sn) = (std.f32.cos(tilt), std.f32.sin(tilt))
+        for j in 0..FACE {
+            for i in 0..FACE {
+                let x = (i.to_f32() + 0.5) / FACE.to_f32() * 2.2 - 1.1
+                let y = (j.to_f32() + 0.5) / FACE.to_f32() * 2.2 - 1.1
+                // Along the view, from the front to the back, turned into the frame of the cell.
+                let hit = 9.0f32
+                let k = 1.05f32
+                while k > -1.05 {
+                    if inside(x, y * cs + k * sn, k * cs - y * sn) > 0.0 { hit = k; break }
+                    k -= 0.05
+                }
+                if hit > 2.0 { for _ in 0..3u64 { faces.push(0.0) }; continue }
+                let (lo, hi) = (hit, hit + 0.05)
+                for _ in 0..6u64 {
+                    let m = (lo + hi) * 0.5
+                    if inside(x, y * cs + m * sn, m * cs - y * sn) > 0.0 { lo = m } else { hi = m }
+                }
+                let (cx, cy, cz) = (x, y * cs + lo * sn, lo * cs - y * sn)
+                // The slope of the surface, in the frame of the cell and back.
+                let r2 = std.f32.min(cx * cx + cy * cy, 0.985)
+                let steep = (thick(r2 + 0.01) - thick(r2 - 0.01)) / 0.02 * 2.0
+                let side: f32 = if cz >= 0.0 { 1.0 } else { -1.0 }
+                let (nx, ny, nz) = (0.0 - cx * steep, 0.0 - cy * steep, side)
+                let long = std.f32.sqrt(nx * nx + ny * ny + nz * nz)
+                faces.push(nx / long)
+                faces.push((ny * cs - nz * sn) / long)
+                faces.push(1.0)
+            }
+        }
+    }
+    for j in 0..FACE {
+        for i in 0..FACE {
+            let x = (i.to_f32() + 0.5) / FACE.to_f32() * 2.2 - 1.1
+            let y = (j.to_f32() + 0.5) / FACE.to_f32() * 2.2 - 1.1
+            let d = std.f32.sqrt(x * x + y * y)
+            let turn = std.f32.atan2(y, x)
+            let edge = 0.95 + 0.05 * std.f32.cos(turn * 13.0 + 2.0 * std.f32.sin(turn * 3.0))
+            if d > edge { for _ in 0..3u64 { faces.push(0.0) }; continue }
+            // Knobs all over, on a grid laid over the ball.
+            let z = std.f32.sqrt(std.f32.max(1.0 - d * d, 0.0))
+            let (u, v) = (std.f32.asin(std.f32.clamp(x, -1.0, 1.0)) * 6.0, std.f32.asin(std.f32.clamp(y, -1.0, 1.0)) * 6.0)
+            faces.push(x + 0.55 * std.f32.sin(u) * z)
+            faces.push(y + 0.55 * std.f32.sin(v) * z)
+            faces.push(1.0)
+        }
+    }
+    Cells { faces: softened(faces), light: Light.new() }
+}
+
+// Averages every spot with its neighbours, which rounds off the stairs along the outlines.
+priv fn softened(faces: Vec<f32>) -> Vec<f32> {
+    let out = faces.clone()
+    for t in 0..TILTS + 1 {
+        for j in 1..FACE - 1 {
+            for i in 1..FACE - 1 {
+                for k in 0..3u64 {
+                    let at = ((t * FACE + j) * FACE + i) * 3 + k
+                    let sum = faces[at] * 4.0 + (faces[at - 3] + faces[at + 3] + faces[at - FACE * 3] + faces[at + FACE * 3]) * 2.0
+                    out[at] = (sum + faces[at - FACE * 3 - 3] + faces[at - FACE * 3 + 3] + faces[at + FACE * 3 - 3] + faces[at + FACE * 3 + 3]) / 16.0
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Where on the screen something in the stream is, how large, and how far away; or nothing behind the eye.
+pub fn Artery.place(a: Artery, s: Swim, along: f32, x: f32, y: f32) -> Option<(f32, f32, f32, f32)> {
+    let z = along - s.along
+    if z < 0.12 || z > FURTHEST { return .None }
+    let here = middle(s.along)
+    let there = middle(along)
+    let aim = aim_of(s.along)
+    let dx = (there.0 - here.0 - z * aim.0 + x - s.x) / z
+    let dy = (there.1 - here.1 - z * aim.1 + y - s.y) / z
+    let (cs, sn) = (std.f32.cos(s.lean), std.f32.sin(s.lean))
+    let lens = a.lens()
+    .Some((a.w.to_f32() * 0.5 + (dx * cs + dy * sn) * lens, a.h.to_f32() * 0.5 + (dy * cs - dx * sn) * lens, lens / z, z))
+}
+
+/// Draws one cell where the wall does not hide it. Draw the far ones first.
+pub fn Cells.show(all: Cells, mut c: Canvas, a: Artery, s: Swim, cell: Cell) {
+    let .Some(p) = a.place(s, cell.along, cell.x, cell.y) else { return }
+    let r = cell.size * p.2
+    if r < 0.8 { return }
+    let box = c.clip.meet(around(p.0, p.1, r * 1.1))
+    if box.is_empty() { return }
+    let z = p.3
+    let fog = clear_to(z * 0.8)
+    // One that is about to hit the eye fades instead.
+    let near = std.f32.clamp((z - 0.15) * 3.0, 0.0, 1.0)
+    let tilt = std.f32.abs(part(cell.tilt * 0.5) * 2.0 - 1.0) * (TILTS - 1).to_f32()
+    let from = (if cell.white { TILTS } else { (tilt + 0.5).to_u64() }) * FACE * FACE * 3
+    let turn = cell.turn + s.lean
+    let (cs, sn) = (std.f32.cos(turn), std.f32.sin(turn))
+    let scale = FACE.to_f32() / (2.2 * r)
+    let half = FACE.to_f32() * 0.5 - 0.5
+    let most = FACE.to_f32() - 1.01
+    for y in box.y..box.bottom() {
+        let ry = y.to_f32() + 0.5 - p.1
+        let known = if a.skips() { y - y % 2 } else { y }
+        for x in box.x..box.right() {
+            let rx = x.to_f32() + 0.5 - p.0
+            let u = (rx * cs + ry * sn) * scale + half
+            let v = (ry * cs - rx * sn) * scale + half
+            if u < 0.0 || v < 0.0 || u >= most || v >= most { continue }
+            let (i, j) = (u.to_u64(), v.to_u64())
+            let (fu, fv) = (u - i.to_f32(), v - j.to_f32())
+            let at = from + (j * FACE + i) * 3
+            let next = at + FACE * 3
+            let (wp, wq, wr, wt) = ((1.0 - fu) * (1.0 - fv), fu * (1.0 - fv), (1.0 - fu) * fv, fu * fv)
+            let there = all.faces[at + 2] * wp + all.faces[at + 5] * wq + all.faces[next + 2] * wr + all.faces[next + 5] * wt
+            if there < 0.3 { continue }
+            let pixel = (y * c.w + x).to_u64()
+            if a.depth[(known * c.w + x).to_u64()] < z { continue }
+            let fu2 = (all.faces[at] * wp + all.faces[at + 3] * wq + all.faces[next] * wr + all.faces[next + 3] * wt) / there
+            let fv2 = (all.faces[at + 1] * wp + all.faces[at + 4] * wq + all.faces[next + 1] * wr + all.faces[next + 4] * wt) / there
+            let nx = fu2 * cs - fv2 * sn
+            let ny = fu2 * sn + fv2 * cs
+            let color: u32 = if cell.white {
+                let lit = std.f32.clamp(0.42 - 0.45 * nx - 0.55 * ny, 0.05, 1.0)
+                mix(0x2c1014, 0xfff4e8, (lit * 256.0).to_u32())
+            } else { moist(all.light.at(nx, ny)) }
+            let cover = std.f32.clamp((there - 0.3) / 0.4, 0.0, 1.0) * near
+            c.px[pixel] = mix(c.px[pixel], mix(0x0a0406, color, (fog * 256.0).to_u32()), (cover * 256.0).to_u32())
+        }
+    }
+}
+
+test "the wall is nearer at the edge of the screen than in the middle" {
+    let a = Artery.new()
+    let c = Canvas.new(320, 200, 0)
+    a.fit(320, 200)
+    let s = Swim { along: 4.0, x: 0.0, y: 0.0, lean: 0.0, pulse: 0.0 }
+    a.show(mut c, s)
+    assert a.depth[100 * 320 + 2] < 3.0
+    assert a.depth[100 * 320 + 160] > a.depth[100 * 320 + 2] * 2.0
+    let before = c.px.clone()
+    let cells = Cells.new()
+    cells.show(mut c, a, s, Cell { along: 6.0, x: 0.0, y: 0.0, size: 0.3, tilt: 0.2, turn: 0.4, white: false })
+    let changed: u64 = 0
+    for i in 0..before.len() { if before[i] != c.px[i] { changed += 1 } }
+    assert changed > 500
+    // Behind the wall nothing shows.
+    before = c.px.clone()
+    cells.show(mut c, a, s, Cell { along: 7.0, x: 3.0, y: 0.0, size: 0.3, tilt: 0.2, turn: 0.4, white: true })
+    assert before == c.px
+}

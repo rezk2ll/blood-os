@@ -23,12 +23,7 @@ const STEP: i64 = 22
 const BEST_FILE: str = "/home/notes/leech.txt"
 
 pub fn Leech.new(os: Os) -> Leech {
-    let best = try { std.text.from_utf8_lossy(os.files.fs.read(BEST_FILE)?).trim().parse_u64()? } catch {
-        vein.Refused { .. } => 0
-        std.Malformed { .. } => 0
-        std.Overflow { .. } => 0
-    }
-    let l = Leech { body: [], way: (1, 0), turns: [], drop: (0, 0), mood: .Waiting, moved: 0, grow: 0, best, seed: (os.now & 0xffff).to_u32() + 1 }
+    let l = Leech { body: [], way: (1, 0), turns: [], drop: (0, 0), mood: .Waiting, moved: 0, grow: 0, best: best_of(BEST_FILE, os), seed: (os.now & 0xffff).to_u32() + 1 }
     l.reset()
     l
 }
@@ -69,13 +64,7 @@ priv fn Leech.move_on(mut l: Leech, mut os: Os) needs { Cpu } {
         l.mood = .Dead
         os.sound.mixer.now(.Kick, 60.0, 1.0)
         os.sound.mixer.now(.Choir, 110.0, 0.7)
-        if l.score() > l.best {
-            l.best = l.score()
-            let line: Vec<u8> = []
-            line.push_str("${l.best}\n")
-            try { os.files.fs.write(BEST_FILE, line, unix_time())? } catch { vein.Refused { .. } => {} }
-            os.files.sync()
-        }
+        if l.score() > l.best { l.best = l.score(); keep_best(BEST_FILE, l.best, mut os) }
         return
     }
     let _ = l.body.insert(0, head) ?? return
@@ -98,7 +87,7 @@ pub fn Leech.on(mut l: Leech, e: Event, mut c: draw.Canvas, mut os: Os) needs { 
     match e {
         .Draw => { l.draw(mut c, mut os); return }
         .Tick => {
-            if l.mood != .Alive { return }
+            if l.mood != .Alive || !os.front { return }
             let pause = 130 - std.num.min(l.score(), 70)
             if os.now - l.moved < pause { return }
             l.moved = os.now

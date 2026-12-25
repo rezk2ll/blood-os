@@ -211,6 +211,11 @@ priv fn Tool.carve(t: Tool, mut c: draw.Canvas) {
             dot(mut c, last.0, last.1, 10.0, FULL)
             dot(mut c, last.0 + 2.0, last.1 - 2.0, 2.6, 0)
         }
+        .Dive => {
+            oval(mut c, 36.0, 36.0, 26.0, 26.0, 9.0)
+            oval(mut c, 40.0, 33.0, 13.0, 13.0, 6.5)
+            dot(mut c, 43.0, 31.0, 5.0, FULL)
+        }
         .Vitals => stroke(mut c, 8.0, FULL, [(7.0, 40.0), (20.0, 40.0), (29.0, 15.0), (42.0, 59.0), (50.0, 34.0), (54.0, 40.0), (65.0, 40.0)])
         .Settings => {
             for i in 0..8u64 {

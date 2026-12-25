@@ -1,0 +1,233 @@
+namespace kernel
+
+/// Swim down an artery. Catch the red cells, keep away from the white ones.
+pub struct Dive {
+    artery: draw.Artery
+    cells: draw.Cells
+    stream: Vec<draw.Cell>
+    swim: draw.Swim
+    /// Sideways, in radii a second.
+    drift: (f32, f32)
+    /// Left, right, up and down, while they are held.
+    held: [bool; 4]
+    /// Where the pointer pulls, while the button is down.
+    pull: Option<(f32, f32)>
+    mood: Mood
+    lives: u64
+    caught: u64
+    best: u64
+    /// Between two heartbeats, from 0 to 1, and whether the second half of this one was heard.
+    beat: f32
+    echoed: bool
+    struck: u64
+    last: u64
+    seed: u32
+}
+
+const DEEPEST: f32 = 28.0
+const RED_CELLS: u64 = 64
+const DIVE_FILE: str = "/home/notes/dive.txt"
+const CLOSE: f32 = 0.2
+
+pub fn Dive.new(os: Os) -> Dive {
+    let d = Dive {
+        artery: draw.Artery.new(), cells: draw.Cells.new(), stream: [], swim: draw.Swim { along: 0.0, x: 0.0, y: 0.0, lean: 0.0, pulse: 0.0 },
+        drift: (0.0, 0.0), held: [false, false, false, false], pull: .None, mood: .Waiting, lives: 3, caught: 0, best: best_of(DIVE_FILE, os),
+        beat: 0.0, echoed: false, struck: 0, last: os.now, seed: (os.now & 0xffff).to_u32() + 1,
+    }
+    for i in 0..RED_CELLS { let c = d.spawn(false); c.along = i.to_f32() * DEEPEST / RED_CELLS.to_f32() + 0.5; d.stream.push(c) }
+    d
+}
+
+/// The number in a file of high scores, or 0.
+pub fn best_of(path: str, os: Os) -> u64 {
+    try { std.text.from_utf8_lossy(os.files.fs.read(path)?).trim().parse_u64()? } catch {
+        vein.Refused { .. } => 0
+        std.Malformed { .. } => 0
+        std.Overflow { .. } => 0
+    }
+}
+
+pub fn keep_best(path: str, best: u64, mut os: Os) needs { Cpu } {
+    let line: Vec<u8> = []
+    line.push_str("$best\n")
+    try { os.files.fs.write(path, line, unix_time())? } catch { vein.Refused { .. } => {} }
+    os.files.sync()
+}
+
+// From 0 to 1.
+priv fn Dive.chance(mut d: Dive) -> f32 {
+    d.seed = draw.hash(d.seed + 1)
+    (d.seed & 0xffff).to_f32() / 65536.0
+}
+
+priv fn Dive.spawn(mut d: Dive, white: bool) -> draw.Cell {
+    let turn = d.chance() * 6.2831853
+    let out = std.f32.sqrt(d.chance()) * if white { 0.6 } else { 0.78 }
+    draw.Cell {
+        along: d.swim.along + DEEPEST + d.chance() * 2.0, x: out * std.f32.cos(turn), y: out * std.f32.sin(turn),
+        size: if white { 0.17 } else { 0.11 + d.chance() * 0.04 }, tilt: d.chance() * 2.0, turn: d.chance() * 6.28, white,
+    }
+}
+
+priv fn Dive.start(mut d: Dive) {
+    d.mood = .Alive
+    d.lives = 3
+    d.caught = 0
+    d.struck = 0
+    d.drift = (0.0, 0.0)
+    for i in 0..d.stream.len() { if d.stream[i].white { d.stream[i] = d.spawn(false) } }
+}
+
+// It gets faster with every cell, and the heart with it.
+priv fn Dive.haste(d: Dive) -> f32 { std.f32.min(d.caught.to_f32() / 90.0, 1.0) }
+
+priv fn Dive.flow(mut d: Dive, dt: f32, mut os: Os) needs { Cpu } {
+    let alive = d.mood == .Alive
+    let haste = if alive { d.haste() } else { 0.0 }
+    d.beat += dt * (1.05 + 1.3 * haste)
+    if d.beat >= 1.0 {
+        d.beat -= 1.0
+        d.echoed = false
+        if alive { os.sound.mixer.now(.Kick, 50.0, 0.8) }
+    }
+    if d.beat > 0.24 && !d.echoed {
+        d.echoed = true
+        if alive { os.sound.mixer.now(.Kick, 42.0, 0.45) }
+    }
+    let push = std.f32.exp(0.0 - 4.0 * d.beat)
+    let speed: f32 = if d.mood == .Dead { 0.7 } else { (if alive { 3.6 + 5.0 * haste } else { 2.4 }) * (0.8 + 0.75 * push) }
+    d.swim.along += speed * dt
+    d.swim.pulse = d.swim.along * 0.16 - d.beat
+    d.swim.pulse -= std.f32.floor(d.swim.pulse)
+
+    let want = (0.0f32, 0.0f32)
+    if alive {
+        if d.held[0] { want.0 -= 1.0 }
+        if d.held[1] { want.0 += 1.0 }
+        if d.held[2] { want.1 -= 1.0 }
+        if d.held[3] { want.1 += 1.0 }
+        if d.pull is .Some(p) { want = p }
+        want = (want.0 * (1.5 + haste), want.1 * (1.5 + haste))
+    } else {
+        let t = os.now.to_f32() * 0.0006
+        want = ((0.42 * std.f32.sin(t) - d.swim.x) * 2.0, (0.35 * std.f32.cos(t * 1.3) - d.swim.y) * 2.0)
+    }
+    let ease = std.f32.min(dt * 7.0, 1.0)
+    d.drift = (d.drift.0 + (want.0 - d.drift.0) * ease, d.drift.1 + (want.1 - d.drift.1) * ease)
+    d.swim.x += d.drift.0 * dt
+    d.swim.y += d.drift.1 * dt
+    d.swim.lean += (d.drift.0 * 0.16 - d.swim.lean) * ease
+    let off = std.f32.sqrt(d.swim.x * d.swim.x + d.swim.y * d.swim.y)
+    if off > 0.72 { d.swim.x *= 0.72 / off; d.swim.y *= 0.72 / off }
+
+    let whites: u64 = 0
+    for i in 0..d.stream.len() {
+        let c = d.stream[i].clone()
+        let before = c.along - d.swim.along + speed * dt
+        c.along += speed * dt * if c.white { 0.1 } else { 0.3 }
+        c.tilt += dt * (0.3 + c.size * 3.0)
+        c.turn += dt * (c.size - 0.13) * 20.0
+        let away = c.along - d.swim.along
+        if c.white {
+            whites += 1
+            // They smell you.
+            if alive && away < 9.0 {
+                c.x += (d.swim.x - c.x) * dt * 0.55
+                c.y += (d.swim.y - c.y) * dt * 0.55
+            }
+        }
+        if away < CLOSE && before >= CLOSE && alive {
+            let miss = std.f32.sqrt((c.x - d.swim.x) * (c.x - d.swim.x) + (c.y - d.swim.y) * (c.y - d.swim.y))
+            if miss < c.size + if c.white { 0.1 } else { 0.2 } { d.meet(c.white, mut os); c.along -= 1.0 }
+        }
+        if c.along < d.swim.along - 0.2 { c = d.spawn(false) }
+        d.stream[i] = c
+    }
+    let wanted = if alive { std.num.min(2 + d.caught / 9, 12) } else { 0 }
+    if whites < wanted {
+        for i in 0..d.stream.len() {
+            if d.stream[i].white || d.stream[i].along - d.swim.along < DEEPEST - 1.0 { continue }
+            d.stream[i] = d.spawn(true)
+            break
+        }
+    }
+}
+
+priv fn Dive.meet(mut d: Dive, white: bool, mut os: Os) needs { Cpu } {
+    if !white {
+        d.caught += 1
+        os.sound.mixer.now(.Drip, 380.0 + (d.caught % 12).to_f32() * 45.0, 0.6)
+        return
+    }
+    if os.now - d.struck < 900 { return }
+    d.struck = os.now
+    d.lives -= 1
+    os.sound.mixer.now(.Snare, 90.0, 0.8)
+    if d.lives > 0 { return }
+    d.mood = .Dead
+    os.sound.mixer.now(.Choir, 110.0, 0.8)
+    if d.caught > d.best { d.best = d.caught; keep_best(DIVE_FILE, d.best, mut os) }
+}
+
+pub fn Dive.on(mut d: Dive, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
+    match e {
+        .Draw => { d.show(mut c, mut os); return }
+        .Tick => {
+            let dt = std.num.min(os.now.saturating_sub(d.last), 50).to_f32() * 0.001
+            d.last = os.now
+            if !os.front { d.held = [false, false, false, false]; d.pull = .None; return }
+            d.flow(dt, mut os)
+        }
+        .Press { x, y } | .Drag { x, y } => {
+            if e is .Press && d.mood != .Alive { d.start() }
+            let half = c.h.to_f32() * 0.35
+            d.pull = .Some((std.f32.clamp((x.to_f32() - c.w.to_f32() * 0.5) / half, -1.0, 1.0), std.f32.clamp((y.to_f32() - c.h.to_f32() * 0.5) / half, -1.0, 1.0)))
+        }
+        .Release { .. } => d.pull = .None
+        .Type { press } => {
+            match press.key {
+                .Left | .Char { c: 'a' } => d.held[0] = press.down
+                .Right | .Char { c: 'd' } => d.held[1] = press.down
+                .Up | .Char { c: 'w' } => d.held[2] = press.down
+                .Down | .Char { c: 's' } => d.held[3] = press.down
+                .Enter | .Char { c: ' ' } => { if press.down && d.mood != .Alive { d.start() } }
+                _ => return
+            }
+        }
+        _ => return
+    }
+    os.redraw = true
+}
+
+priv fn Dive.show(mut d: Dive, mut c: draw.Canvas, mut os: Os) {
+    d.artery.fit(c.w, c.h)
+    let s = d.swim
+    let ago = os.now.saturating_sub(d.struck)
+    let hurt = d.struck != 0 && ago < 700
+    if hurt { s.lean += (1.0 - ago.to_f32() / 700.0) * 0.14 * std.f32.sin(ago.to_f32() * 0.045) }
+    d.artery.show(mut c, s)
+    let order: Vec<(u64, u64)> = []
+    for i in 0..d.stream.len() { if d.stream[i].along > s.along { order.push((((d.stream[i].along - s.along) * 1000.0).to_u64(), i)) } }
+    order.sort()
+    for i in 0..order.len() { d.cells.show(mut c, d.artery, s, d.stream[order[order.len() - 1 - i].1]) }
+    if hurt { c.shade(c.bounds(), BLOOD, ((700 - ago) * 150 / 700).to_u32()) }
+
+    if d.mood != .Waiting {
+        let _ = os.type_.text(mut c, HEAVY, 40, 20, 8, "${d.caught}", BONE)
+        for i in 0..3u64 {
+            let x = c.w.to_f32() - 26.0 - i.to_f32() * 26.0
+            if i < d.lives { c.bead(x, 34.0, 8.0) } else { c.drop(x, 34.0, 8.0, INK, 150) }
+        }
+    }
+    if d.mood == .Alive { return }
+    let (title, hint) = if d.mood == .Dead { ("CLOTTED", "space to dive again") } else { ("DIVE", "arrows swim, catch the red, space to start") }
+    if d.mood == .Dead { c.shade(c.bounds(), INK, 130) }
+    os.sign(mut c, 96, c.w / 2, c.h / 2 - 110, title)
+    let wide = os.type_.width(MONO, 14, hint)
+    c.shade(draw.rect((c.w - wide) / 2 - 12, c.h / 2 + 46, wide + 24, 28), INK, 190)
+    let _ = os.type_.text(mut c, MONO, 14, (c.w - wide) / 2, c.h / 2 + 50, hint, BONE)
+    if d.best == 0 { return }
+    let best = "best ${d.best}"
+    let _ = os.type_.text(mut c, BOLD, 14, (c.w - os.type_.width(BOLD, 14, best)) / 2, c.h - 34, best, BONE)
+}

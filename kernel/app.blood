@@ -42,6 +42,8 @@ pub struct Os {
     redraw: bool
     /// The windows of the last session are being opened, which is no reason to make noise.
     waking: bool
+    /// Whether the window that gets this tick is the one in front.
+    front: bool
     requests: Vec<Request>
 }
 
@@ -86,9 +88,9 @@ pub fn Os.keep_settings(mut os: Os) needs { Cpu } {
 }
 
 @derive(Copy, Eq)
-pub enum Tool { Terminal, Files, Editor, Browser, Pictures, Music, Planner, Drums, Bath, Leech, Lua, Vitals, Settings, About }
+pub enum Tool { Terminal, Files, Editor, Browser, Pictures, Music, Planner, Drums, Bath, Leech, Dive, Lua, Vitals, Settings, About }
 
-const TOOLS: [Tool; 14] = [.Terminal, .Files, .Editor, .Browser, .Pictures, .Music, .Planner, .Lua, .Drums, .Bath, .Leech, .Vitals, .Settings, .About]
+const TOOLS: [Tool; 15] = [.Terminal, .Files, .Editor, .Browser, .Pictures, .Music, .Planner, .Lua, .Drums, .Bath, .Leech, .Dive, .Vitals, .Settings, .About]
 
 /// The tool that shows what is at this path.
 pub fn tool_of(path: str, fs: vein.Vein) -> Tool {
@@ -109,6 +111,7 @@ pub fn Tool.name(t: Tool) -> str {
         .Drums => "drums"
         .Bath => "bath"
         .Leech => "leech"
+        .Dive => "dive"
         .Lua => "lua"
         .Vitals => "vitals"
         .Settings => "settings"
@@ -128,6 +131,7 @@ pub fn Tool.blurb(t: Tool) -> str {
         .Drums => "sixteen step drum machine"
         .Bath => "a tank of liquid"
         .Leech => "snake"
+        .Dive => "swim down an artery"
         .Lua => "run programs"
         .Vitals => "frame times, memory, disk, network"
         .Settings => "sound, keyboard, clock, wallpaper, screen"
@@ -147,6 +151,7 @@ pub fn Tool.size(t: Tool) -> (i64, i64) {
         .Drums => (720, 380)
         .Bath => (720, 500)
         .Leech => (660, 460)
+        .Dive => (800, 520)
         .Lua => (640, 440)
         .Vitals => (560, 400)
         .Settings => (600, 336)
@@ -165,6 +170,7 @@ pub enum App {
     Drums(Drums)
     Bath(Bath)
     Leech(Leech)
+    Dive(Dive)
     Lua(Vessel)
     Vitals(Vitals)
     Settings(Tuning)
@@ -183,6 +189,7 @@ pub fn Tool.launch(t: Tool, path: str, mut os: Os) -> App needs { Cpu } {
         .Drums => .Drums(Drums.new())
         .Bath => .Bath(Bath.new())
         .Leech => .Leech(Leech.new(os))
+        .Dive => .Dive(Dive.new(os))
         .Lua => .Lua(Vessel.new(path, mut os))
         .Vitals => .Vitals(Vitals.new())
         .Settings => .Settings(Tuning.new())
@@ -219,6 +226,7 @@ pub fn App.on(mut app: App, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cp
         .Drums(a) => { a.on(e, mut c, mut os); app = .Drums(move a) }
         .Bath(a) => { a.on(e, mut c, mut os); app = .Bath(move a) }
         .Leech(a) => { a.on(e, mut c, mut os); app = .Leech(move a) }
+        .Dive(a) => { a.on(e, mut c, mut os); app = .Dive(move a) }
         .Lua(a) => { a.on(e, mut c, mut os); app = .Lua(move a) }
         .Vitals(a) => { a.on(e, mut c, mut os); app = .Vitals(move a) }
         .Settings(a) => { a.on(e, mut c, mut os); app = .Settings(move a) }
