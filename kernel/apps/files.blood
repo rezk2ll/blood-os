@@ -24,6 +24,11 @@ struct Peek {
     since: u64
     done: bool
     picture: Option<draw.Canvas>
+    /// Stands in for a picture where there is none.
+    sign: Option<Tool>
+    /// Under the picture: what a song is called, and who plays it.
+    title: str
+    artist: str
     text: str
     note: str
 }
@@ -31,7 +36,7 @@ struct Peek {
 const REST_MS: u64 = 120
 const PEEK_MOST: u64 = 16000000
 
-priv fn Peek.none() -> Peek { Peek { path: "", changed: 0, side: 0, since: 0, done: true, picture: .None, text: "", note: "" } }
+priv fn Peek.none() -> Peek { Peek { path: "", changed: 0, side: 0, since: 0, done: true, picture: .None, sign: .None, title: "", artist: "", text: "", note: "" } }
 
 // Follows the cursor. True when there is something new to show.
 priv fn Finder.look(mut f: Finder, side: i64, os: Os) -> bool {
@@ -53,10 +58,14 @@ priv fn Finder.look(mut f: Finder, side: i64, os: Os) -> bool {
         if all[f.picked].folder {
             let count = os.files.fs.list(path).len()
             f.peek.note = if count == 1 { "1 item" } else { "$count items" }
+            f.peek.sign = .Some(.Files)
             f.peek.done = true
-        } else if !shell.is_picture(path) {
+        } else if !shell.is_picture(path) && !shell.is_music(path) {
             let data = try { os.files.fs.read(path)? } catch { vein.Refused { .. } => [] }
-            f.peek.text = std.text.from_utf8_lossy(data.view_of()[..std.num.min(data.len(), 3000)])
+            let start = data.view_of()[..std.num.min(data.len(), 3000)]
+            let zero = false
+            for i in 0..start.len() { if start[i] == 0 { zero = true } }
+            if zero { f.peek.note = "not text" } else { f.peek.text = std.text.from_utf8_lossy(start) }
             f.peek.done = true
         }
         return true
@@ -64,6 +73,22 @@ priv fn Finder.look(mut f: Finder, side: i64, os: Os) -> bool {
     if f.peek.done || os.now < f.peek.since + REST_MS { return false }
     f.peek.done = true
     if all[f.picked].size > PEEK_MOST { f.peek.note = "too large to preview"; return true }
+    if shell.is_music(path) {
+        f.peek.sign = .Some(.Music)
+        try {
+            let s = song.Song.open(os.files.fs.read(path)?)?
+            f.peek.title = if s.title != "" { s.title.clone() } else { song_name(path) }
+            f.peek.artist = s.artist.clone()
+            f.peek.note = clock_of(s.length())
+            let wide = side * 3 / 5
+            if s.cover.len() > 0 { f.peek.picture = .Some(eye.open(s.cover)?.cover(wide, wide)) }
+        } catch {
+            vein.Refused { why } => f.peek.note = why
+            song.NotMusic { .. } => f.peek.note = "not music"
+            eye.Blind { .. } => {}
+        }
+        return true
+    }
     try {
         let p = eye.open(os.files.fs.read(path)?)?
         let (w, h) = eye.within(p.w(), p.h(), side - 32, side - 32)
@@ -275,12 +300,19 @@ priv fn Finder.draw(mut f: Finder, rows: u64, mut c: draw.Canvas, mut os: Os) {
     if f.picked < all.len() && f.peek.path != "" {
         let foot = c.h - 28 - 48
         c.clip_to(draw.rect(wide + 1, 40, side - 1, foot - 40))
+        let words: i64 = if f.peek.title != "" { 72 } else { 0 }
+        let high = if f.peek.picture is .Some(p) { p.h } else { ICON }
+        let top = 40 + std.num.max((foot - 40 - high - words) / 2, 12)
+        if words > 0 {
+            let _ = os.type_.text(mut c, HEAVY, 24, wide + (side - os.type_.width(HEAVY, 24, f.peek.title)) / 2, top + high + 12, f.peek.title, BONE)
+            let _ = os.type_.text(mut c, MONO, 12, wide + (side - os.type_.width(MONO, 12, f.peek.artist)) / 2, top + high + 50, f.peek.artist, TEXT)
+        }
         if f.peek.picture is .Some(p) {
-            let (x, y) = (wide + (side - p.w) / 2, 40 + std.num.max((foot - 40 - p.h) / 2, 12))
-            c.blit(x, y, p, 256)
-            c.frame(draw.rect(x - 1, y - 1, p.w + 2, p.h + 2), EDGE)
-        } else if all[f.picked].folder {
-            os.icons.show(.Files, mut c, wide + (side - ICON) / 2, 40 + (foot - 40 - ICON) / 2, (0.0, 0.0), 256)
+            let x = wide + (side - p.w) / 2
+            c.blit(x, top, p, 256)
+            c.frame(draw.rect(x - 1, top - 1, p.w + 2, p.h + 2), EDGE)
+        } else if f.peek.sign is .Some(sign) {
+            os.icons.show(sign, mut c, wide + (side - ICON) / 2, top, (0.0, 0.0), 256)
         } else {
             let y: i64 = 52
             for line in std.text.split(f.peek.text, "\n") {
