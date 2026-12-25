@@ -4,7 +4,7 @@
 
 A desktop operating system written in [Blood](https://blood-lang.org), from the boot sector to the web browser. There is no Linux under it, no C and no GPU. The wallpaper is a liquid simulation, and the CPU draws all of it at 60 frames per second.
 
-![Blood OS playing a song, its tools, its window switcher, the moon, the bath and the crash screen](docs/tour.webp)
+![Blood OS playing a song, its tools, its window switcher, the moon, a flight down an artery and the crash screen](docs/demo.webp)
 
 ## Run it
 
