@@ -286,7 +286,7 @@ priv fn fall(far: f32, most: f32) -> u32 {
 @inline
 priv fn dimmed(p: u32, dark: u32) -> u32 {
     let keep = 256 - dark
-    let less = keep * (keep + 256) >> 9
+    let less = keep * keep >> 8
     ((p >> 16 & 255) * keep & 0xff00) << 8 | ((p & 0xff00) * less >> 8 & 0xff00) | (p & 255) * less >> 8
 }
 
@@ -294,7 +294,7 @@ priv fn Canvas.dim(mut c: Canvas, r: Rect, dark: u32) {
     let v = c.clip.meet(r)
     if v.is_empty() || dark == 0 { return }
     let keep = std.simd.u32x8.splat(256 - dark)
-    let less = std.simd.u32x8.splat((256 - dark) * (512 - dark) >> 9)
+    let less = std.simd.u32x8.splat((256 - dark) * (256 - dark) >> 8)
     let (byte, high) = (std.simd.u32x8.splat(255), std.simd.u32x8.splat(0xff00))
     let (eight, sixteen) = (std.simd.u32x8.splat(8), std.simd.u32x8.splat(16))
     for y in v.y..v.bottom() {
