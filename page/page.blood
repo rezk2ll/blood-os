@@ -220,7 +220,7 @@ pub fn Reader.style(mut r: Reader, name: str, closing: bool, rest: [u8]) {
     match name {
         "input" => r.input(rest)
         "p" | "table" | "blockquote" | "dl" => r.turn(2)
-        "br" | "div" | "tr" | "dt" | "section" | "article" | "header" | "footer" | "main" | "nav" | "form" | "aside" | "figure" | "option" => r.turn(1)
+        "br" | "div" | "tr" | "dt" | "section" | "article" | "header" | "footer" | "main" | "nav" | "form" | "aside" | "figure" | "figcaption" | "option" => r.turn(1)
         "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
             r.turn(2)
             r.head = if closing { 0 } else { std.num.min((name.byte(1) - 48).to_u32(), 3) }
