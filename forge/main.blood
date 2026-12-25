@@ -136,7 +136,9 @@ priv fn boot(window: bool) needs { std.sys.Process } fails { ToolFailed, std.sys
     let args: Vec<str> = [
         // QEMU takes the first accelerator that works.
         "-accel", "kvm", "-accel", "tcg",
-        "-machine", "pc", "-m", "512M", "-cpu", "max", "-smp", "4", "-vga", "std",
+        "-machine", "pc", "-m", "512M", "-cpu", "max", "-smp", "4",
+        // Enough for two frames of the largest screen.
+        "-vga", "none", "-device", "VGA,vgamem_mb=32",
         "-drive", "file=build/bloodos.img,format=raw,if=ide,index=0",
         "-nic", "user,model=e1000", "-device", "AC97",
         "-serial", "file:build/serial.log",

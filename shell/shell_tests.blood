@@ -73,17 +73,19 @@ test "settings" {
     let fs = vein.Vein.format(4096)
     fs.make_folder("/home", 0)?
     let s = Shell.new()
-    for line in ["set keys fr", "set zone -3:30", "set volume 40", "set wallpaper black"] { assert s.run(line, mut fs, facts()).acts.len() == 1 }
-    let want = Settings { volume: 40, keys: "fr", zone: -210, wallpaper: "black" }
-    assert load_settings(fs, boards) == want
-    for line in ["set keys xx", "set volume 101", "set zone 25", "set zone +", "set zone 1:2:3", "set zone é", "set nothing 1", "set volume"] {
+    for line in ["set keys fr", "set zone -3:30", "set volume 40", "set wallpaper black", "set screen 1920x1080"] { assert s.run(line, mut fs, facts()).acts.len() == 1 }
+    let want = Settings { volume: 40, keys: "fr", zone: -210, wallpaper: "black", screen: "1920x1080" }
+    assert load_settings(fs, boards) == want && want.size() == (1920, 1080)
+    for w in SCREENS { want.screen = w.clone(); assert want.size().0 >= 1280 && want.size().1 >= 720 }
+    want.screen = "1920x1080"
+    for line in ["set screen 5x5","set keys xx", "set volume 101", "set zone 25", "set zone +", "set zone 1:2:3", "set zone é", "set nothing 1", "set volume"] {
         let out = s.run(line, mut fs, facts())
         assert out.acts.len() == 0
         assert out.text != ""
     }
     assert load_settings(fs, boards) == want
     fs.write("/home/settings.txt", b"volume\n\nkeys klingon\nzone +5:45 x\n\xff\xfe 1\n", 0)?
-    assert load_settings(fs, boards) == Settings { volume: 70, keys: "us", zone: 345, wallpaper: "flowing" }
+    assert load_settings(fs, boards) == Settings { volume: 70, keys: "us", zone: 345, wallpaper: "flowing", screen: "1280x800" }
     fs.write("/home/my cat.PNG", "", 0)?
     assert s.run("set wallpaper my cat.PNG", mut fs, facts()).acts.len() == 1
     assert load_settings(fs, boards).wallpaper == "/home/my cat.PNG"
@@ -92,7 +94,8 @@ test "settings" {
     want.turn("keys", true, boards)
     want.turn("wallpaper", false, boards)
     want.turn("zone", true, boards)
-    assert want == Settings { volume: 30, keys: "us", zone: -150, wallpaper: "still" }
+    want.turn("screen", true, boards)
+    assert want == Settings { volume: 30, keys: "us", zone: -150, wallpaper: "still", screen: "1920x1200" }
 }
 
 test "text filters" {

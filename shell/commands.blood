@@ -9,7 +9,7 @@ pub const COMMANDS: [(str, str); 47] = [
     ("upper", "to upper case"), ("lower", "to lower case"), ("hex", "bytes of a file"), ("seq", "count up to a number"),
     ("calc", "arithmetic"), ("date", "day and time"), ("plan", "the week ahead, or plan friday 9:30 call home"), ("uptime", "time since the last boot"), ("mem", "memory in use"),
     ("df", "disk space"), ("pulse", "the machine at a glance"), ("history", "earlier lines"), ("clear", "clear the screen"),
-    ("open", "a tool, a file or an address"), ("edit", "edit a file"), ("set", "volume, keyboard, time zone, wallpaper"), ("say", "show a notice"),
+    ("open", "a tool, a file or an address"), ("edit", "edit a file"), ("set", "volume, keyboard, time zone, wallpaper, screen"), ("say", "show a notice"),
     ("spell", "write a word with the wallpaper"), ("exit", "close the terminal"), ("reboot", "restart"), ("shutdown", "power off"),
     ("run", "the lines of a file, one by one"), ("lua", "run a program, or a line of one"), ("net", "address and traffic"), ("ping", "test a connection"),
     ("fetch", "get a page or a file"), ("crash", "show the crash screen"),

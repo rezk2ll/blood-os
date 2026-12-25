@@ -125,7 +125,7 @@ pub fn Tool.blurb(t: Tool) -> str {
         .Leech => "snake"
         .Lua => "run programs"
         .Vitals => "frame times, memory, disk, network"
-        .Settings => "sound, keyboard, clock, wallpaper"
+        .Settings => "sound, keyboard, clock, wallpaper, screen"
         .About => "this machine"
     }
 }
@@ -143,7 +143,7 @@ pub fn Tool.size(t: Tool) -> (i64, i64) {
         .Leech => (660, 460)
         .Lua => (640, 440)
         .Vitals => (560, 400)
-        .Settings => (560, 280)
+        .Settings => (600, 336)
         .About => (520, 380)
     }
 }

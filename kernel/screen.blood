@@ -15,6 +15,10 @@ pub struct Screen {
 // The registers of the card QEMU and Bochs have.
 const DISPI: u16 = 0x1ce
 const DISPI_ID: u16 = 0
+const DISPI_WIDE: u16 = 1
+const DISPI_HIGH: u16 = 2
+const DISPI_DEPTH: u16 = 3
+const DISPI_ON: u16 = 4
 const DISPI_LEFT: u16 = 8
 const DISPI_TOP: u16 = 9
 const DISPI_MEMORY: u16 = 10
@@ -22,6 +26,17 @@ const DISPI_MEMORY: u16 = 10
 priv fn dispi(index: u16) -> u64 needs { Cpu } {
     Cpu.out16(DISPI, index)
     Cpu.in16(DISPI + 1).to_u64()
+}
+
+priv fn set_dispi(index: u16, value: u16) needs { Cpu } {
+    Cpu.out16(DISPI, index)
+    Cpu.out16(DISPI + 1, value)
+}
+
+// From version 4 on the card says how much memory it has.
+priv fn card_memory() -> u64 needs { Cpu } {
+    let id = dispi(DISPI_ID)
+    if id >= 0xb0c4 && id <= 0xb0cf { dispi(DISPI_MEMORY) * 65536 } else { 0 }
 }
 
 pub fn Screen.find() -> Screen needs { Cpu } {
@@ -32,10 +47,25 @@ pub fn Screen.find() -> Screen needs { Cpu } {
         h: Cpu.peek32(BOOT_INFO + 0x18).to_i64(),
         flips: false, shown: 0,
     }
-    let id = dispi(DISPI_ID)
-    // From version 4 on the card says how much memory it has.
-    s.flips = id >= 0xb0c4 && id <= 0xb0cf && dispi(DISPI_LEFT) == 0 && dispi(DISPI_MEMORY) * 65536 >= s.pitch * s.h.to_u64() * 2
+    s.flips = card_memory() >= s.pitch * s.h.to_u64() * 2 && dispi(DISPI_LEFT) == 0
     s
+}
+
+/// The same screen with another number of pixels, if the card can do that.
+pub fn Screen.sized(move s: Screen, size: (u64, u64)) -> Screen needs { Cpu } {
+    let (w, h) = size
+    if s.at == 0 || (s.w.to_u64() == w && s.h.to_u64() == h) || w * h * 4 > card_memory() { return s }
+    set_dispi(DISPI_ON, 0)
+    set_dispi(DISPI_WIDE, w.to_u16())
+    set_dispi(DISPI_HIGH, h.to_u16())
+    set_dispi(DISPI_DEPTH, 32)
+    // On, with the whole of its memory in one piece.
+    set_dispi(DISPI_ON, 0x41)
+    // Where the crash screen looks too.
+    Cpu.poke32(BOOT_INFO + 0x10, dispi(DISPI_WIDE).to_u32() * 4)
+    Cpu.poke32(BOOT_INFO + 0x14, dispi(DISPI_WIDE).to_u32())
+    Cpu.poke32(BOOT_INFO + 0x18, dispi(DISPI_HIGH).to_u32())
+    Screen.find()
 }
 
 /// Shows a frame. When it can it draws out of sight first, so that no half drawn frame is ever seen.
@@ -46,8 +76,5 @@ pub fn Screen.present(mut s: Screen, c: draw.Canvas) needs { Cpu } {
     if s.flips { s.shown = 1 - s.shown }
     let at = s.at + s.shown * s.pitch * h
     for y in 0..h { Cpu.show(at + y * s.pitch, c.px.view_of()[y * w..(y + 1) * w], w * 4) }
-    if s.flips {
-        Cpu.out16(DISPI, DISPI_TOP)
-        Cpu.out16(DISPI + 1, (s.shown * h).to_u16())
-    }
+    if s.flips { set_dispi(DISPI_TOP, (s.shown * h).to_u16()) }
 }

@@ -14,11 +14,12 @@ pub fn kmain() -> u64 {
 
 priv fn run() needs { Cpu, std.tasks.Tasks } {
     let input = Input.start()
-    let screen = Screen.find()
+    let files = Files.mount()
+    let screen = Screen.find().sized(shell.load_settings(files.fs, hand.names()).size())
     log("screen ${screen.w}x${screen.h}")
     let (w, h) = (screen.w, screen.h)
     let tide = std.sync.Mutex.new(Tide.new(w, h))
-    let desk = Desk.new(screen)
+    let desk = Desk.new(screen, move files)
     log("desktop up after ${now_ms()} ms")
     // With two cores the task pool has one worker, and then a fork runs where it was made.
     if core_count() < 3 {
