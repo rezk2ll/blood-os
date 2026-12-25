@@ -4,7 +4,7 @@
 
 A desktop operating system written from scratch in [Blood](https://blood-lang.org), from the boot sector to the web browser. It starts as a liquid that spells its name, then drops you into an artery, and that is your desktop. The CPU draws all of it, at 60 frames per second on the default 1280x800 screen.
 
-![Blood OS starting up, opening into the artery, playing a song and turning a 3D heart](docs/tour.webp)
+![Blood OS starting up, opening into the artery, moving windows, playing a song, diving down the artery and turning a 3D heart](docs/tour.webp)
 
 ## Try it
 
