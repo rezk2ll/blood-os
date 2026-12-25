@@ -47,7 +47,7 @@ pub struct Reader {
     /// Spaces were read but not written, since they vanish at the start of a line.
     space: bool
     fresh: bool
-    /// Nothing was written yet in this table cell, so a block in it starts no line.
+    /// Nothing was written yet in this table cell or list item, so a block in it starts no line.
     cell: bool
     /// The form that is open, or none.
     form: Option<u64>
@@ -229,7 +229,7 @@ pub fn Reader.style(mut r: Reader, name: str, closing: bool, rest: [u8]) {
             r.turn(if r.indent == (if closing { 1 } else { 0 }) { 2 } else { 1 })
             if closing { r.indent = std.num.max(r.indent, 1) - 1 } else { r.indent = std.num.min(r.indent + 1, 8) }
         }
-        "li" => { r.turn(1); if !closing { r.text.push_str("• ") } }
+        "li" => { r.turn(1); if !closing { r.text.push_str("• "); r.cell = true } }
         "dd" => { r.turn(1); if !closing { r.text.push_str("  ") } }
         "td" | "th" => { r.space = true; r.cell = !closing }
         "hr" => { r.turn(2); r.text.push_str("────────────────"); r.turn(2) }

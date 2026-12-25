@@ -63,6 +63,12 @@ priv fn sends(p: Page, pressed: u64) -> str {
     out
 }
 
+test "a block in a list item stays next to its dot" {
+    let p = read("<ul><li><a href=/x><div>Top</div></a><li><p>Two</p></ul>")
+    assert p.pieces[0].text == "• " && p.pieces[1].text == "Top" && p.pieces[1].gap == 0
+    assert p.pieces[2].text == "• Two"
+}
+
 test "a link is its words without the spaces around them" {
     let p = read("go <a href=/x> to here </a>now")
     assert p.pieces.len() == 4
