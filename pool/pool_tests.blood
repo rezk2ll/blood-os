@@ -58,6 +58,29 @@ test "liquid in a tank falls, lies flat and can be poured" {
     assert p.grain.specks.len() == 0
 }
 
+// How far from the middle the beads are, on average.
+priv fn reach(p: Pool) -> f32 {
+    let far: f32 = 0.0
+    for b in p.flow.beads {
+        assert b.x > 0.0 && b.x < WIDE && b.y > 0.0 && b.y < 560.0
+        far += std.f32.hypot(b.x - 448.0, b.y - 280.0)
+    }
+    far / p.flow.beads.len().to_f32()
+}
+
+test "a sound draws the liquid out and silence gathers it" {
+    let p = one_drop()
+    for _ in 0..200u64 { p.step(Hand.away(), 0.55) }
+    let calm = reach(p)
+    p.flow.hum = Vec.filled(16, 0.9f32)
+    for _ in 0..60u64 { p.step(Hand.away(), 0.55) }
+    let loud = reach(p)
+    p.flow.hum = []
+    for _ in 0..300u64 { p.step(Hand.away(), 0.55) }
+    assert loud > calm * 2.0
+    assert reach(p) < loud * 0.5
+}
+
 test "bands drawn apart make the same picture" {
     let p = one_drop()
     let whole = draw.Canvas.new(896, 560, 0)

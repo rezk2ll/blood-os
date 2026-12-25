@@ -35,6 +35,8 @@ pub struct Flow {
     shape: Vec<Spot>
     /// Which way is down in a tank, and how strongly. Liquid that floats has none.
     down: Option<Spot>
+    /// How hard each part of a sound pushes, from low to high, or nothing in silence.
+    hum: Vec<f32>
 }
 
 @derive(Copy)
@@ -55,7 +57,7 @@ pub fn Flow.new(high: f32, move bodies: Vec<Body>, count: u64) -> Flow {
         }
     }
     let rows = (high / REACH).to_u64() + 3
-    Flow { high, bodies: move bodies, beads: move beads, pairs: [], heads: Vec.filled(rows * CELLS, 0u32), time: 0.0, shape: [], down: .None }
+    Flow { high, bodies: move bodies, beads: move beads, pairs: [], heads: Vec.filled(rows * CELLS, 0u32), time: 0.0, shape: [], down: .None, hum: [] }
 }
 
 // Each pair is found once: from a bead to those listed before it.
@@ -149,6 +151,20 @@ pub fn Flow.pour(mut f: Flow, at: Spot, speed: Spot) {
 /// Lets all of it go down the drain.
 pub fn Flow.drain(mut f: Flow) { f.beads.clear() }
 
+// A sound stands around a body the way a magnet's field stands in iron: every part of it has a ray of its own on
+// each side, low ones below and high ones above, which draws the liquid in and throws it out along itself.
+priv fn Flow.spike(f: Flow, x: f32, y: f32) -> Spot {
+    let far = std.f32.sqrt(x * x + y * y) + 1.0
+    let (ox, oy) = (x / far, y / far)
+    let turn = std.f32.atan2(ox.abs(), oy) * f.hum.len().to_f32() / 3.1415927
+    let ray = std.num.min(turn.to_u64(), f.hum.len() - 1)
+    let off = turn - ray.to_f32() - 0.5
+    let force = f.hum[ray]
+    let out = force * (1.0 - 4.0 * off * off)
+    let aside = force * off * if x < 0.0 { -1.6 } else { 1.6 }
+    Spot { x: ox * out - oy * aside, y: oy * out + ox * aside }
+}
+
 priv fn Flow.steer(mut f: Flow, hand: Hand, dt: f32) {
     let homes: Vec<Home> = []
     for b in f.bodies {
@@ -184,6 +200,11 @@ priv fn Flow.steer(mut f: Flow, hand: Hand, dt: f32) {
             ax = p.ax * 0.5 + sx * k
             ay = p.ay * 0.5 + sy * k
             drag = 0.2
+        }
+        if f.hum.len() != 0 {
+            let push = f.spike(0.0 - hx, 0.0 - hy)
+            ax += push.x
+            ay += push.y
         }
         ax += (std.f32.clamp(p.x, 60.0, WIDE - 60.0) - p.x) * 0.022
         ay += (std.f32.clamp(p.y, 50.0, f.high - 50.0) - p.y) * 0.022
