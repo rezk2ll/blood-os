@@ -1,0 +1,44 @@
+namespace draw
+
+const GRID: i64 = 20
+/// A hidden title costs this many times its area: it is what one grabs to get a window back.
+const TITLE_COST: i64 = 12
+const TITLE_TALL: i64 = 30
+
+/// Where a new `w` by `h` window hides the least of the ones already in `room`, and near the middle when nothing decides.
+pub fn free_place(room: Rect, w: i64, h: i64, taken: [Rect]) -> Rect {
+    let (wide, high) = (std.num.max(room.w - w, 0), std.num.max(room.h - h, 0))
+    let best = rect(room.x + wide / 2, room.y + high / 2, w, h)
+    let least = i64.MAX
+    for row in 0..high / GRID + 1 {
+        for col in 0..wide / GRID + 1 {
+            let at = rect(room.x + wide % GRID / 2 + col * GRID, room.y + high % GRID / 2 + row * GRID, w, h)
+            let cost = ((2 * (at.x - room.x) - wide).abs() + (2 * (at.y - room.y) - high).abs()) * 40
+            for t in taken {
+                let hidden = at.meet(t)
+                let title = at.meet(rect(t.x, t.y, t.w, TITLE_TALL))
+                cost += hidden.w * hidden.h + title.w * title.h * TITLE_COST
+            }
+            if cost < least { least = cost; best = at }
+        }
+    }
+    best
+}
+
+test "a new window keeps out of the way" {
+    let room = rect(10, 40, 1900, 1000)
+    let first = free_place(room, 700, 400, [])
+    assert (first.x - 610).abs() <= GRID && (first.y - 340).abs() <= GRID
+    let corner = rect(10, 40, 700, 400)
+    assert free_place(room, 700, 400, [corner]).meet(corner).is_empty()
+
+    let small = rect(10, 40, 1260, 750)
+    let a = free_place(small, 720, 460, [])
+    let b = free_place(small, 720, 460, [a])
+    let c = free_place(small, 720, 460, [a, b])
+    for r in [a, b, c] { assert r.meet(small) == r }
+    assert b != a && c != a && c != b
+    assert b.meet(rect(a.x, a.y, a.w, TITLE_TALL)).is_empty()
+
+    assert free_place(rect(0, 0, 300, 200), 500, 400, [a]) == rect(0, 0, 500, 400)
+}
