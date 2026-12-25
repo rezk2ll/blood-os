@@ -43,6 +43,9 @@ test "every action of a line counts" {
     fs.make_folder("/home", 0)?
     assert s.run("open about; echo x; open about", mut fs, facts()).acts.len() == 2
     assert s.run("ping a; ping b", mut fs, facts()).acts.len() == 1
+    let known = facts()
+    known.tools.push("drums")
+    assert s.run("drums", mut fs, known).acts.len() == 1
 }
 
 test "open finds the tool for the thing" {
