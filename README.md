@@ -2,11 +2,9 @@
 
 [![ci](https://github.com/rezk2ll/blood-os/actions/workflows/ci.yml/badge.svg)](https://github.com/rezk2ll/blood-os/actions/workflows/ci.yml)
 
-A desktop operating system written in [Blood](https://blood-lang.org). The boot sector, the assembler that produces it, the drivers, the font renderer and the web browser are all `.blood` files.
+A desktop operating system written in [Blood](https://blood-lang.org), from the boot sector to the web browser. There is no Linux under it, no C and no GPU. The wallpaper is a liquid simulation, and the CPU draws all of it at 60 frames per second.
 
-I tried this once before in assembly and it took far too long. Blood is a small language with no garbage collector, and it turned out to be happy without an operating system under it, so here is one on top of it.
-
-![Blood OS booting, playing drums and opening its browser](docs/bloodos.webp)
+![Blood OS starting, its tools, its window switcher, the bath and the crash screen](docs/tour.webp)
 
 ## Run it
 
@@ -19,93 +17,78 @@ blood pkg fetch
 blood run forge -- run
 ```
 
-That builds `build/bloodos.img`, a raw disk image, and boots it in a QEMU window. `blood run forge` alone only builds. If Blood does not find your clang, point `BLOOD_CC` at it.
+This builds `build/bloodos.img` and boots it in a window. If Blood does not find your clang, point `BLOOD_CC` at it.
 
-Files you save inside Blood OS live in the image and survive a rebuild. Delete the image to start clean.
-
-While the machine is off you can carry files in and out of it. This needs `qemu-io`, from the `qemu-utils` package:
+Your files live in that image and survive a rebuild. To carry some in or out, shut the machine down first (this needs `qemu-io`, from the `qemu-utils` package):
 
 ```sh
 blood run forge -- put photo.jpg notes --to /home/mine
-blood run forge -- ls mine
 blood run forge -- get mine/notes
 ```
 
 ## What is in it
 
-- A desktop with windows you can drag, resize, hide and tab through. Close one and it bleeds out over the wallpaper. The ones still open come back after a restart.
-- A terminal with pipes, redirects, globs, scripts, tab completion and a calculator. Type `help`.
-- A filesystem that keeps your files when the power is cut in the middle of a write.
-- An editor, a file browser and a drum machine.
-- A picture viewer for PNG, JPEG, GIF, SVG, WebP, BMP and QOI. Animations play, and any picture can be the wallpaper.
-- A planner with a calendar and reminders. It keeps everything in `/home/planner.txt`, and `plan friday 9:30 call home` adds to it from the terminal.
-- Two ways to waste time: `bath`, a tank to pour blood into, and `leech`, a snake that drinks.
-- A network stack (ARP, DHCP, DNS, TCP, TLS, HTTP) and a web browser on top of it, with pictures, bookmarks and downloads. Type words instead of an address and it asks [DuckDuckGo](https://duckduckgo.com).
-- Settings for the volume, the time zone, the wallpaper and the keyboard (US, UK, French or German, with dead keys). They live in `/home/settings.txt`.
-- A moon that rises when you leave the desk alone, in tonight's phase.
-- A crash screen that says what went wrong. Type `crash` to see it.
+- `terminal`: pipes, redirects, globs, scripts and tab completion. `help` lists the commands.
+- `browser`: https, pictures, bookmarks, downloads and search, on its own TCP stack.
+- `editor`: undo, find, and a page view for Markdown on `Ctrl+P`.
+- `files`: previews, copy and paste, and a trash you can undo from.
+- `pictures`: PNG, JPEG, GIF, SVG, WebP, BMP and QOI. Any of them can be the wallpaper.
+- `planner`: a calendar with reminders. `plan friday 9:30 call home` works from the terminal too.
+- `lua`: write a program in the editor and run it in a window, with drawing and sound.
+- `drums`, `bath` and `leech`: a drum machine, a tank to pour blood into, and a snake that drinks.
+- `vitals` and `settings`: frame times and memory, then sound, keyboard, time zone, wallpaper and screen size.
 
-It also hides a few things. Its [parent website](https://blood-lang.org) does too.
+Windows come back after a restart, and the filesystem survives a power cut in the middle of a write. Leave the machine alone and the wallpaper turns into a clock.
 
-![The first web page, in the Blood OS browser](docs/browser.png)
+Try `spell` with a word, `moon`, and `crash`. The rest is hidden, and you have to find it.
+
+![Windows standing in a row in the switcher](docs/switcher.png)
 
 ## Keys
 
-- `Super` opens the tools. Start typing to filter them.
-- `Super` with `Left` or `Right` gives a window half the screen, `Up` all of it, and `Down` puts it back or hides it. Dragging a window to an edge or a corner does the same.
-- `Super` with `T`, `E` or `B` opens a terminal, the files or the browser. `Super+Q` closes a window and `Super+D` clears the desktop.
-- `Alt+Tab` turns through windows, `Alt+F4` closes one, `F11` fills the screen.
-- `F9` and `F10` turn the volume down and up.
-- `Print Screen` keeps a picture of the screen in `/home/shots`.
-- In the browser, `Ctrl+L` goes to the address bar, `Ctrl+F` finds a word, `Ctrl+D` keeps or forgets the page, and the left and right arrows go back and forward.
-- In the terminal, `Ctrl+R` looks through past commands. Drag the mouse over text to mark it, then `Ctrl+C` copies it.
-- In the files, `N` makes a file, `R` renames it, `Del` throws it in the trash and `Ctrl+Z` brings it back. `Ctrl` with `C`, `X` and `V` copies and moves.
-- The editor has the usual ones: `Ctrl` with `S`, `Z`, `Y`, `C`, `X`, `V`, `A`, `F` to find and `G` to go to a line.
+- `Super` opens the tools. Type a tool, a file name or a sum.
+- `Super` with an arrow puts a window on half the screen, fills the screen with it, or puts it back.
+- `Super` with `T`, `E` or `B` opens a terminal, the files or the browser. `Super+Q` closes a window, `Super+D` clears the desktop.
+- `Alt+Tab` switches windows, `F11` fills the screen, `F9` and `F10` change the volume, `Print Screen` saves a picture.
+- `Ctrl+R` searches past commands in the terminal. `Ctrl+L` goes to the address bar in the browser.
+
+`/home/notes/keys.md` has the full list.
 
 ## How it fits together
 
-`forge` runs on your machine and does everything a makefile, an assembler and an image tool would do. The kernel is an ordinary Blood static library with a small set of CPU instructions behind it.
+`forge` runs on your machine. It is the assembler, the build script and the image tool. The kernel is a Blood static library, linked to the boot sector and the CPU instructions that `forge` emits.
 
 ```mermaid
 flowchart LR
     subgraph host [your machine]
-        forge[forge: assembler and image builder]
-        lib[kernel as a static library]
-        stubs[boot sector and CPU stubs]
-        img[(bloodos.img)]
-        forge --> stubs
-        forge --> lib
-        stubs --> img
+        forge[forge] --> stubs[boot sector and CPU stubs]
+        forge --> lib[kernel, a static library]
+        stubs --> img[(bloodos.img)]
         lib --> img
     end
     subgraph machine [Blood OS]
-        boot[boot sector] --> long[long mode] --> kernel
-        kernel --> desk[desktop and apps]
+        boot[boot sector] --> kernel
+        kernel --> desk[desktop and tools]
         kernel --> drivers[screen, keyboard, mouse, disk, sound, network]
+        kernel --> crew[other cores: the liquid and the moon]
     end
     img --> boot
 ```
 
-The parts that do not touch hardware are separate packages, so their tests run on your machine:
+What does not touch hardware is a package of its own, tested on your machine:
 
-- `draw`: canvases, shapes and TrueType text
-- `eye`: pictures, on top of Blood's `image` and `svg` packages
-- `vein`: the filesystem
-- `shell`: the command language
-- `sound`: the synthesizer
-- `net`: the network protocols
-- `page`: the HTML reader
-- `pen`: selections, undo and search for the editor
-- `hand`: keyboard layouts
+- on screen: `draw` (shapes, light, text), `pool` (the liquid), `eye` (pictures), `page` (HTML and Markdown)
+- files and input: `vein` (the filesystem), `pen` (editing), `hand` (keyboard layouts)
+- the rest: `shell`, `script` (Lua), `sound`, `net`
 
-Everything runs in one address space on one core, with no user mode. Blood checks bounds and ownership when it compiles and when it runs, and that is all the isolation there is.
+Everything shares one address space. Blood checks bounds and ownership, and that is all the isolation there is.
 
 ## What it does not do
 
-- Secrets. `https` comes from Blood's own `tls` package, which nobody has audited yet. It checks certificates, but do not trust it with a password. It speaks TLS 1.3 only, so some older sites refuse it.
-- Scripts and styles in the browser. It shows the text of a page, its links and its pictures.
-- Real hardware. It has only ever run in QEMU, with a legacy BIOS, an IDE disk, a PS/2 keyboard, an AC97 sound card and an Intel e1000 network card.
+- Real hardware. It has only run in QEMU, with a legacy BIOS, an IDE disk, an AC97 sound card and an Intel e1000 network card.
+- Secrets. `https` uses Blood's `tls` package, which nobody has audited. Do not type a password into it. It speaks TLS 1.3 only, so some older sites refuse it.
+- Scripts and styles in the browser. You get the text, the links and the pictures.
 
 ## License
 
-[MIT](LICENSE). The fonts in `assets/fonts`, Anton and OpenMono, are under the SIL Open Font License. The certificates in `assets/certs` come from Mozilla's list, under the [MPL 2.0](https://www.mozilla.org/en-US/MPL/2.0/).
+[MIT](LICENSE). The liquid is modelled on the one on the Blood website ([NOTICE](NOTICE)). The fonts, Anton and OpenMono, are under the SIL Open Font License. The certificates in `assets/certs` come from Mozilla, under the [MPL 2.0](https://www.mozilla.org/en-US/MPL/2.0/).
