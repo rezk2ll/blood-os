@@ -525,16 +525,17 @@ priv fn Browser.lay_out(mut b: Browser, wide: i64, os: Os) {
             if text == "" { continue }
         }
         tall = std.num.max(tall, high)
-        let blank = os.type_.width(font, size, " ")
+        let blank = os.type_.reach(font, size, " ")
         let from = x
+        let along: f32 = 0.0
         let run = ""
         let first = true
         let letter: u64 = 0
         for w in std.text.split(text, " ") {
-            let room = os.type_.width(font, size, w)
-            if !first { if x > left { run.push(" "); x += blank } }
+            let room = os.type_.reach(font, size, w)
+            if !first { if x > left { run.push(" "); along += blank; x = from + std.f32.ceil(along).to_i64() } }
             first = false
-            if x + room > wide - 24 && x > left {
+            if from.to_f32() + along + room > (wide - 24).to_f32() && x > left {
                 let count = pen.runes(run).len()
                 b.placed.push(Placed { x: from, y, w: x - from, h: high, size, font, color, text: std.mem.replace(mut run, ""), link: link.clone(), shot: -1, field: -1, piece: n, letter })
                 letter += count
@@ -544,10 +545,11 @@ priv fn Browser.lay_out(mut b: Browser, wide: i64, os: Os) {
                 tall = high
                 x = left
                 from = left
+                along = 0.0
             }
             run.push(w)
-            // Measured whole: the words' own widths are each rounded, and that adds up.
-            x = from + os.type_.width(font, size, run)
+            along += room
+            x = from + std.f32.ceil(along).to_i64()
         }
         if run != "" { b.placed.push(Placed { x: from, y, w: x - from, h: high, size, font, color, text: run, link, shot: -1, field: -1, piece: n, letter }) }
     }

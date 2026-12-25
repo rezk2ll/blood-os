@@ -362,12 +362,30 @@ pub fn Type.add(mut t: Type, move f: Font) -> u64 {
     t.fonts.len() - 1
 }
 
+/// The font that has a character and its number there: this one, else the first other one. Nothing for what takes no room.
+pub fn Type.seek(t: Type, font: u64, c: u32) -> Option<(u64, u64)> {
+    // A few stray Greek letters in the other fonts would stand out among the rest of their word.
+    if c >= 0x370 && c < 0x530 {
+        let last = t.fonts.len() - 1
+        let there = t.fonts[last].index(c)
+        if there != 0 { return .Some((last, there)) }
+    }
+    let own = t.fonts[font].index(c)
+    if own != 0 { return .Some((font, own)) }
+    // Accents that stand alone, joiners, and the marks that pick between a letter and an emoji.
+    if c < 32 || c >= 0x300 && c < 0x370 || c >= 0x200b && c <= 0x200f || c >= 0x2060 && c <= 0x2064 || c >= 0xfe00 && c <= 0xfe0f || c == 0xfeff || c == 0xad { return .None }
+    for i in 1..t.fonts.len() {
+        let there = t.fonts[i].index(c)
+        if i != font && there != 0 { return .Some((i, there)) }
+    }
+    if c == 0x25a1 { return .Some((font, t.fonts[font].index('?'))) }
+    t.seek(font, 0x25a1)
+}
+
 priv fn Type.ready(mut t: Type, font: u64, size: u64, c: u32) -> u64 {
     let key = (font << 48) | (size << 32) | c.to_u64()
     if t.slots.lookup(key) is .Some(slot) { return slot }
-    let index = t.fonts[font].index(c)
-    if index == 0 { index = t.fonts[font].index('?') }
-    let g = t.fonts[font].render(index, size.to_f32())
+    let g = if t.seek(font, c) is .Some(at) { t.fonts[at.0].render(at.1, size.to_f32()) } else { Glyph { w: 0, h: 0, left: 0, top: 0, advance: 0.0, mask: [] } }
     t.glyphs.push(move g)
     t.slots.insert(key, t.glyphs.len() - 1)
     t.glyphs.len() - 1
@@ -388,8 +406,11 @@ pub fn Type.text(mut t: Type, mut c: Canvas, font: u64, size: u64, x: i64, y: i6
     std.f32.ceil(pen).to_i64()
 }
 
-pub fn Type.width(t: Type, font: u64, size: u64, s: str) -> i64 {
+pub fn Type.width(t: Type, font: u64, size: u64, s: str) -> i64 { std.f32.ceil(t.reach(font, size, s)).to_i64() }
+
+/// How far a text goes, to the fraction of a pixel, so that the parts of a line can be added up.
+pub fn Type.reach(t: Type, font: u64, size: u64, s: str) -> f32 {
     let total: f32 = 0.0
-    for ch in s.chars() { total += t.fonts[font].advance(t.fonts[font].index(ch)) }
-    std.f32.ceil(total * size.to_f32()).to_i64()
+    for ch in s.chars() { if t.seek(font, ch) is .Some(at) { total += t.fonts[at.0].advance(at.1) } }
+    total * size.to_f32()
 }

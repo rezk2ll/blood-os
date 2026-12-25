@@ -29,7 +29,7 @@ blood run forge -- get mine/notes
 ## What is in it
 
 - `terminal`: pipes, redirects, globs, scripts and tab completion. `help` lists the commands.
-- `browser`: https, pictures, bookmarks, downloads and search, on its own TCP stack.
+- `browser`: https, pictures, forms, cookies, bookmarks and downloads, on its own TCP stack.
 - `editor`: undo, find, and a page view for Markdown on `Ctrl+P`.
 - `files`: previews, copy and paste, and a trash you can undo from.
 - `pictures`: PNG, JPEG, GIF, SVG, WebP, BMP and QOI. Any of them can be the wallpaper.
@@ -86,9 +86,9 @@ Everything shares one address space. Blood checks bounds and ownership, and that
 ## What it does not do
 
 - Real hardware. It has only run in QEMU, with a legacy BIOS, an IDE disk, an AC97 sound card and an Intel e1000 network card.
-- Secrets. `https` uses Blood's `tls` package, which nobody has audited. Do not type a password into it. It speaks TLS 1.3 only, so some older sites refuse it.
-- Scripts and styles in the browser. You get the text, the links and the pictures.
+- Secrets. `https` uses Blood's `tls` package, which nobody has audited. Do not type a password you care about into it. Cookies sit unencrypted in the disk image, and `cookies forget all` removes them. It speaks TLS 1.3 only, so some older sites refuse it.
+- Scripts and styles in the browser. You get the text, the links, the pictures and the forms.
 
 ## License
 
-[MIT](LICENSE). The liquid is modelled on the one on the Blood website ([NOTICE](NOTICE)). The fonts, Anton and OpenMono, are under the SIL Open Font License. The certificates in `assets/certs` come from Mozilla, under the [MPL 2.0](https://www.mozilla.org/en-US/MPL/2.0/).
+[MIT](LICENSE). The liquid is modelled on the one on the Blood website ([NOTICE](NOTICE)). The fonts, Anton and OpenMono, are under the SIL Open Font License, and DejaVu Sans Mono, which fills in the letters those two lack, is under the [Bitstream Vera license](assets/fonts/DejaVu-LICENSE.txt). The certificates in `assets/certs` come from Mozilla, under the [MPL 2.0](https://www.mozilla.org/en-US/MPL/2.0/).

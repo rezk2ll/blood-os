@@ -19,6 +19,20 @@ test "every shipped font renders its letters inside their line" {
     }
 }
 
+test "letters a font lacks come from another" {
+    let t = Type.new()
+    for name in ["openmono.ttf", "openmono-bold.ttf", "anton.ttf", "dejavu-mono.ttf"] { let _ = t.add(provide { std.sys.Host } { load(name)? }) }
+    let some: Vec<u32> = ['µ', 'μ', 'Д', '✓', '→', '≈']
+    for c in some {
+        for font in 0..3u64 { assert t.seek(font, c) is .Some(_) }
+    }
+    let box = t.seek(0, 0x25a1)
+    assert t.seek(0, 0x4e2d) == box
+    assert t.seek(0, 0x1f600) == box
+    // An accent on its own and a joiner take no room.
+    assert t.width(0, 16, "ab") == t.width(0, 16, "a\u{200b}b\u{fe0f}")
+}
+
 test "text advances by its width and leaves pixels behind" {
     let t = Type.new()
     let mono = t.add(provide { std.sys.Host } { load("openmono.ttf")? })
