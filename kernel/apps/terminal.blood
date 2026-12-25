@@ -30,7 +30,7 @@ const HISTORY_KEPT: u64 = 500
 
 pub fn Terminal.new(folder: str, os: Os) -> Terminal {
     let t = Terminal {
-        shell: shell.Shell.new(), lines: ["${shell.RED}blood os${shell.PLAIN}  type ${shell.RED}help${shell.PLAIN} to see what it knows", ""],
+        shell: shell.Shell.new(), lines: ["${shell.RED}blood os${shell.PLAIN}  ${shell.RED}help${shell.PLAIN} lists the commands", ""],
         input: "", at: 0, recall: 0, back: 0, blink: 0, waiting: 0, into: "",
         seeking: .None, marked: .None, clicked: 0,
     }
@@ -56,7 +56,7 @@ pub fn Terminal.hear(mut t: Terminal, mut os: Os) needs { Cpu } {
         } catch { vein.Refused { why } => t.print("${shell.RED}$why${shell.PLAIN}") }
         return
     }
-    if a.body.contains(0) { t.print("${shell.size_text(a.body.len())} of something that is not text. to keep it: fetch address file"); return }
+    if a.body.contains(0) { t.print("${shell.size_text(a.body.len())}, not text. Use fetch address file to save it."); return }
     a.body.retain({ b => b >= 32 || b == 10 })
     t.print(std.text.from_utf8_lossy(a.body))
 }

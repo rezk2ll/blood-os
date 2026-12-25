@@ -75,7 +75,7 @@ pub fn Drawer.key(mut d: Drawer, press: KeyPress, now: u64, fs: vein.Vein) -> Op
         }
         .Up => { if d.picked >= tools { if d.picked > 0 { d.picked -= 1 } } else if d.picked >= ACROSS { d.picked -= ACROSS } }
         .Backspace => { d.filter = d.filter[..shell.left_of(d.filter, d.filter.len())].clone(); d.sift(fs) }
-        .Char { c } => { if c > 32 || d.filter != "" { d.filter.push_scalar(c); d.sift(fs) } }
+        .Char { c } => { if press.ctrl || press.alt { return .None }; if c > 32 || d.filter != "" { d.filter.push_scalar(c); d.sift(fs) } }
         .Enter => {
             if d.picked < count {
                 d.toggle(now)
@@ -129,6 +129,10 @@ pub fn Drawer.show(d: Drawer, mut c: draw.Canvas, glass: draw.Glass, mut os: Os,
     if d.picked < d.tools.len() && !empty {
         let about = d.tools[d.picked].blurb()
         let _ = os.type_.text(mut c, MONO, 13, whole.right() - 24 - os.type_.width(MONO, 13, about), whole.y + 20, about, MUTED)
+    }
+    if d.tools.len() + d.rows() == 0 {
+        let none = "nothing found"
+        let _ = os.type_.text(mut c, MONO, 13, whole.right() - 24 - os.type_.width(MONO, 13, none), whole.y + 20, none, MUTED)
     }
     for i in 0..d.tools.len() { d.show_tool(i, mut c, mut os, pointer) }
     d.show_rows(mut c, mut os)

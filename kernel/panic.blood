@@ -68,7 +68,7 @@ priv fn bleed_out(cause: str) needs { Cpu } {
             y += 24
         }
     }
-    let _ = t.text(mut c, MONO, 16, edge, screen.h - 70, "your files are safe on the disk. press a key to start again.", INK)
+    let _ = t.text(mut c, MONO, 16, edge, screen.h - 70, "Saved files are safe. Press any key to restart.", INK)
     let x: i64 = 0
     while x < screen.w {
         let n = draw.hash(x.to_u32())

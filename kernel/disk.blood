@@ -116,27 +116,30 @@ priv fn Files.seed(mut f: Files) needs { Cpu } {
         f.fs.make_folder("/home", now)?
         f.fs.make_folder("/home/notes", now)?
         f.fs.write("/home/readme.md", WELCOME, now)?
-        f.fs.write("/home/notes/oath.txt", OATH, now)?
+        f.fs.write("/home/notes/keys.md", KEYS, now)?
     } catch { vein.Refused { why } => log("files: $why") }
     f.sync()
 }
 
-const WELCOME: str = "# blood os
+const WELCOME: str = "# Blood OS
 
-everything here is written in blood: the boot sector, the
-assembler that made it, the kernel, the letters you read.
+Press Super to open the launcher. Type the name of a tool or a
+file, or a sum.
 
-- super opens the tools
-- alt+tab turns through windows, alt+f4 closes one
-- f11 fills the screen
-- the terminal knows `help`
+Files are written to disk as soon as they are saved. A power cut
+leaves either the old version or the new one.
 
-files you change stay changed. cut the power if you like.
-
-some things are not in this list.
+Shortcuts are in notes/keys.md.
 "
 
-const OATH: str = "no garbage collector.
-no borrowed runtime.
-nothing between you and the metal but blood.
+const KEYS: str = "# Keys
+
+- Super: launcher
+- Super+T, Super+E, Super+B: terminal, files, browser
+- Super+arrows: half of the screen, all of it, back again
+- Super+Q or Alt+F4: close the window
+- Super+D: show the desktop
+- Alt+Tab: switch windows
+- F11: full screen
+- Print Screen: save a picture of the screen to /home/shots
 "
