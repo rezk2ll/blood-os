@@ -2,11 +2,23 @@
 
 [![ci](https://github.com/rezk2ll/blood-os/actions/workflows/ci.yml/badge.svg)](https://github.com/rezk2ll/blood-os/actions/workflows/ci.yml)
 
-A desktop operating system written in [Blood](https://blood-lang.org), from the boot sector to the web browser. There is no Linux under it, no C and no GPU. It starts as a liquid that spells its name, then drops you into an artery, and that is your desktop. The CPU draws all of it, at 60 frames per second on the default 1280x800 screen.
+A desktop operating system written from scratch in [Blood](https://blood-lang.org), from the boot sector to the web browser. It starts as a liquid that spells its name, then drops you into an artery, and that is your desktop. The CPU draws all of it, at 60 frames per second on the default 1280x800 screen.
 
 ![Blood OS starting up, opening into the artery, playing a song and turning a 3D heart](docs/tour.webp)
 
-## Run it
+## Try it
+
+Download `bloodos.zip` from the [latest release](https://github.com/rezk2ll/blood-os/releases/latest). It holds a disk image that is ready to boot. You need QEMU and a CPU with AVX2.
+
+```sh
+unzip bloodos.zip
+qemu-system-x86_64 -accel kvm -m 1G -cpu max -smp 4 -vga none -device VGA,vgamem_mb=32 \
+  -drive file=bloodos.img,format=raw,if=ide -nic user,model=e1000 -device AC97
+```
+
+Give it as many cores as you can spare with `-smp`, since the CPU does all the drawing.
+
+## Build it
 
 You need an x86-64 Linux machine with AVX2, [Blood 0.0.22](https://github.com/anomalyco/blood), clang and lld 18, and QEMU.
 
@@ -55,6 +67,7 @@ Try `spell` with a word, `moon`, and `crash`. The rest is hidden, and you have t
 - `Super` with an arrow puts a window on half the screen, fills the screen with it, or puts it back.
 - `Super` with `T`, `E` or `B` opens a terminal, the files or the browser. `Super+Q` closes a window, `Super+D` clears the desktop.
 - `Alt+Tab` switches windows, `F11` fills the screen, `F8` plays or pauses, `F9` and `F10` change the volume, `Print Screen` saves a picture.
+- `Ctrl` with `+` or `-` makes text larger or smaller.
 - `Ctrl+R` searches past commands in the terminal. `Ctrl+L` goes to the address bar in the browser.
 
 `/home/notes/keys.md` has the full list.
