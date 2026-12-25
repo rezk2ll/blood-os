@@ -99,6 +99,8 @@ pub fn Pool.step(mut p: Pool, hand: Hand, dt: f32) {
 }
 
 const TURN: u64 = 12
+// Specks go no further than this many units, or liquid that rushes together would pull them into lines.
+const STRETCH: f32 = 2.0
 
 // Specks that went with the liquid for long would be torn apart, so each layer starts afresh while only the other shows.
 priv fn Pool.renew(mut p: Pool) {
@@ -177,7 +179,10 @@ priv fn Pool.gather(mut p: Pool) {
         if p.mass[i] <= 0.5 { continue }
         // What has set in a mould stays where it is.
         let share = (1.0 - p.soaked[i]) / (p.mass[i] - 0.5)
-        for k in first..last { p.drift[i][k] *= share }
+        for k in first..last {
+            let far = p.drift[i][k] * share
+            p.drift[i][k] = far / (1.0 + far.abs() / STRETCH)
+        }
     }
     p.soak()
     for i in 0..p.mass.len() { p.mass[i] = std.f32.clamp((p.mass[i] - 1.0) * 0.25, 0.0, 1.0) }

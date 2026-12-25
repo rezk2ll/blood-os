@@ -1,8 +1,8 @@
 namespace pool
 
 // What lies between the specks: near the edge, where black would show as a smudge on glass, and further in.
-const THIN: u32 = 0x4e0812
-const DARK: u32 = 0x0c0607
+pub const THIN: u32 = 0x4e0812
+pub const DARK: u32 = 0x0c0607
 
 /// The light on liquid. Specks are too small to look red unless they are as bright as red gets.
 pub fn skin() -> draw.Light {
@@ -102,10 +102,9 @@ pub fn Pool.show_band(p: Pool, mut px: [u32], top: u64) {
                     let color = p.light.at(x.at(d), y.at(d))
                     let ink = (color >> 24).to_f32() / 128.0
                     let inner = draw.smooth(0.19, 0.88, m.at(d))
-                    let gloss = draw.smooth(0.735, 1.16, ink)
-                    let solid = std.f32.min(ink * ink, 1.0) * (1.0 - inner) + gloss * gloss * inner
+                    let whole = solid(ink, inner)
                     let lit = color & 0xffffff
-                    if solid < 0.99 {
+                    if whole < 0.99 {
                         let u = (at - r * w).to_f32() * 2.0
                         let v = (top + r).to_f32() * 2.0
                         let need = 0.0f32
@@ -120,9 +119,8 @@ pub fn Pool.show_band(p: Pool, mut px: [u32], top: u64) {
                             need += two * second
                             if second > 0.5 { spark = shines }
                         }
-                        let cover = std.f32.max(std.f32.clamp((ink - need) * p.grain.sharp + 0.5, 0.0, 1.0), solid)
-                        if spark { lit = draw.mix(lit, 0xf7f2e8, 38) }
-                        lit = draw.mix(draw.mix(THIN, DARK, (inner * 256.0).to_u32()), lit, (cover * 256.0).to_u32())
+                        let cover = std.f32.max(std.f32.clamp((ink - need) * p.grain.sharp + 0.5, 0.0, 1.0), whole)
+                        lit = inked(color, spark, cover, inner)
                     }
                     let seen = draw.mix(px[at], lit, (wet * 256.0).to_u32())
                     // Glass shows only through what nobody drew on, so a rim darker than glass would outline the drop.

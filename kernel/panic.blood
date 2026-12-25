@@ -61,7 +61,7 @@ priv fn bleed_out(cause: str) needs { Cpu } {
     let foot = size * 3 * 3 / 2
     let wide = t.text(mut shape, HEAVY, (size * 3).to_u64(), edge * 3, size * 3 / 3, "BLED OUT", WHITE)
     drip_from(mut shape, edge * 3, wide, foot, 7)
-    c.relief(0, 0, draw.Relief.cast(shape, 1.0), draw.Light.new(), (0.0, 0.0), 256)
+    pool.show_relief(mut c, draw.Relief.cast(shape, 1.0))
     let y = size * 2 - 20
     let cols = ((screen.w - edge * 2) / t.width(BOLD, 16, "M")).to_u64()
     for line in std.text.split(cause, "\n") {

@@ -17,28 +17,58 @@ pub fn Grain.new(scale: f32) -> Grain {
     let n = (TILE.to_f32() / (apart * 2.0)).to_u64()
     let pitch = TILE.to_f32() / n.to_f32()
     let spots = scattered(n)
-    for y in 0..TILE {
-        for x in 0..TILE {
-            let u = (x.to_f32() + 0.5) / pitch
-            let v = (y.to_f32() + 0.5) / pitch
-            let least = 9.0f32
-            let glint = false
-            for b in 0..5u64 {
-                for a in 0..5u64 {
-                    let row = v.to_u64() + n + b - 2
-                    let col = u.to_u64() + n + a - 2
-                    let at = (row % n) * n + col % n
-                    let dx = u - (col.to_f32() - n.to_f32() + spots[at].x)
-                    let dy = v - (row.to_f32() - n.to_f32() + spots[at].y)
-                    let chance = (draw.hash((at + 77777).to_u32()) & 1023).to_f32() / 1023.0
-                    let far = std.f32.sqrt(dx * dx + dy * dy) * GROWTH - 0.3 * (chance - 0.5)
-                    if far < least { least = far; glint = chance > 0.975 }
-                }
+    let reach = pitch.to_u64() + 2
+    for i in 0..n * n {
+        // One tile further on, so that nothing before the first row or column is below zero.
+        let x = ((i % n).to_f32() + spots[i].x) * pitch + TILE.to_f32()
+        let y = ((i / n).to_f32() + spots[i].y) * pitch + TILE.to_f32()
+        let chance = (draw.hash((i + 77777).to_u32()) & 1023).to_f32() / 1023.0
+        let glint: u8 = if chance > 0.975 { 1 } else { 0 }
+        for py in y.to_u64() - reach..y.to_u64() + reach + 1 {
+            for px in x.to_u64() - reach..x.to_u64() + reach + 1 {
+                let dx = px.to_f32() + 0.5 - x
+                let dy = py.to_f32() + 0.5 - y
+                let far = std.f32.sqrt(dx * dx + dy * dy) / pitch * GROWTH - 0.3 * (chance - 0.5)
+                let need = (std.f32.clamp(far / FULLEST, 0.0, 1.0) * 255.0).to_u8() & 254
+                let at = (py & (TILE - 1)) * TILE + (px & (TILE - 1))
+                if need < g.need[at] & 254 { g.need[at] = need | glint }
             }
-            g.need[y * TILE + x] = (std.f32.clamp(least / FULLEST, 0.0, 1.0) * 255.0).to_u8() & 254 | if glint { 1 } else { 0 }
         }
     }
     g
+}
+
+/// How much of a spot is one solid color with no specks to it: all of the gloss and of the rim.
+@inline
+pub fn solid(ink: f32, inner: f32) -> f32 {
+    let gloss = draw.smooth(0.735, 1.16, ink)
+    std.f32.min(ink * ink, 1.0) * (1.0 - inner) + gloss * gloss * inner
+}
+
+/// The color of a spot that is `cover` covered in ink. `inner` goes from 0 at the edge to 1 further in.
+@inline
+pub fn inked(color: u32, spark: bool, cover: f32, inner: f32) -> u32 {
+    let lit = draw.mix(color & 0xffffff, 0xf7f2e8, if spark { 38 } else { 0 })
+    draw.mix(draw.mix(THIN, DARK, (inner * 256.0).to_u32()), lit, (cover * 256.0).to_u32())
+}
+
+/// Draws a relief at the top left of `c` in the same liquid as a pool.
+pub fn show_relief(mut c: draw.Canvas, r: draw.Relief) {
+    let light = skin()
+    let grain = Grain.new(c.w.to_f32() / WIDE)
+    for y in 0..std.num.min(r.h, c.h) {
+        for x in 0..std.num.min(r.w, c.w) {
+            let at = (y * r.w + x).to_u64()
+            if r.cover[at] == 0 { continue }
+            let (right, down) = (r.right[at], r.down[at])
+            let color = light.at(right, down)
+            let ink = (color >> 24).to_f32() / 128.0
+            let inner = 1.0 - draw.smooth(0.8, 1.0, std.f32.sqrt(right * right + down * down))
+            let (need, spark) = grain.at(x.to_f32() * 2.0, y.to_f32() * 2.0)
+            let cover = std.f32.max(std.f32.clamp((ink - need) * grain.sharp + 0.5, 0.0, 1.0), solid(ink, inner))
+            c.plot(x, y, inked(color, spark, cover, inner), r.cover[at])
+        }
+    }
 }
 
 // One spot for each square of an endless board, pushed apart until they are even but in no rows.
