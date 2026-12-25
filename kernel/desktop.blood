@@ -53,6 +53,9 @@ pub struct Desk {
     /// The last minute whose chores were announced.
     reminded: u64
     next_frame: u64
+    /// When the last frame was drawn, and whether a key or the mouse did something since.
+    drawn: u64
+    hurry: bool
     frames: u64
     second: u64
 }
@@ -66,7 +69,7 @@ pub fn Desk.new(move screen: Screen) -> Desk needs { Cpu } {
         windows: [], next_id: 1, focused: 0, grab: .Nothing, drawer: Drawer.new(w), rite: .None, held: (false, false), super_: (false, false),
         moon: Moon.new(), touched: now_ms(),
         pointer: Pointer { x: w / 2, y: h / 2, left: false, right: false, wheel: 0 },
-        notice: "", notice_at: 0, pressing: false, title_click: 0, born: now_ms(), greeted: false, restored: 0, session_kept: "", reminded: 0, next_frame: 0, frames: 0, second: 0,
+        notice: "", notice_at: 0, pressing: false, title_click: 0, born: now_ms(), greeted: false, restored: 0, session_kept: "", reminded: 0, next_frame: 0, drawn: 0, hurry: false, frames: 0, second: 0,
     }
     d.os.tune()
     d
@@ -137,6 +140,7 @@ priv fn Desk.toggle_full(mut d: Desk, i: u64) {
 
 pub fn Desk.key(mut d: Desk, press: KeyPress) needs { Cpu } {
     d.touched = d.os.now
+    d.hurry = true
     if !d.greeted { if press.down { d.born = 0 }; return }
     if d.rite is .Some(_) {
         if press.down && press.key is .Escape { d.rite = .None; d.os.sound.mixer.hush() }
@@ -205,6 +209,7 @@ pub fn Desk.pointer_moved(mut d: Desk, dx: i64, dy: i64, left: bool, right: bool
     let y = std.num.clamp(was.y + dy, 0, d.screen.h - 1)
     d.pointer = Pointer { x, y, left, right, wheel }
     d.touched = d.os.now
+    d.hurry = true
     if d.moon.up {
         let click = left && !was.left
         if click && d.moon.called && d.moon.strike(x, y, d.os.now, d.canvas) {
@@ -349,10 +354,21 @@ priv fn Desk.settle(mut d: Desk) needs { Cpu } {
 /// Draws the next frame when it is due; false means there is time to sleep.
 pub fn Desk.frame(mut d: Desk, ink: std.sync.Mutex<Ink>) -> bool needs { Cpu, std.tasks.Tasks } {
     let now = now_ms()
-    if now < d.next_frame { return false }
+    if now < d.next_frame {
+        // Input shows at once instead of on the next beat. Whatever moves by itself keeps its pace.
+        let calm = d.greeted && d.rite is .None && !d.moon.up && !d.idle()
+        if !d.hurry || !calm || now < d.drawn + 6 || now + 4 > d.next_frame { return false }
+        d.hurry = false
+        d.drawn = now
+        d.serve()
+        d.compose()
+        return true
+    }
     let dt = std.num.min(now - d.os.now, 50).to_f32() * 0.001
     d.os.now = now
     d.next_frame = now + 16
+    d.drawn = now
+    d.hurry = false
     d.frames += 1
     if now - d.second >= 1000 {
         d.os.fps = d.frames * 1000 / (now - d.second)
