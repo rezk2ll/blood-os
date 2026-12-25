@@ -232,6 +232,10 @@ priv fn Globe.lit(g: Globe, nx: f32, ny: f32, nz: f32, around: f32, row: f32, p:
     let east = g.ground[a] * wa + g.ground[b] * wb + g.ground[c] * wc + g.ground[e] * we
     let south = g.ground[a + 1] * wa + g.ground[b + 1] * wb + g.ground[c + 1] * wc + g.ground[e + 1] * we
     let pale = g.ground[a + 2] * wa + g.ground[b + 2] * wb + g.ground[c + 2] * wc + g.ground[e + 2] * we
+    // Near the edge a pixel covers so much ground that its slopes would only sparkle.
+    let calm = smooth(0.0, 0.3, nz)
+    east *= calm
+    south *= calm
     let sx = nx / around
     let sz = nz / around
     let x = nx - east * sz + south * ny * sx
