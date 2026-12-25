@@ -1,10 +1,13 @@
 namespace pool
 
 // What a spot shows of its color, by how much ink it carries: near the edge, and further in where only the gloss is solid.
-pub struct Inks { edge: [u32; 256], deep: [u32; 256], wet: [u32; 256], inner: [u32; 256] }
+// `thin` is what lies between the specks. A black rim would show as a smudge on glass.
+pub struct Inks { edge: [u32; 256], deep: [u32; 256], wet: [u32; 256], inner: [u32; 256], thin: [u32; 256] }
+
+const THIN: u32 = 0x4e0812
 
 pub fn inks() -> Inks {
-    let k = Inks { edge: [0u32; 256], deep: [0u32; 256], wet: [0u32; 256], inner: [0u32; 256] }
+    let k = Inks { edge: [0u32; 256], deep: [0u32; 256], wet: [0u32; 256], inner: [0u32; 256], thin: [0u32; 256] }
     for i in 0..256u64 {
         let ink = i.to_f32() / 128.0
         let gloss = draw.smooth(0.735, 1.16, ink)
@@ -13,6 +16,7 @@ pub fn inks() -> Inks {
         let mass = i.to_f32() / 255.0
         k.wet[i] = (draw.smooth(0.035, 0.32, mass) * 256.0).to_u32()
         k.inner[i] = (draw.smooth(0.19, 0.88, mass) * 256.0).to_u32()
+        k.thin[i] = draw.mix(THIN, 0, k.inner[i])
     }
     k
 }
@@ -70,7 +74,9 @@ priv fn Pool.film(p: Pool, mut px: [u32], top: u64, rows: u64) {
                     let inner = p.inks.inner[m]
                     let fill = std.num.max((p.inks.edge[ink] * (256 - inner) + p.inks.deep[ink] * inner) >> 8, least)
                     let at = r * w + from
-                    px[at] = draw.mix(draw.mix(px[at], 0, wet), color & 0xffffff, (wet * fill) >> 8)
+                    let seen = draw.mix(draw.mix(px[at], p.inks.thin[m], wet), color & 0xffffff, (wet * fill) >> 8)
+                    // Glass shows only through what nobody drew on, so a rim darker than glass would outline the drop.
+                    if inner != 0 || seen & 0xff0000 > 0x1c0000 { px[at] = seen }
                 }
                 t += step
                 from += 1
