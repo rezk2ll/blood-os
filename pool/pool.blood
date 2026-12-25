@@ -23,6 +23,10 @@ pub struct Pool {
     ny: Vec<f32>
     sky: draw.Canvas
     light: draw.Light
+    grain: Grain
+    /// How far the liquid in each cell has carried its specks: right and down for one layer, then for the other.
+    drift: Vec<[f32; 4]>
+    turn: u64
 }
 
 pub const COLS: u64 = 224
@@ -37,7 +41,7 @@ pub fn Pool.new(w: i64, h: i64, move bodies: Vec<Body>, count: u64, ground: u32)
     let p = Pool {
         w, h, scale, flow: move flow, rows, mould: [], soaked: Vec.filled(size, 0.0f32), set: 0.0, filling: false,
         mass: Vec.filled(size, 0.0f32), dome: Vec.filled(size, 0.0f32), spare: Vec.filled(size, 0.0f32), nx: Vec.filled(size, 0.0f32), ny: Vec.filled(size, 0.0f32),
-        sky: sky(w, h, ground), light: skin(),
+        sky: sky(w, h, ground), light: skin(), grain: Grain.new(scale), drift: Vec.filled(size, [0.0f32; 4]), turn: 0,
     }
     p.surface()
     p
@@ -90,7 +94,30 @@ pub fn Pool.mould_of(p: Pool, face: draw.Canvas) -> Vec<f32> {
 pub fn Pool.step(mut p: Pool, hand: Hand, dt: f32) {
     if p.flow.down is .Some(_) { p.flow.step(hand, dt) }
     p.flow.step(hand, dt)
+    p.renew()
     p.surface()
+}
+
+const TURN: u64 = 12
+
+// Specks that went with the liquid for long would be torn apart, so each layer starts afresh while only the other shows.
+priv fn Pool.renew(mut p: Pool) {
+    p.turn = (p.turn + 1) % (TURN * 2)
+    if p.turn == 0 { for b in mut p.flow.beads { b.from[2] = b.x; b.from[3] = b.y } }
+    if p.turn == TURN { for b in mut p.flow.beads { b.from[0] = b.x; b.from[1] = b.y } }
+}
+
+/// How much of the second layer shows, from 0 to 1.
+pub fn Pool.second(p: Pool) -> f32 {
+    let t = p.turn.to_f32() / TURN.to_f32()
+    // Two layers at once look like mud, so they change over fast.
+    draw.smooth(0.3, 0.7, if t < 1.0 { t } else { 2.0 - t })
+}
+
+/// The parts of a cell's drift that belong to a layer that shows.
+pub fn Pool.showing(p: Pool) -> (u64, u64) {
+    let second = p.second()
+    (if second >= 1.0 { 2 } else { 0 }, if second <= 0.0 { 2 } else { 4 })
 }
 
 /// Turns the beads into a rounded surface.
@@ -111,24 +138,46 @@ pub fn Pool.surface(mut p: Pool) {
         p.nx[i] = x * k
         p.ny[i] = y * k
     }
+    // The surface goes on facing the same way just past its edge, or the gloss there would break up.
+    for i in COLS + 1..size - COLS - 1 {
+        if p.dome[i] > 0.0 { continue }
+        let (x, y, n) = (0.0f32, 0.0f32, 0.0f32)
+        for at in [i - COLS - 1, i - COLS, i - COLS + 1, i - 1, i + 1, i + COLS - 1, i + COLS, i + COLS + 1] {
+            if p.dome[at] > 0.0 { x += p.nx[at]; y += p.ny[at]; n += 1.0 }
+        }
+        if n > 0.0 { p.nx[i] = x / n; p.ny[i] = y / n }
+    }
 }
 
 priv fn Pool.gather(mut p: Pool) {
-    for i in 0..p.mass.len() { p.mass[i] = 0.5 }
+    for i in 0..p.mass.len() { p.mass[i] = 0.5; p.drift[i] = [0.0f32; 4] }
     let r = REACH * 0.31
     let inv = 1.0 / (r * r)
+    let (first, last) = p.showing()
     for b in p.flow.beads {
         let x = b.x / CELL
         let y = b.y / CELL
+        let gone = [b.x - b.from[0], b.y - b.from[1], b.x - b.from[2], b.y - b.from[3]]
         for j in (y - r).to_u64()..(y + r).to_u64() + 1 {
             let dy = j.to_f32() - y
             let row = 1.0 - dy * dy * inv
             for i in (x - r).to_u64()..(x + r).to_u64() + 1 {
                 let dx = i.to_f32() - x
                 let q = row - dx * dx * inv
-                if q > 0.0 { p.mass[j * COLS + i] += q * q * q }
+                if q > 0.0 {
+                    let w = q * q * q
+                    let at = j * COLS + i
+                    p.mass[at] += w
+                    for k in first..last { p.drift[at][k] += gone[k] * w }
+                }
             }
         }
+    }
+    for i in 0..p.mass.len() {
+        if p.mass[i] <= 0.5 { continue }
+        // What has set in a mould stays where it is.
+        let share = (1.0 - p.soaked[i]) / (p.mass[i] - 0.5)
+        for k in first..last { p.drift[i][k] *= share }
     }
     p.soak()
     for i in 0..p.mass.len() { p.mass[i] = std.f32.clamp((p.mass[i] - 1.0) * 0.25, 0.0, 1.0) }

@@ -1,0 +1,79 @@
+namespace pool
+
+/// A tile of ink specks, twice as fine as the screen. Each spot says how much ink it takes to cover it,
+/// and in its lowest bit whether its speck catches the light.
+pub struct Grain { need: Vec<u8>, sharp: f32 }
+
+const TILE: u64 = 512
+// Units from speck to speck. Much wider and they read as coarse pixels.
+const PITCH: f32 = 1.4
+// How much more ink a speck needs to grow by the way to the next one.
+const GROWTH: f32 = 1.8
+const FULLEST: f32 = 1.8
+
+pub fn Grain.new(scale: f32) -> Grain {
+    let apart = std.f32.max(PITCH * scale, 2.1)
+    let g = Grain { need: Vec.filled(TILE * TILE, 255u8), sharp: apart / GROWTH }
+    let n = (TILE.to_f32() / (apart * 2.0)).to_u64()
+    let pitch = TILE.to_f32() / n.to_f32()
+    let spots = scattered(n)
+    for y in 0..TILE {
+        for x in 0..TILE {
+            let u = (x.to_f32() + 0.5) / pitch
+            let v = (y.to_f32() + 0.5) / pitch
+            let least = 9.0f32
+            let glint = false
+            for b in 0..5u64 {
+                for a in 0..5u64 {
+                    let row = v.to_u64() + n + b - 2
+                    let col = u.to_u64() + n + a - 2
+                    let at = (row % n) * n + col % n
+                    let dx = u - (col.to_f32() - n.to_f32() + spots[at].x)
+                    let dy = v - (row.to_f32() - n.to_f32() + spots[at].y)
+                    let chance = (draw.hash((at + 77777).to_u32()) & 1023).to_f32() / 1023.0
+                    let far = std.f32.sqrt(dx * dx + dy * dy) * GROWTH - 0.3 * (chance - 0.5)
+                    if far < least { least = far; glint = chance > 0.975 }
+                }
+            }
+            g.need[y * TILE + x] = (std.f32.clamp(least / FULLEST, 0.0, 1.0) * 255.0).to_u8() & 254 | if glint { 1 } else { 0 }
+        }
+    }
+    g
+}
+
+// One spot for each square of an endless board, pushed apart until they are even but in no rows.
+priv fn scattered(n: u64) -> Vec<Spot> {
+    let spots: Vec<Spot> = []
+    for i in 0..n * n {
+        let h = draw.hash(i.to_u32())
+        spots.push(Spot { x: (h & 255).to_f32() / 255.0, y: (h >> 8 & 255).to_f32() / 255.0 })
+    }
+    for _ in 0..5 {
+        let was = spots.clone()
+        for i in 0..n * n {
+            let me = was[i]
+            let (x, y) = (0.0f32, 0.0f32)
+            for b in 0..5u64 {
+                for a in 0..5u64 {
+                    if a == 2 && b == 2 { continue }
+                    let other = was[(i / n + n + b - 2) % n * n + (i % n + n + a - 2) % n]
+                    let dx = me.x - other.x - a.to_f32() + 2.0
+                    let dy = me.y - other.y - b.to_f32() + 2.0
+                    let d = std.f32.sqrt(dx * dx + dy * dy + 0.0001)
+                    let push = std.f32.max(1.1 - d, 0.0) * 0.3 / d
+                    x += dx * push
+                    y += dy * push
+                }
+            }
+            spots[i] = Spot { x: std.f32.clamp(me.x + x, -0.4, 1.4), y: std.f32.clamp(me.y + y, -0.4, 1.4) }
+        }
+    }
+    spots
+}
+
+// The ink a spot needs, and whether its speck catches the light. Spots are halves of a pixel.
+@inline
+pub fn Grain.at(g: Grain, u: f32, v: f32) -> (f32, bool) {
+    let need = g.need[((v + 65536.0).to_u64() & (TILE - 1)) * TILE + ((u + 65536.0).to_u64() & (TILE - 1))]
+    (need.to_f32() * (FULLEST / 255.0), need & 1 != 0)
+}

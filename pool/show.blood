@@ -1,13 +1,17 @@
 namespace pool
 
-const DEPTH: u32 = 0x24030a
+// What lies between the specks: near the edge, where black would show as a smudge on glass, and further in.
+const THIN: u32 = 0x4e0812
+const DARK: u32 = 0x0c0607
 
-/// The light on liquid. Where little of it falls you look down into the red.
-priv fn skin() -> draw.Light {
+/// The light on liquid. Specks are too small to look red unless they are as bright as red gets.
+pub fn skin() -> draw.Light {
     let l = draw.Light.new()
     for i in 0..l.table.len() {
         let c = l.table[i]
-        l.table[i] = draw.mix(DEPTH, c & 0xffffff, (draw.smooth(0.0, 1.05, (c >> 24).to_f32() / 128.0) * 256.0).to_u32())
+        let most = std.num.max(c >> 16 & 255, 1)
+        if most >= 240 { continue }
+        l.table[i] = (c & 0xff000000) | 240 << 16 | (c >> 8 & 255) * 240 / most << 8 | (c & 255) * 240 / most
     }
     l
 }
@@ -23,7 +27,7 @@ const DRY: f32 = 0.06
 const WET: f32 = 0.22
 
 // A row between cells: how full it is and which way it faces.
-priv struct Row { mass: [f32; 224], nx: [f32; 224], ny: [f32; 224] }
+priv struct Row { mass: [f32; 224], nx: [f32; 224], ny: [f32; 224], drift: [[f32; 4]; 224] }
 
 @overflow(wrap)
 priv fn Pool.row(p: Pool, mut out: Row, fy: f32) {
@@ -37,6 +41,14 @@ priv fn Pool.row(p: Pool, mut out: Row, fy: f32) {
         out.mass[i] = p.mass[at - COLS + i] * a + p.mass[at + i] * b + p.mass[at + COLS + i] * c
         out.nx[i] = p.nx[at - COLS + i] * a + p.nx[at + i] * b + p.nx[at + COLS + i] * c
         out.ny[i] = p.ny[at - COLS + i] * a + p.ny[at + i] * b + p.ny[at + COLS + i] * c
+    }
+    let (first, last) = p.showing()
+    for i in 1..COLS - 1 {
+        if out.mass[i - 1] + out.mass[i] + out.mass[i + 1] <= 0.0 { continue }
+        let above = p.drift[at - COLS + i]
+        let here = p.drift[at + i]
+        let below = p.drift[at + COLS + i]
+        for k in first..last { out.drift[i][k] = above[k] * a + here[k] * b + below[k] * c }
     }
 }
 
@@ -60,7 +72,9 @@ pub fn Pool.show_band(p: Pool, mut px: [u32], top: u64) {
     let _ = std.slice.copy_from(mut px, p.sky.px.view_of()[top * w..(top + rows) * w])
     let pitch = CELL * p.scale
     let step = 1.0 / pitch
-    let row = Row { mass: [0.0f32; 224], nx: [0.0f32; 224], ny: [0.0f32; 224] }
+    let row = Row { mass: [0.0f32; 224], nx: [0.0f32; 224], ny: [0.0f32; 224], drift: [[0.0f32; 4]; 224] }
+    let second = p.second()
+    let fine = p.scale * 2.0
     for r in 0..rows {
         let fy = ((top + r).to_f32() + 0.5) * step
         if fy < 0.5 { continue }
@@ -71,13 +85,46 @@ pub fn Pool.show_band(p: Pool, mut px: [u32], top: u64) {
             let m = curve(row.mass, i)
             let x = curve(row.nx, i)
             let y = curve(row.ny, i)
+            // Where the specks of both layers come from, on a straight line from one side of the cell to the other.
+            let source = [0.0f32; 4]
+            let slope = [0.0f32; 4]
+            for k in 0..4u64 {
+                let (before, here, after) = (row.drift[i - 1][k], row.drift[i][k], row.drift[i + 1][k])
+                source[k] = (before + here + here + after) * -0.25 * fine
+                slope[k] = (before - after) * 0.5 * fine
+            }
             let from = std.f32.ceil((i.to_f32() - 0.5) * pitch - 0.5).to_u64()
             let end = std.num.min(std.f32.ceil((i.to_f32() + 0.5) * pitch - 0.5).to_u64(), w)
             let d = (from.to_f32() + 0.5) * step - i.to_f32()
             for at in r * w + from..r * w + end {
                 let wet = draw.smooth(DRY, WET, m.at(d))
                 if wet > 0.0 {
-                    let seen = draw.mix(px[at], p.light.at(x.at(d), y.at(d)), (wet * 256.0).to_u32())
+                    let color = p.light.at(x.at(d), y.at(d))
+                    let ink = (color >> 24).to_f32() / 128.0
+                    let inner = draw.smooth(0.19, 0.88, m.at(d))
+                    let gloss = draw.smooth(0.735, 1.16, ink)
+                    let solid = std.f32.min(ink * ink, 1.0) * (1.0 - inner) + gloss * gloss * inner
+                    let lit = color & 0xffffff
+                    if solid < 0.99 {
+                        let u = (at - r * w).to_f32() * 2.0
+                        let v = (top + r).to_f32() * 2.0
+                        let need = 0.0f32
+                        let spark = false
+                        if second < 1.0 {
+                            let (one, shines) = p.grain.at(u + source[0] + slope[0] * d, v + source[1] + slope[1] * d)
+                            need = one * (1.0 - second)
+                            spark = shines
+                        }
+                        if second > 0.0 {
+                            let (two, shines) = p.grain.at(u + source[2] + slope[2] * d, v + source[3] + slope[3] * d)
+                            need += two * second
+                            if second > 0.5 { spark = shines }
+                        }
+                        let cover = std.f32.max(std.f32.clamp((ink - need) * p.grain.sharp + 0.5, 0.0, 1.0), solid)
+                        if spark { lit = draw.mix(lit, 0xf7f2e8, 38) }
+                        lit = draw.mix(draw.mix(THIN, DARK, (inner * 256.0).to_u32()), lit, (cover * 256.0).to_u32())
+                    }
+                    let seen = draw.mix(px[at], lit, (wet * 256.0).to_u32())
                     // Glass shows only through what nobody drew on, so a rim darker than glass would outline the drop.
                     if wet > 0.9 || seen & 0xff0000 > 0x1c0000 { px[at] = seen }
                 }
