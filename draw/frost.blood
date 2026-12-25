@@ -46,7 +46,9 @@ pub fn Frost.take(mut f: Frost, src: Canvas, ground: u32, keep: f32) {
         soften(f.spare, mut f.cells, f.cols * 3, f.cols * 3)
     }
     let base = [(ground >> 16 & 255).to_f32(), (ground >> 8 & 255).to_f32(), (ground & 255).to_f32()]
-    for i in 0..f.cells.len() { f.cells[i] = f.cells[i] * keep + base[i % 3] }
+    // Red glass, or a bright spot behind it would show as grey.
+    let through = [keep, keep * 0.38, keep * 0.42]
+    for i in 0..f.cells.len() { f.cells[i] = f.cells[i] * through[i % 3] + base[i % 3] }
 }
 
 // Averages three neighbours `step` apart, leaving the rim as it is.

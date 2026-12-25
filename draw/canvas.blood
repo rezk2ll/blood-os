@@ -250,7 +250,7 @@ priv fn Canvas.gather(mut c: Canvas, x: i64, y: i64, glass: Glass, much: u32) {
 }
 
 /// How far a shadow reaches, how far below its thing it lies, and how dark it is where it starts.
-const REACH: i64 = 44
+const REACH: i64 = 52
 const DROP: i64 = 14
 const DARKEST: f32 = 150.0
 
@@ -264,26 +264,53 @@ pub fn Canvas.shadow(mut c: Canvas, r: Rect, alpha: u32) {
     for y in std.num.max(base.y - REACH, 0)..std.num.min(base.bottom() + REACH, c.h) {
         let off = std.num.max(std.num.max(base.y - y, y - base.bottom() + 1), 0)
         let beside = y >= r.y && y < r.bottom()
-        if !beside { c.shade(rect(base.x, y, base.w, 1), 0, fall(off.to_f32(), most)) }
+        if !beside { c.dim(rect(base.x, y, base.w, 1), fall(off.to_f32(), most)) }
         for i in 0..REACH {
             let dark = if off == 0 { sides[i.to_u64()] } else { fall(std.f32.sqrt((i * i + off * off).to_f32()), most) }
             if dark == 0 { break }
-            c.dim(base.x - 1 - i, y, dark)
-            c.dim(base.right() + i, y, dark)
+            for x in [base.x - 1 - i, base.right() + i] {
+                if !c.clip.contains(x, y) { continue }
+                let at = (y * c.w + x).to_u64()
+                c.px[at] = dimmed(c.px[at], dark)
+            }
         }
     }
 }
 
 priv fn fall(far: f32, most: f32) -> u32 {
     let near = std.f32.max(1.0 - far / REACH.to_f32(), 0.0)
-    (near * near * most).to_u32()
+    (near * near * (3.0 - 2.0 * near) * most).to_u32()
 }
 
+// Red goes last, as it does in flesh. Plain black would leave the bright spots of the wall grey.
 @inline
-priv fn Canvas.dim(mut c: Canvas, x: i64, y: i64, dark: u32) {
-    if !c.clip.contains(x, y) { return }
-    let at = (y * c.w + x).to_u64()
-    c.px[at] = mix(c.px[at], 0, dark)
+priv fn dimmed(p: u32, dark: u32) -> u32 {
+    let keep = 256 - dark
+    let less = keep * (keep + 256) >> 9
+    ((p >> 16 & 255) * keep & 0xff00) << 8 | ((p & 0xff00) * less >> 8 & 0xff00) | (p & 255) * less >> 8
+}
+
+priv fn Canvas.dim(mut c: Canvas, r: Rect, dark: u32) {
+    let v = c.clip.meet(r)
+    if v.is_empty() || dark == 0 { return }
+    let keep = std.simd.u32x8.splat(256 - dark)
+    let less = std.simd.u32x8.splat((256 - dark) * (512 - dark) >> 9)
+    let (byte, high) = (std.simd.u32x8.splat(255), std.simd.u32x8.splat(0xff00))
+    let (eight, sixteen) = (std.simd.u32x8.splat(8), std.simd.u32x8.splat(16))
+    for y in v.y..v.bottom() {
+        let from = (y * c.w + v.x).to_u64()
+        let row = c.px.slice_mut(from, from + v.w.to_u64())
+        let i: u64 = 0
+        while i + 8 <= row.len() {
+            let p = std.simd.u32x8.load_slice(row, i)
+            let red = (((p >> sixteen) & byte) * keep & high) << eight
+            let green = ((p & high) * less >> eight) & high
+            let blue = (p & byte) * less >> eight
+            std.simd.u32x8.store_slice(red | green | blue, mut row, i)
+            i += 8
+        }
+        while i < row.len() { row[i] = dimmed(row[i], dark); i += 1 }
+    }
 }
 
 /// Stretches `src` over `r`, nearest pixel.
