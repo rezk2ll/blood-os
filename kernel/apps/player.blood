@@ -1,0 +1,265 @@
+namespace kernel
+
+/// Plays what is in a folder of music. The liquid in it stands in the sound like iron in a magnet's field.
+pub struct Player {
+    songs: Vec<str>
+    path: str
+    song: Option<song.Song>
+    playing: bool
+    note: str
+    title: str
+    artist: str
+    /// How long it is, in milliseconds.
+    long: u64
+    cover: Option<eye.Picture>
+    /// The cover at the size it is shown.
+    sleeve: draw.Canvas
+    pool: Option<pool.Pool>
+    size: (i64, i64)
+    /// The mouse holds the thread of the song.
+    winding: bool
+    first: u64
+}
+
+const MUSIC: str = "/home/music"
+const DECK: i64 = 84
+const LIST: i64 = 230
+const LINE: i64 = 26
+/// How much is decoded ahead, in frames, and the most in one go.
+const AHEAD_MOST: u64 = 24000
+const SPOON: u64 = 2400
+const BLOOD_IN_IT: u64 = 2048
+
+pub fn Player.new(path: str, mut os: Os) -> Player {
+    let p = Player { songs: [], path: "", song: .None, playing: false, note: "", title: "", artist: "", long: 0, cover: .None, sleeve: draw.Canvas.new(0, 0, 0), pool: .None, size: (0, 0), winding: false, first: 0 }
+    p.look(if path == "" { MUSIC } else { vein.parent(path) }, os)
+    if path != "" { p.start(path, mut os) } else if p.songs.len() > 0 { let first = p.songs[0].clone(); p.start(first, mut os) } else { p.note = "No music yet. MP3 and WAV files go in $MUSIC." }
+    if path == "" || os.waking { p.playing = false }
+    p
+}
+
+priv fn Player.look(mut p: Player, folder: str, os: Os) {
+    p.songs.clear()
+    for e in os.files.fs.list(folder) { if !e.folder && shell.is_music(e.name) { p.songs.push(vein.resolve(folder, e.name)) } }
+}
+
+/// Plays a file from its beginning.
+pub fn Player.start(mut p: Player, path: str, mut os: Os) {
+    if vein.parent(path) != vein.parent(p.path) { p.look(vein.parent(path), os) }
+    p.path = path.clone()
+    p.note = ""
+    p.artist = ""
+    p.long = 0
+    p.title = song_name(path)
+    p.cover = .None
+    p.sleeve = draw.Canvas.new(0, 0, 0)
+    p.playing = true
+    os.sound.mixer.tape.clear()
+    p.song = try {
+        let s = song.Song.open(os.files.fs.read(path)?)?
+        if s.title != "" { p.title = s.title.clone() }
+        p.artist = s.artist.clone()
+        p.long = s.length()
+        if s.cover.len() > 0 { p.cover = try { .Some(eye.open(s.cover)?) } catch { eye.Blind { .. } => .None } }
+        .Some(s)
+    } catch {
+        vein.Refused { why } => { p.note = why; .None }
+        song.NotMusic { why } => { p.note = why; .None }
+    }
+    if p.song is .None { p.playing = false }
+}
+
+priv fn song_name(path: str) -> str {
+    let name = vein.base_name(path)
+    let end = name.rfind(".") ?? name.len()
+    name[0..end].clone()
+}
+
+/// Stops, or goes on.
+pub fn Player.toggle(mut p: Player) { if p.song is .Some(_) { p.playing = !p.playing } }
+
+/// The next song of the folder, or the one before.
+pub fn Player.turn(mut p: Player, by: i64, mut os: Os) {
+    if p.songs.len() == 0 { return }
+    let count = p.songs.len().to_i64()
+    let now: i64 = for i in 0..p.songs.len() { if p.songs[i] == p.path { break i.to_i64() } } else { 0 }
+    let next = p.songs[((now + by + count) % count).to_u64()].clone()
+    p.start(next, mut os)
+}
+
+// Where the song is for whoever listens, in milliseconds.
+priv fn Player.heard(p: Player, os: Os) -> u64 {
+    let .Some(s) = p.song else { return 0 }
+    s.place().saturating_sub((os.sound.mixer.ahead() + os.sound.mixer.clock - os.sound.heard()) / 48)
+}
+
+priv fn Player.wind(mut p: Player, to: u64, mut os: Os) {
+    let .Some(s) = std.mem.replace(mut p.song, .None) else { return }
+    s.seek(std.num.min(to, p.long))
+    p.song = .Some(s)
+    os.sound.mixer.tape.clear()
+}
+
+priv fn Player.feed(mut p: Player, mut os: Os) {
+    os.sound.mixer.held = !p.playing || p.winding
+    if !p.playing || os.sound.mixer.ahead() >= AHEAD_MOST { return }
+    let .Some(s) = std.mem.replace(mut p.song, .None) else { return }
+    let some = s.read(SPOON)
+    p.song = .Some(s)
+    for v in some { os.sound.mixer.tape.push(v) }
+    if some.len() == 0 && os.sound.mixer.ahead() == 0 { p.turn(1, mut os) }
+}
+
+priv fn thread(c: draw.Canvas) -> draw.Rect { draw.rect(16, c.h - DECK + 14, c.w - 32, 12) }
+
+priv fn Player.shows_list(p: Player, c: draw.Canvas) -> bool { p.songs.len() > 1 && c.w >= 620 }
+
+priv fn Player.rows(c: draw.Canvas) -> u64 { std.num.max((c.h - DECK - 40) / LINE, 1).to_u64() }
+
+pub fn Player.on(mut p: Player, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
+    match e {
+        .Draw => { p.draw(mut c, mut os); return }
+        .Tick => p.feed(mut os)
+        .Press { x, y } => {
+            let t = thread(c)
+            if t.inset(-6).contains(x, y) && p.song is .Some(_) { p.winding = true; p.wind(p.long * std.num.clamp(x - t.x, 0, t.w).to_u64() / t.w.to_u64(), mut os); return }
+            let button = (x - 34 + 24) / 48
+            if y > t.bottom() + 6 && x >= 10 && button < 3 { if button == 1 { p.toggle() } else { p.turn(button - 1, mut os) }; return }
+            if p.shows_list(c) && x >= c.w - LIST && y >= 20 && y < c.h - DECK {
+                let i = p.first + ((y - 20) / LINE).to_u64()
+                if i < p.songs.len() { let path = p.songs[i].clone(); p.start(path, mut os) }
+                return
+            }
+            // Anywhere else it answers to the hand.
+            if p.pool is .Some(_) && y < c.h - DECK { p.poke(x, y) }
+        }
+        .Drag { x, .. } => {
+            let t = thread(c)
+            if p.winding { p.wind(p.long * std.num.clamp(x - t.x, 0, t.w).to_u64() / t.w.to_u64(), mut os) }
+        }
+        .Release { .. } => p.winding = false
+        .Wheel { by } => {
+            let last = p.songs.len().saturating_sub(Player.rows(c))
+            p.first = if by > 0 { p.first.saturating_sub(1) } else { std.num.min(p.first + 1, last) }
+        }
+        .Type { press } => {
+            if !press.down { return }
+            match press.key {
+                .Char { c: ' ' } => p.toggle()
+                .Left => { let to = p.heard(os).saturating_sub(5000); p.wind(to, mut os) }
+                .Right => { let to = p.heard(os) + 5000; p.wind(to, mut os) }
+                .Up | .PageUp => p.turn(-1, mut os)
+                .Down | .PageDown | .Enter => p.turn(1, mut os)
+                _ => return
+            }
+        }
+    }
+    os.redraw = true
+}
+
+priv fn Player.poke(mut p: Player, x: i64, y: i64) {
+    let .Some(tank) = std.mem.replace(mut p.pool, .None) else { return }
+    tank.flow.splash(x.to_f32() / tank.scale, y.to_f32() / tank.scale, 26.0)
+    p.pool = .Some(move tank)
+}
+
+// The liquid for a window of this size.
+priv fn Player.fit(mut p: Player, w: i64, h: i64) {
+    if p.size == (w, h) { return }
+    p.size = (w, h)
+    let high = h.to_f32() * pool.WIDE / w.to_f32()
+    let r = std.f32.min(high * 0.27, 120.0)
+    p.pool = .Some(pool.Pool.new(w, h, [pool.Body { x: pool.WIDE * 0.5, y: high * 0.5, r, roam_x: 0.0, roam_y: 0.0, pace: 0.3, phase: 0.0 }], BLOOD_IN_IT, INK))
+}
+
+const SPIKES: u64 = 24
+
+// The sound around a circle: the lowest notes at the bottom, the highest at the top, the same on both sides.
+priv fn spikes(ear: sound.Ear, most: f32) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let half = SPIKES / 2
+    for i in 0..SPIKES {
+        let k = if i < half { i } else { SPIKES - 1 - i }
+        let at = k * (sound.BANDS - 1)
+        let part = (at % (half - 1)).to_f32() / (half - 1).to_f32()
+        let low = ear.bands[at / (half - 1)]
+        let next = ear.bands[std.num.min(at / (half - 1) + 1, sound.BANDS - 1)]
+        let v = low + (next - low) * part
+        out.push(v * v * most)
+    }
+    out
+}
+
+priv fn clock_of(ms: u64) -> str { "${ms / 60000}:${two(ms / 1000 % 60)}" }
+
+priv fn Player.draw(mut p: Player, mut c: draw.Canvas, mut os: Os) {
+    let high = std.num.max(c.h - DECK, 80)
+    p.fit(c.w, high)
+    if std.mem.replace(mut p.pool, .None) is .Some(tank) {
+        let middle = pool.Spot { x: pool.WIDE * 0.5, y: tank.flow.high * 0.5 }
+        let r = std.f32.min(tank.flow.high * 0.2, 100.0)
+        let spikes = spikes(os.sound.ear, (middle.y - 34.0 - r) * 2.0)
+        tank.flow.crown(middle, r * (1.0 + 0.12 * os.sound.ear.beat), spikes.view_of(), tank.flow.time * 0.35)
+        tank.step(pool.Hand.away(), 0.55)
+        let part = c.px.slice_mut(0, (tank.w * tank.h).to_u64())
+        tank.show_band(mut part, 0)
+        p.pool = .Some(move tank)
+    }
+    let left: i64 = 20
+    if p.cover is .Some(cover) {
+        if p.sleeve.w == 0 { p.sleeve = cover.cover(84, 84) }
+        c.blit(20, 20, p.sleeve, 256)
+        c.frame(draw.rect(20, 20, 84, 84), EDGE)
+        left = 120
+    }
+    let _ = os.type_.text(mut c, HEAVY, 34, left, 12, p.title, BONE)
+    let _ = os.type_.text(mut c, MONO, 14, left, 62, if p.note != "" { p.note } else { p.artist }, if p.note != "" { WET } else { TEXT })
+    if p.shows_list(c) { p.list(mut c, mut os) }
+
+    c.fill(draw.rect(0, high, c.w, c.h - high), PANEL)
+    c.fill(draw.rect(0, high, c.w, 1), EDGE)
+    let now = p.heard(os)
+    let t = thread(c)
+    c.tube(t, if p.long == 0 { 0.0 } else { now.to_f32() / p.long.to_f32() })
+    let y = (t.bottom() + 28).to_f32()
+    p.buttons(mut c, y)
+    let time = "${clock_of(now)} / ${clock_of(p.long)}"
+    let end = c.w - 16 - os.type_.width(MONO, 14, time)
+    let _ = os.type_.text(mut c, MONO, 14, end, t.bottom() + 18, time, TEXT)
+    let keys: [(str, str); 3] = [("space", if p.playing { "pause" } else { "play" }), ("left right", "wind"), ("up down", "songs")]
+    if end - 180 > hints_wide(mut os, keys) { let _ = hints(mut c, mut os, 172, t.bottom() + 19, keys) }
+}
+
+priv fn Player.buttons(p: Player, mut c: draw.Canvas, y: f32) {
+    c.ball(82.0, y, 19.0)
+    if p.playing { for x in [77.0f32, 87.0] { c.line(x, y - 5.0, x, y + 5.0, 4.0, BONE, 256) } } else { arrow(mut c, 78.0, y, 9.0, BONE) }
+    arrow(mut c, 126.0, y, 7.0, TEXT)
+    c.line(137.0, y - 5.5, 137.0, y + 5.5, 2.4, TEXT, 256)
+    arrow(mut c, 38.0, y, -7.0, TEXT)
+    c.line(27.0, y - 5.5, 27.0, y + 5.5, 2.4, TEXT, 256)
+}
+
+// A triangle that points right, or left when `long` is negative.
+priv fn arrow(mut c: draw.Canvas, x: f32, y: f32, long: f32, color: u32) {
+    let high = long.abs()
+    let steps = (high * 2.0).to_u64()
+    for i in 0..steps {
+        let t = i.to_f32() / steps.to_f32()
+        let half = high * 0.85 * (1.0 - t)
+        c.line(x + long * 1.2 * t, y - half, x + long * 1.2 * t, y + half, 1.2, color, 256)
+    }
+}
+
+priv fn Player.list(p: Player, mut c: draw.Canvas, mut os: Os) {
+    let x = c.w - LIST
+    c.clip_to(draw.rect(x, 0, LIST - 12, c.h - DECK))
+    for k in 0..Player.rows(c) {
+        let i = p.first + k
+        if i >= p.songs.len() { break }
+        let y = 20 + k.to_i64() * LINE
+        let here = p.songs[i] == p.path
+        if here { c.bead((x + 6).to_f32(), (y + 10).to_f32(), 4.0) }
+        let _ = os.type_.text(mut c, if here { BOLD } else { MONO }, 14, x + 20, y, song_name(p.songs[i]), if here { BONE } else { MUTED })
+    }
+    c.unclip()
+}

@@ -59,6 +59,7 @@ pub fn Desk.restore_session(mut d: Desk) -> bool needs { Cpu } {
     if all == "" { return false }
     // Forgotten until they prove harmless, so a window that brings the system down does it once.
     d.os.remember(SESSION, "")
+    d.os.waking = true
     for line in std.text.split(all, "\n") {
         let words = std.text.splitn(line, " ", 11)
         if words.len() < 11 { continue }
@@ -75,6 +76,7 @@ pub fn Desk.restore_session(mut d: Desk) -> bool needs { Cpu } {
             if words[1] == "hidden" { d.windows[i].phase = .Hidden }
         }
     }
+    d.os.waking = false
     d.windows.len() > 0
 }
 

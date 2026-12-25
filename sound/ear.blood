@@ -8,8 +8,9 @@ const HIGHEST: f32 = 11000.0
 
 /// Follows what comes out of the speaker, for things that move to it.
 pub struct Ear {
-    /// How loud each band is, from 0 to 1, next to the loudest moment of late.
+    /// How loud each band is, from 0 to 1, next to its own loudest moment of late.
     bands: Vec<f32>
+    peaks: Vec<f32>
     /// Jumps to 1 when a drum hits and falls off again.
     beat: f32
     usual: f32
@@ -19,7 +20,7 @@ pub struct Ear {
 }
 
 pub fn Ear.new() -> Ear {
-    let e = Ear { bands: Vec.filled(BANDS, 0.0f32), beat: 0.0, usual: 0.0, loudest: 0.0, window: [], turns: [] }
+    let e = Ear { bands: Vec.filled(BANDS, 0.0f32), peaks: Vec.filled(BANDS, 0.0f32), beat: 0.0, usual: 0.0, loudest: 0.0, window: [], turns: [] }
     for i in 0..LONG {
         let t = i.to_f32() * 6.2831853 / LONG.to_f32()
         e.window.push(0.5 - 0.5 * std.f32.cos(t))
@@ -66,7 +67,9 @@ pub fn Ear.listen(mut e: Ear, m: Mixer, clock: u64) {
     for r in raw { top = std.f32.max(top, r) }
     e.loudest = std.f32.max(std.f32.max(top, e.loudest * 0.998), 8.0)
     for b in 0..BANDS {
-        let v = std.f32.pow(std.f32.clamp(raw[b] / e.loudest, 0.0, 1.0), 0.8)
+        e.peaks[b] = std.f32.max(raw[b], e.peaks[b] * 0.997)
+        // A band that carries next to nothing stays down rather than being blown up.
+        let v = std.f32.clamp(raw[b] / std.f32.max(e.peaks[b], e.loudest * 0.16), 0.0, 1.0)
         e.bands[b] = std.f32.max(v, e.bands[b] * 0.86)
     }
     let bass = (raw[0] + raw[1] + raw[2]) / e.loudest

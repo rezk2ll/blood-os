@@ -198,7 +198,7 @@ pub fn Files.mount() -> Files needs { Cpu } {
     let .Some(fs) = vein.Vein.open(FILES_SECTORS, first, second) else {
         let files = Files { fs: vein.Vein.format(FILES_SECTORS), disk }
         files.seed()
-        files.bring_programs()
+        files.bring_all()
         return files
     }
     while disk.present {
@@ -212,21 +212,26 @@ pub fn Files.mount() -> Files needs { Cpu } {
     }
     fs.carry_on()
     let files = Files { fs, disk }
-    files.bring_programs()
+    files.bring_all()
     files
 }
 
-// Once per disk: programs that were thrown away stay away.
-priv fn Files.bring_programs(mut f: Files) needs { Cpu } {
-    if f.fs.exists("/state/programs") { return }
+priv fn Files.bring_all(mut f: Files) needs { Cpu } {
+    f.bring("programs", ["veins.lua", "pong.lua", "words.lua"])
+    f.bring("music", ["artery.mp3"])
+}
+
+// Once per disk: what was thrown away stays away.
+priv fn Files.bring(mut f: Files, folder: str, names: [str]) needs { Cpu } {
+    if f.fs.exists("/state/$folder") { return }
     let now = unix_time()
     try {
-        for folder in ["/state", "/home/programs"] { if !f.fs.exists(folder) { f.fs.make_folder(folder, now)? } }
-        for name in ["programs/veins.lua", "programs/pong.lua", "programs/words.lua"] {
-            if !f.fs.exists("/home/$name") { f.fs.write("/home/$name", asset(name), now)? }
+        for path in ["/state", "/home/$folder"] { if !f.fs.exists(path) { f.fs.make_folder(path, now)? } }
+        for name in names {
+            if !f.fs.exists("/home/$folder/$name") { f.fs.write("/home/$folder/$name", asset("$folder/$name"), now)? }
         }
-        f.fs.write("/state/programs", b"", now)?
-    } catch { vein.Refused { why } => log("programs: $why") }
+        f.fs.write("/state/$folder", b"", now)?
+    } catch { vein.Refused { why } => log("$folder: $why") }
     f.sync()
 }
 
@@ -274,6 +279,7 @@ const KEYS: str = "# Keys
 - Super+D: show the desktop
 - Alt+Tab: switch windows
 - F11: full screen
+- F8: play or pause the music
 - F9, F10: volume
 - Print Screen: save a picture of the screen to /home/shots
 
@@ -298,6 +304,12 @@ const KEYS: str = "# Keys
 - Ctrl+F: find
 - Ctrl+G: go to a line
 - Ctrl+P: read a .md file as a page
+
+## Music
+
+- Space: play or pause
+- Left, Right: five seconds back, five seconds on
+- Up, Down: the song before, the next one
 
 ## Browser
 

@@ -13,6 +13,7 @@ pub fn Desk.word(d: Desk) -> str needs { Cpu } {
 pub fn Desk.leave(mut d: Desk) needs { Cpu } {
     let started = now_ms()
     d.os.sound.mixer.hush()
+    d.os.sound.mixer.held = true
     let last = draw.Canvas.new(d.screen.w, d.screen.h, INK)
     last.blit(0, 0, d.canvas, 256)
     let (cx, cy) = (d.screen.w.to_f32() * 0.5, d.screen.h.to_f32() * 0.45)

@@ -51,7 +51,9 @@ test "the ear puts a tone in its band and notices a drum" {
         for i in 0..9000u64 { let v = std.f32.sin((i.to_f32() * tone.0 % 48000.0) * 6.2831853 / 48000.0) * 0.5; m.tape.push(v); m.tape.push(v) }
         let _ = m.render(8000)
         ear.listen(m, m.clock - 3000)
-        for b in 0..BANDS { assert b == tone.1 || ear.bands[b] < 0.8 * ear.bands[tone.1] }
+        assert ear.bands[tone.1] == 1.0
+        // Its neighbours hear some of it.
+        for b in 0..BANDS { assert b + 1 >= tone.1 && b <= tone.1 + 1 || ear.bands[b] < 0.5 }
     }
     let m = Mixer.new()
     let ear = Ear.new()

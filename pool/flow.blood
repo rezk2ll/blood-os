@@ -33,6 +33,9 @@ pub struct Flow {
     time: f32
     /// Where each bead belongs while the liquid holds a shape, or nothing while it roams.
     shape: Vec<Spot>
+    /// How hard the shape holds on to its beads, and how soon they come to rest in it.
+    grip: f32
+    brake: f32
     /// Which way is down in a tank, and how strongly. Liquid that floats has none.
     down: Option<Spot>
     /// How hard each part of a sound pushes, from low to high, or nothing in silence.
@@ -57,7 +60,7 @@ pub fn Flow.new(high: f32, move bodies: Vec<Body>, count: u64) -> Flow {
         }
     }
     let rows = (high / REACH).to_u64() + 3
-    Flow { high, bodies: move bodies, beads: move beads, pairs: [], heads: Vec.filled(rows * CELLS, 0u32), time: 0.0, shape: [], down: .None, hum: [] }
+    Flow { high, bodies: move bodies, beads: move beads, pairs: [], heads: Vec.filled(rows * CELLS, 0u32), time: 0.0, shape: [], grip: 0.08, brake: 0.2, down: .None, hum: [] }
 }
 
 // Each pair is found once: from a bead to those listed before it.
@@ -196,10 +199,10 @@ priv fn Flow.steer(mut f: Flow, hand: Hand, dt: f32) {
             let s = f.shape[i]
             let sx = s.x - p.x
             let sy = s.y - p.y
-            let k = 0.08 / std.f32.sqrt(1.0 + (sx * sx + sy * sy) * 0.0009)
+            let k = f.grip / std.f32.sqrt(1.0 + (sx * sx + sy * sy) * 0.0009)
             ax = p.ax * 0.5 + sx * k
             ay = p.ay * 0.5 + sy * k
-            drag = 0.2
+            drag = f.brake
         }
         if f.hum.len() != 0 {
             let push = f.spike(0.0 - hx, 0.0 - hy)
@@ -222,6 +225,8 @@ priv fn Flow.steer(mut f: Flow, hand: Hand, dt: f32) {
 /// Sends every bead to a spot of its own among `spots`; none lets the liquid go.
 pub fn Flow.take_shape(mut f: Flow, spots: Vec<Spot>) {
     f.shape.clear()
+    f.grip = 0.08
+    f.brake = 0.2
     if spots.len() == 0 { return }
     let from: Vec<Spot> = []
     for b in f.beads { from.push(Spot { x: b.x, y: b.y }) }
@@ -232,6 +237,28 @@ pub fn Flow.take_shape(mut f: Flow, spots: Vec<Spot>) {
     let b = in_strips(to)
     f.shape = Vec.filled(from.len(), Spot { x: 0.0, y: 0.0 })
     for i in 0..a.len() { f.shape[a[i]] = to[b[i]] }
+}
+
+/// Draws all of it into one ball with a spike for each of `spikes`, as long as that says, from straight down on.
+/// Iron in a magnet's field stands like this. Call it for every frame the spikes change.
+pub fn Flow.crown(mut f: Flow, middle: Spot, r: f32, spikes: [f32], turn: f32) {
+    f.grip = 0.32
+    f.brake = 0.5
+    f.shape.clear()
+    let part = 6.2831853 / spikes.len().to_f32()
+    for i in 0..f.beads.len() {
+        let out = std.f32.sqrt((i.to_f32() + 0.5) / f.beads.len().to_f32())
+        let round = i.to_f32() * 0.381966 * spikes.len().to_f32()
+        let whole = std.f32.floor(round)
+        let off = round - whole - 0.5
+        let long = spikes[whole.to_u64() % spikes.len()]
+        let top = std.f32.cos(off * 3.1415927)
+        let far = r * out + long * top * top * out * out * out
+        // The further out, the closer to the line down the middle of its spike.
+        let lean = off * (1.0 - 0.75 * out * out * std.f32.min(long / r, 1.0))
+        let at = (whole + 0.5 + lean) * part + turn
+        f.shape.push(Spot { x: middle.x + far * std.f32.sin(at), y: middle.y + far * std.f32.cos(at) })
+    }
 }
 
 const STRIP: u64 = 64

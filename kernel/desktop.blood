@@ -71,7 +71,7 @@ pub fn Desk.new(move screen: Screen, move files: Files) -> Desk needs { Cpu } {
     let h = screen.h
     let d = Desk {
         running: true, canvas: draw.Canvas.new(w, h, INK), wall: draw.Canvas.new(w, h, INK), glass: draw.Glass { pane: draw.Canvas.new(w, h, INK), clear: INK, pale: PANEL }, hung: "", splashes: [], spelled: "", spelling: "", ordered: false, drips: Drips.new(), screen,
-        os: Os { type_: load_type(), icons: Icons.new(), files: move files, sound: Speaker.start(), cable: Cable.plug(), settings: shell.Settings.new(), clip: "", carried: Carried { path: "", cut: false }, now: now_ms(), fps: 0, gauge: Gauge.new(), redraw: false, requests: [] },
+        os: Os { type_: load_type(), icons: Icons.new(), files: move files, sound: Speaker.start(), cable: Cable.plug(), settings: shell.Settings.new(), clip: "", carried: Carried { path: "", cut: false }, now: now_ms(), fps: 0, gauge: Gauge.new(), redraw: false, waking: false, requests: [] },
         windows: [], next_id: 1, focused: 0, grab: .Nothing, drawer: Drawer.new(w), turner: Turner.new(), rite: .None, held: (false, false), super_: (false, false),
         moon: Moon.new(), touched: now_ms(),
         pointer: Pointer { x: w / 2, y: h / 2, left: false, right: false, wheel: 0 },
@@ -96,8 +96,20 @@ pub fn Desk.find(d: Desk, id: u64) -> Option<u64> {
     .None
 }
 
+priv fn Desk.player(d: Desk) -> Option<u64> {
+    for i in 0..d.windows.len() { if d.windows[i].tool == .Music && !(d.windows[i].phase is .Closing) { return .Some(i) } }
+    .None
+}
+
 /// Starts a tool, on a file if `path` names one.
 pub fn Desk.open(mut d: Desk, tool: Tool, path: str) needs { Cpu } {
+    // Two songs at once would be noise.
+    if tool == .Music && d.player() is .Some(i) {
+        if path != "" { d.windows[i].app = tool.launch(path, mut d.os) }
+        if d.windows[i].phase is .Hidden | .Hiding { d.windows[i].enter(.Showing, d.os.now) }
+        d.raise(i)
+        return
+    }
     let size = tool.size()
     let w = std.num.min(size.0, d.screen.w - 20)
     let h = std.num.min(size.1, d.screen.h - BAR - 20)
@@ -171,6 +183,14 @@ pub fn Desk.key(mut d: Desk, press: KeyPress) needs { Cpu } {
         d.os.keep_settings()
         d.os.sound.mixer.now(.Drip, 520.0, 0.8)
         d.os.requests.push(.Say { text: "volume ${d.os.settings.volume}%" })
+        return
+    }
+    if press.key is .F { n: 8 } {
+        if !press.down { return }
+        let .Some(i) = d.player() else { d.open(.Music, ""); return }
+        let play = press
+        play.key = .Char { c: ' ' }
+        d.windows[i].send(.Type { press: play }, mut d.os)
         return
     }
     if press.key is .Print {
@@ -410,6 +430,7 @@ pub fn Desk.frame(mut d: Desk, tide: std.sync.Mutex<Tide>) -> bool needs { Cpu, 
             d.os.requests.push(.Remind { text: "No disk to write to. Files last until the power goes off." })
         }
     }
+    d.os.sound.listen()
     let starting = now - d.born < INTRO_MS
     if !starting && !d.greeted {
         d.greeted = true
@@ -486,6 +507,8 @@ priv fn Desk.compose(mut d: Desk) needs { Cpu } {
     let turning = d.turner.busy(now)
     for i in 0..d.windows.len() {
         let id = d.windows[i].id
+        // A hidden one is drawn again once it shows.
+        if d.windows[i].phase is .Hidden { continue }
         d.windows[i].refresh(id == focus, changed, mut d.os)
         if turning { continue }
         let tab = d.tab_place(id)
@@ -507,8 +530,6 @@ priv fn Desk.hang(mut d: Desk) {
     let why = try {
         let p = eye.open(d.os.files.fs.read(path)?)?
         d.wall = p.cover(d.screen.w, d.screen.h)
-        // A hidden one is drawn again once it shows.
-        if d.windows[i].phase is .Hidden { continue }
         let frost = draw.Frost.new(d.wall.w, d.wall.h)
         frost.take(d.wall, THROUGH, 0.3)
         let whole = d.glass.pane.px.slice_mut(0, d.glass.pane.px.len())

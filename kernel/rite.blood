@@ -20,6 +20,7 @@ const SILENT_BAR: u64 = 15
 
 pub fn Rite.begin(mut os: Os, w: i64, h: i64) -> Rite {
     os.sound.mixer.hush()
+    os.sound.mixer.held = true
     let tank = pool.Pool.new(w + BEYOND * 2, h + BEYOND * 2, [], 0, DARK)
     let moulds: Vec<Vec<f32>> = []
     for word in WORDS {

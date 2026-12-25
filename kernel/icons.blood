@@ -27,14 +27,15 @@ pub fn Os.sign(mut os: Os, mut c: draw.Canvas, size: u64, middle: i64, y: i64, w
 }
 
 @derive(Copy, Eq)
-pub enum Kind { Folder, Page, Picture, Site, Program }
+pub enum Kind { Folder, Page, Picture, Song, Site, Program }
 
-const KINDS: [Kind; 5] = [.Folder, .Page, .Picture, .Site, .Program]
+const KINDS: [Kind; 6] = [.Folder, .Page, .Picture, .Song, .Site, .Program]
 
 pub fn kind_of(path: str, fs: vein.Vein) -> Kind {
     match shell.tool_for(path, fs) {
         "files" => .Folder
         "pictures" => .Picture
+        "music" => .Song
         "browser" => .Site
         "lua" => .Program
         _ => .Page
@@ -79,6 +80,11 @@ priv fn Kind.carve(k: Kind, mut c: draw.Canvas) {
             c.line(12.0, 48.0, 30.0, 38.0, 9.0, FULL, 256)
             c.line(30.0, 42.0, 48.0, 26.0, 9.0, FULL, 256)
             c.line(48.0, 28.0, 52.0, 46.0, 9.0, FULL, 256)
+        }
+        .Song => {
+            c.disc(20.0, 50.0, 12.0, FULL, 256)
+            c.line(28.0, 50.0, 28.0, 10.0, 9.0, FULL, 256)
+            c.line(28.0, 11.0, 50.0, 26.0, 11.0, FULL, 256)
         }
         .Site => {
             oval(mut c, 11.0, 11.0, 9.0, 9.0, 2.8)
@@ -160,6 +166,13 @@ priv fn Tool.carve(t: Tool, mut c: draw.Canvas) {
             dot(mut c, 25.0, 28.0, 5.0, FULL)
             stroke(mut c, 9.0, FULL, [(19.0, 49.0), (31.0, 41.0), (36.0, 46.0), (46.0, 32.0), (54.0, 46.0)])
             stroke(mut c, 9.0, FULL, [(19.0, 51.0), (54.0, 51.0)])
+        }
+        .Music => {
+            for x in [18.0f32, 50.0] {
+                dot(mut c, x, 53.0 - (x - 18.0) * 0.15, 10.5, FULL)
+                stroke(mut c, 6.0, FULL, [(x + 7.5, 52.0 - (x - 18.0) * 0.15), (x + 7.5, 18.0 - (x - 18.0) * 0.15)])
+            }
+            stroke(mut c, 11.0, FULL, [(26.5, 19.0), (56.5, 14.2)])
         }
         .Planner => {
             slab(mut c, 36.0, 39.0, 28.0, 25.0, FULL)

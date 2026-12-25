@@ -33,6 +33,7 @@ blood run forge -- get mine/notes
 - `editor`: undo, find, and a page view for Markdown on `Ctrl+P`.
 - `files`: previews, copy and paste, and a trash you can undo from.
 - `pictures`: PNG, JPEG, GIF, SVG, WebP, BMP and QOI. Any of them can be the wallpaper.
+- `music`: MP3 and WAV, with liquid that moves to the sound. The wallpaper joins in.
 - `planner`: a calendar with reminders. `plan friday 9:30 call home` works from the terminal too.
 - `lua`: write a program in the editor and run it in a window, with drawing and sound.
 - `drums`, `bath` and `leech`: a drum machine, a tank to pour blood into, and a snake that drinks.
@@ -49,7 +50,7 @@ Try `spell` with a word, `moon`, and `crash`. The rest is hidden, and you have t
 - `Super` opens the tools. Type a tool, a file name or a sum.
 - `Super` with an arrow puts a window on half the screen, fills the screen with it, or puts it back.
 - `Super` with `T`, `E` or `B` opens a terminal, the files or the browser. `Super+Q` closes a window, `Super+D` clears the desktop.
-- `Alt+Tab` switches windows, `F11` fills the screen, `F9` and `F10` change the volume, `Print Screen` saves a picture.
+- `Alt+Tab` switches windows, `F11` fills the screen, `F8` plays or pauses, `F9` and `F10` change the volume, `Print Screen` saves a picture.
 - `Ctrl+R` searches past commands in the terminal. `Ctrl+L` goes to the address bar in the browser.
 
 `/home/notes/keys.md` has the full list.
@@ -79,7 +80,7 @@ What does not touch hardware is a package of its own, tested on your machine:
 
 - on screen: `draw` (shapes, light, text), `pool` (the liquid), `eye` (pictures), `page` (HTML and Markdown)
 - files and input: `vein` (the filesystem), `pen` (editing), `hand` (keyboard layouts)
-- the rest: `shell`, `script` (Lua), `sound`, `net`
+- the rest: `shell`, `script` (Lua), `sound`, `song` (MP3 and WAV), `net`
 
 Everything shares one address space. Blood checks bounds and ownership, and that is all the isolation there is.
 
@@ -91,4 +92,4 @@ Everything shares one address space. Blood checks bounds and ownership, and that
 
 ## License
 
-[MIT](LICENSE). The liquid is modelled on the one on the Blood website ([NOTICE](NOTICE)). The fonts, Anton and OpenMono, are under the SIL Open Font License, and DejaVu Sans Mono, which fills in the letters those two lack, is under the [Bitstream Vera license](assets/fonts/DejaVu-LICENSE.txt). The certificates in `assets/certs` come from Mozilla, under the [MPL 2.0](https://www.mozilla.org/en-US/MPL/2.0/).
+[MIT](LICENSE), and so is Artery, the track in `/home/music`. The liquid is modelled on the one on the Blood website ([NOTICE](NOTICE)). The fonts, Anton and OpenMono, are under the SIL Open Font License, and DejaVu Sans Mono, which fills in the letters those two lack, is under the [Bitstream Vera license](assets/fonts/DejaVu-LICENSE.txt). The certificates in `assets/certs` come from Mozilla, under the [MPL 2.0](https://www.mozilla.org/en-US/MPL/2.0/).

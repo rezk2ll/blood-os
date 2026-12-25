@@ -81,6 +81,24 @@ test "a sound draws the liquid out and silence gathers it" {
     assert reach(p) < loud * 0.5
 }
 
+test "a crown has a spike where it is told to" {
+    let p = one_drop()
+    let spikes: Vec<f32> = Vec.filled(8, 0.0f32)
+    spikes[0] = 120.0
+    for _ in 0..120u64 {
+        p.flow.crown(Spot { x: 448.0, y: 280.0 }, 45.0, spikes.view_of(), 0.0)
+        p.step(Hand.away(), 0.55)
+    }
+    let (low, high, side): (f32, f32, f32) = (280.0, 280.0, 448.0)
+    for b in p.flow.beads {
+        low = std.f32.max(low, b.y)
+        high = std.f32.min(high, b.y)
+        side = std.f32.min(side, b.x)
+    }
+    assert low > 400.0
+    assert high > 220.0 && side > 380.0
+}
+
 test "bands drawn apart make the same picture" {
     let p = one_drop()
     let whole = draw.Canvas.new(896, 560, 0)
