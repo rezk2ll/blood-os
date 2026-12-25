@@ -3,6 +3,7 @@ namespace kernel
 /// The open windows, standing side by side on a dark mirror while alt is held.
 pub struct Turner {
     open: bool
+    /// When the windows began to move, or 0 before that.
     since: u64
     /// The last one used comes first.
     ids: Vec<u64>
@@ -14,6 +15,9 @@ pub struct Turner {
     seen: u64
 }
 
+/// A window on its way to the canvas, with what the ones before it hide.
+priv struct Shown { card: u64, wide: f32, high: f32, stand: draw.Stand, alpha: u32, veil: draw.Veil }
+
 const TURN_MS: f32 = 260.0
 /// The floor, below the middle of the screen.
 const FLOOR: f32 = 300.0
@@ -21,7 +25,22 @@ const FLOOR: f32 = 300.0
 pub fn Turner.new() -> Turner { Turner { open: false, since: 0, ids: [], cards: [], picked: 0, spot: 0.0, seen: 0 } }
 
 /// Whether it draws the windows at the moment.
-pub fn Turner.busy(t: Turner, now: u64) -> bool { t.open || (t.since != 0 && now < t.since + TURN_MS.to_u64()) }
+pub fn Turner.busy(t: Turner, now: u64) -> bool { t.since != 0 && (t.open || now < t.since + TURN_MS.to_u64()) }
+
+/// Takes pictures of the windows, two in a frame, and lets them move once it has all.
+pub fn Desk.picture_windows(mut d: Desk) {
+    if !d.turner.open || d.turner.since != 0 { return }
+    for _ in 0..2u64 {
+        let next = d.turner.cards.len() / 2
+        if next == d.turner.ids.len() { break }
+        let c = if d.find(d.turner.ids[next]) is .Some(i) { d.windows[i].surface.clone() } else { draw.Canvas.new(1, 1, 0) }
+        d.turner.cards.push(draw.Card.of(c))
+        d.turner.cards.push(draw.Card.of(c.halved()))
+    }
+    if d.turner.cards.len() / 2 < d.turner.ids.len() { return }
+    d.turner.since = d.os.now
+    d.turner.seen = d.os.now
+}
 
 /// Moves to the next window, or the one before, and opens when it was not.
 pub fn Desk.turn(mut d: Desk, back: bool) needs { Cpu } {
@@ -30,7 +49,7 @@ pub fn Desk.turn(mut d: Desk, back: bool) needs { Cpu } {
         let i = d.windows.len()
         while i > 0 { i -= 1; if !(d.windows[i].phase is .Closing) { ids.push(d.windows[i].id) } }
         if ids.len() == 0 { return }
-        d.turner = Turner { open: true, since: d.os.now, ids: move ids, cards: [], picked: 0, spot: 0.0, seen: d.os.now }
+        d.turner = Turner { open: true, since: 0, ids: move ids, cards: [], picked: 0, spot: 0.0, seen: d.os.now }
         d.drawer.open = false
     }
     let n = d.turner.ids.len()
@@ -42,7 +61,7 @@ pub fn Desk.turn(mut d: Desk, back: bool) needs { Cpu } {
 pub fn Desk.stop_turning(mut d: Desk, keep: bool) {
     if !d.turner.open { return }
     d.turner.open = false
-    d.turner.since = d.os.now
+    if d.turner.since != 0 { d.turner.since = d.os.now }
     if !keep { return }
     if d.find(d.turner.ids[d.turner.picked]) is .Some(i) {
         d.windows[i].phase = .Steady
@@ -68,30 +87,30 @@ pub fn Desk.show_turner(mut d: Desk) {
     d.turner.spot += (d.turner.picked.to_f32() - d.turner.spot) * (1.0 - std.f32.exp((d.turner.seen.to_f32() - now.to_f32()) * 0.013))
     d.turner.seen = now
     d.canvas.shade(d.canvas.bounds(), INK, (up * 150.0).to_u32())
-    if d.turner.cards.len() == 0 {
-        for id in d.turner.ids {
-            let .Some(i) = d.find(id) else { continue }
-            d.turner.cards.push(draw.Card.of(d.windows[i].surface))
-            d.turner.cards.push(draw.Card.of(d.windows[i].surface.halved()))
-        }
-    }
     let n = d.turner.ids.len()
     // From the outermost to the one in the middle, which covers the rest.
     let order: Vec<(u64, u64)> = []
     for i in 0..n { order.push(((std.f32.abs(i.to_f32() - d.turner.spot) * 1000.0).to_u64(), i)) }
     order.sort()
     let screen = d.canvas.bounds()
-    let left = n
-    while left > 0 {
-        left -= 1
-        let i = order[left].1
+    let veil = draw.Veil.new(screen.w)
+    let cast: Vec<Shown> = []
+    for o in order {
+        let i = o.1
         let .Some(at) = d.find(d.turner.ids[i]) else { continue }
         let p = d.windows[at].place
         let flat = draw.Stand { x: (p.x + p.w / 2 - screen.w / 2).to_f32(), foot: (p.bottom() - screen.h / 2).to_f32(), away: 0.0, turn: 0.0 }
         let stand = flat.toward(upright(i.to_f32() - d.turner.spot), up)
-        let shown = if d.windows[at].phase is .Hidden | .Hiding { (up * 256.0).to_u32() } else { 256 }
-        let size = if stand.scale() > 0.7 { 0 } else { 1 }
-        d.canvas.stand(d.turner.cards[i * 2 + size], p.w.to_f32(), p.h.to_f32(), stand, shown)
+        let alpha = if d.windows[at].phase is .Hidden | .Hiding { (up * 256.0).to_u32() } else { 256 }
+        let card = i * 2 + if stand.scale() > 0.7 { 0 } else { 1 }
+        cast.push(Shown { card, wide: p.w.to_f32(), high: p.h.to_f32(), stand, alpha, veil: veil.clone() })
+        if alpha >= 256 { veil.add(p.w.to_f32(), p.h.to_f32(), stand, screen.h) }
+    }
+    let left = cast.len()
+    while left > 0 {
+        left -= 1
+        let s = cast[left]
+        d.canvas.stand(d.turner.cards[s.card], s.wide, s.high, s.stand, s.alpha, s.veil)
     }
     if up < 0.6 || !d.turner.open { return }
     let .Some(at) = d.find(d.turner.ids[d.turner.picked]) else { return }

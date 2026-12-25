@@ -474,6 +474,7 @@ priv fn Desk.compose(mut d: Desk) needs { Cpu } {
     let changed = focus != d.focused
     d.focused = focus
     d.canvas.blit(0, 0, d.wall, 256)
+    d.picture_windows()
     let turning = d.turner.busy(now)
     for i in 0..d.windows.len() {
         let id = d.windows[i].id

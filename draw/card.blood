@@ -37,43 +37,85 @@ pub fn Card.of(c: Canvas) -> Card {
     Card { across, down, columns: move columns }
 }
 
+/// A stand seen from the eye, ready to be asked about one column of the screen after the other.
+priv struct View { s: Stand, wide: f32, high: f32, mid_x: f32, mid_y: f32, cos: f32, sin: f32 }
+
+/// Where a column of the screen meets a card: how far along it, how much of the column it covers,
+/// and between which rows.
+@derive(Copy)
+priv struct Meeting { along: f32, edge: f32, head: f32, foot: f32 }
+
+priv fn View.of(s: Stand, wide: f32, high: f32, w: i64, h: i64) -> View {
+    View { s, wide, high, mid_x: w.to_f32() * 0.5, mid_y: h.to_f32() * 0.5, cos: std.f32.cos(s.turn), sin: std.f32.sin(s.turn) }
+}
+
+@inline
+priv fn View.meet(v: View, x: i64) -> Option<Meeting> {
+    let t = (x.to_f32() + 0.5 - v.mid_x) / EYE
+    let far = EYE + v.s.away
+    let along = (t * far - v.s.x) / (v.cos - t * v.sin)
+    let deep = far + along * v.sin
+    let edge = (v.wide * 0.5 - std.f32.abs(along)) * EYE / deep + 0.5
+    if edge <= 0.0 || deep < 1.0 { return .None }
+    let foot = v.mid_y + v.s.foot * EYE / deep
+    .Some(Meeting { along, edge, head: foot - v.high * EYE / deep, foot })
+}
+
+/// For every column of the screen, the rows that something nearer hides.
+pub struct Veil { from: Vec<i64>, to: Vec<i64> }
+
+pub fn Veil.new(w: i64) -> Veil { Veil { from: Vec.filled(w.to_u64(), 0i64), to: Vec.filled(w.to_u64(), 0i64) } }
+
+/// Adds what a card will hide. A column keeps one stretch of rows, the longer one if two are apart.
+pub fn Veil.add(mut v: Veil, wide: f32, high: f32, s: Stand, h: i64) {
+    let view = View.of(s, wide, high, v.from.len().to_i64(), h)
+    for x in 0..v.from.len() {
+        let .Some(m) = view.meet(x.to_i64()) else { continue }
+        if m.edge < 1.0 { continue }
+        let from = std.f32.ceil(m.head).to_i64()
+        let to = std.f32.floor(m.foot).to_i64()
+        if from <= v.to[x] && to >= v.from[x] && v.to[x] > v.from[x] {
+            v.from[x] = std.num.min(v.from[x], from)
+            v.to[x] = std.num.max(v.to[x], to)
+        } else if to - from > v.to[x] - v.from[x] {
+            v.from[x] = from
+            v.to[x] = to
+        }
+    }
+}
+
 /// Draws a card in perspective, turned about its upright axis, with its reflection in the floor.
-/// `wide` and `high` are its size on the desk; the picture itself may be smaller.
+/// `wide` and `high` are its size on the desk; the picture itself may be smaller. What the veil
+/// hides is left out.
 @overflow(wrap)
-pub fn Canvas.stand(mut c: Canvas, k: Card, wide: f32, high: f32, s: Stand, alpha: u32) {
+pub fn Canvas.stand(mut c: Canvas, k: Card, wide: f32, high: f32, s: Stand, alpha: u32, veil: Veil) {
     if k.across < 2 || k.down < 2 { return }
-    let mid_x = c.w.to_f32() * 0.5
-    let mid_y = c.h.to_f32() * 0.5
-    let cos = std.f32.cos(s.turn)
-    let sin = std.f32.sin(s.turn)
-    let far = EYE + s.away
+    let view = View.of(s, wide, high, c.w, c.h)
     let ratio = k.across.to_f32() / wide
     let half = wide * 0.5
     let mirror = MIRROR * std.f32.min(s.away / 300.0, 1.0)
     // Turned away from you it loses light.
-    let dark = (70.0 * std.f32.abs(sin)).to_u32()
+    let dark = (70.0 * std.f32.abs(view.sin)).to_u32()
     let line: Vec<u32> = Vec.filled(k.down, 0u32)
     let strip = Strip { x: c.clip.x, top: c.clip.bottom(), bottom: 0, px: Vec.filled(c.h.to_u64() * STRIP, 0u32) }
     for x in c.clip.x..c.clip.right() {
         if x - strip.x == STRIP.to_i64() { c.lay(mut strip); strip.x = x }
-        let t = (x.to_f32() + 0.5 - mid_x) / EYE
-        let along = (t * far - s.x) / (cos - t * sin)
-        let deep = far + along * sin
-        let edge = (half - std.f32.abs(along)) * EYE / deep + 0.5
-        if edge <= 0.0 || deep < 1.0 { continue }
-        let u = (std.f32.clamp((along + half) * ratio - 0.5, 0.0, k.across.to_f32() - 1.01) * 256.0).to_u64()
+        let .Some(m) = view.meet(x) else { continue }
+        let tall = m.foot - m.head
+        let deep = tall * mirror
+        let hidden = (veil.from[x.to_u64()], veil.to[x.to_u64()])
+        if hidden.0.to_f32() <= m.head && hidden.1.to_f32() >= m.foot + deep { continue }
+        let u = (std.f32.clamp((m.along + half) * ratio - 0.5, 0.0, k.across.to_f32() - 1.01) * 256.0).to_u64()
         let at = (u >> 8) * k.down
         let all = line.slice_mut(0, k.down)
         let _ = std.slice.copy_from(mut all, k.columns.view_of()[at..at + k.down])
         mix_spans(mut all, k.columns.view_of()[at + k.down..at + 2 * k.down], (u & 255).to_u32())
         if dark > 0 { mix_span(mut all, 0, dark) }
 
-        let shown = (std.f32.min(edge, 1.0) * alpha.to_f32()).to_u32()
-        let foot = mid_y + s.foot * EYE / deep
-        let tall = high * EYE / deep
+        let shown = (std.f32.min(m.edge, 1.0) * alpha.to_f32()).to_u32()
         let step = (k.down.to_f32() / tall * ONE).to_i64()
-        strip.column(c.clip, x, foot - tall, foot, line, step, shown)
-        strip.sunk(c.clip, x, foot, tall * mirror, line, step, shown)
+        strip.column(c.clip, x, m.head, m.foot, line, step, shown, hidden)
+        strip.sunk(c.clip, x, m.foot, deep, line, step, shown, hidden)
     }
     c.lay(mut strip)
 }
@@ -122,7 +164,7 @@ priv fn Canvas.lay(mut c: Canvas, mut s: Strip) {
 
 // The part above the floor.
 @overflow(wrap)
-priv fn Strip.column(mut s: Strip, clip: Rect, x: i64, head: f32, foot: f32, line: Vec<u32>, step: i64, shown: u32) {
+priv fn Strip.column(mut s: Strip, clip: Rect, x: i64, head: f32, foot: f32, line: Vec<u32>, step: i64, shown: u32, hidden: (i64, i64)) {
     let first = std.f32.floor(head).to_i64()
     let last = std.num.min(std.f32.ceil(foot).to_i64(), clip.bottom())
     let v = ((first.to_f32() + 0.5 - head) * step.to_f32()).to_i64() - 32768
@@ -134,9 +176,17 @@ priv fn Strip.column(mut s: Strip, clip: Rect, x: i64, head: f32, foot: f32, lin
     s.bottom = std.num.max(s.bottom, last)
     let to = y.to_u64() * STRIP + (x - s.x).to_u64()
     while y < last {
+        if y >= hidden.0 && y < hidden.1 {
+            let jump = std.num.min(hidden.1, last) - y
+            v += jump * step
+            to += jump.to_u64() * STRIP
+            y += jump
+            continue
+        }
         // Whole pixels, away from both ends.
         if y > first && shown >= 256 && v >= 0 {
             let safe = std.num.min(last - 1, y + (end - 1 - v) / step)
+            if y < hidden.0 { safe = std.num.min(safe, hidden.0) }
             while y < safe {
                 let i = (v >> 16).to_u64()
                 s.px[to] = 0xff000000 | mix(line[i], line[i + 1], (v >> 8 & 255).to_u32())
@@ -144,6 +194,7 @@ priv fn Strip.column(mut s: Strip, clip: Rect, x: i64, head: f32, foot: f32, lin
                 to += STRIP
                 y += 1
             }
+            if y == hidden.0 && hidden.1 > y { continue }
         }
         let at = std.num.clamp(v, 0, end - 1)
         let i = (at >> 16).to_u64()
@@ -159,7 +210,7 @@ priv fn Strip.column(mut s: Strip, clip: Rect, x: i64, head: f32, foot: f32, lin
 
 // Below its foot it stands in the floor upside down, and fades.
 @overflow(wrap)
-priv fn Strip.sunk(mut s: Strip, clip: Rect, x: i64, foot: f32, deep: f32, line: Vec<u32>, step: i64, shown: u32) {
+priv fn Strip.sunk(mut s: Strip, clip: Rect, x: i64, foot: f32, deep: f32, line: Vec<u32>, step: i64, shown: u32, hidden: (i64, i64)) {
     let first = std.f32.ceil(foot).to_i64()
     let last = std.num.min((foot + deep).to_i64(), clip.bottom())
     if first < clip.y || first >= last { return }
@@ -172,7 +223,7 @@ priv fn Strip.sunk(mut s: Strip, clip: Rect, x: i64, foot: f32, deep: f32, line:
         let left = ((foot + deep - y.to_f32()) * fade).to_u32()
         let part = shown * (left * left >> 8) * 115 >> 16
         let to = y.to_u64() * STRIP + (x - s.x).to_u64()
-        if part > 0 && i < line.len() { s.px[to] = covered(line[i], part) }
+        if part > 0 && i < line.len() && (y < hidden.0 || y >= hidden.1) { s.px[to] = covered(line[i], part) }
         v -= step
     }
 }
@@ -195,24 +246,46 @@ pub fn Canvas.halved(c: Canvas) -> Canvas {
     out
 }
 
+test "leaving out what is hidden changes nothing you can see" {
+    let picture = Canvas.new(120, 90, 0)
+    for i in 0..picture.px.len() { picture.px[i] = hash(i.to_u32()) & 0xffffff }
+    let k = Card.of(picture)
+    let stands = [
+        Stand { x: 10.0, foot: 60.0, away: 40.0, turn: 0.2 }, Stand { x: -50.0, foot: 40.0, away: 200.0, turn: -0.6 },
+        Stand { x: 60.0, foot: 75.0, away: 330.0, turn: 0.7 }, Stand { x: 0.0, foot: -20.0, away: 500.0, turn: 0.0 },
+    ]
+    let plain = Canvas.new(320, 240, 0x203040)
+    let quick = Canvas.new(320, 240, 0x203040)
+    let veils = [Veil.new(320)].to_vec()
+    for i in 0..stands.len() { let v = veils[i].clone(); v.add(120.0, 90.0, stands[i], 240); veils.push(v) }
+    for back in 0..stands.len() {
+        let i = stands.len() - 1 - back
+        plain.stand(k, 120.0, 90.0, stands[i], 256, veils[0])
+        quick.stand(k, 120.0, 90.0, stands[i], 256, veils[i])
+    }
+    assert plain.px == quick.px
+}
+
 test "a card that lies flat is where the window was" {
     let c = Canvas.new(100, 80, 0)
+    let bare = Veil.new(100)
     // From 30 to 70 across and 30 to 50 down.
-    c.stand(Card.of(Canvas.new(40, 20, 0xffffff)), 40.0, 20.0, Stand { x: 0.0, foot: 10.0, away: 0.0, turn: 0.0 }, 256)
+    c.stand(Card.of(Canvas.new(40, 20, 0xffffff)), 40.0, 20.0, Stand { x: 0.0, foot: 10.0, away: 0.0, turn: 0.0 }, 256, bare)
     assert c.get(31, 31) == 0xffffff && c.get(68, 48) == 0xffffff
     assert c.get(28, 40) == 0 && c.get(71, 40) == 0 && c.get(50, 28) == 0
     assert c.get(50, 51) == 0
     // Standing further off, it leaves a faint reflection.
-    c.stand(Card.of(Canvas.new(40, 20, 0xffffff)), 40.0, 20.0, Stand { x: 0.0, foot: 10.0, away: 300.0, turn: 0.0 }, 256)
+    c.stand(Card.of(Canvas.new(40, 20, 0xffffff)), 40.0, 20.0, Stand { x: 0.0, foot: 10.0, away: 300.0, turn: 0.0 }, 256, bare)
     assert c.get(50, 52) != 0 && c.get(50, 52) < 0x808080 && c.get(50, 62) == 0
 }
 
 test "a turned card is nearer on one side, and may leave the screen" {
     let c = Canvas.new(400, 300, 0)
     let k = Card.of(Canvas.new(200, 200, 0xffffff).halved())
-    c.stand(k, 200.0, 200.0, Stand { x: 0.0, foot: 100.0, away: 0.0, turn: 1.0 }, 256)
+    let bare = Veil.new(400)
+    c.stand(k, 200.0, 200.0, Stand { x: 0.0, foot: 100.0, away: 0.0, turn: 1.0 }, 256, bare)
     let tall = [0i64, 0]
     for y in 0..150i64 { if c.get(150, y) != 0 { tall[0] += 1 }; if c.get(248, y) != 0 { tall[1] += 1 } }
     assert tall[0] > tall[1]
-    for foot in [-400.0f32, -120.0, 200.0, 900.0] { for x in [-300.0f32, 180.0] { c.stand(k, 200.0, 200.0, Stand { x, foot, away: 50.0, turn: -0.7 }, 200) } }
+    for foot in [-400.0f32, -120.0, 200.0, 900.0] { for x in [-300.0f32, 180.0] { c.stand(k, 200.0, 200.0, Stand { x, foot, away: 50.0, turn: -0.7 }, 200, bare) } }
 }
