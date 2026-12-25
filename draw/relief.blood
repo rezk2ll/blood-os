@@ -12,9 +12,42 @@ pub struct Relief {
 }
 
 const FINE: u64 = 3
-const ROUNDS: u64 = 90
-// Overshoots on purpose, which settles much sooner.
-const PUSH: f32 = 1.88
+
+// How high a skin held at the edges stands under even pressure: each spot rises above the mean of
+// its neighbors by as much. A shape of half the size gives a first guess, which saves most rounds.
+priv fn swollen(held: Vec<f32>, row: u64, rows: u64) -> Vec<f32> {
+    let high: Vec<f32> = Vec.filled(row * rows, 0.0f32)
+    let small = row < 24 || rows < 24
+    if !small {
+        let (half, halves) = ((row - 2 + 1) / 2 + 2, (rows - 2 + 1) / 2 + 2)
+        let less: Vec<f32> = Vec.filled(half * halves, 0.0f32)
+        for y in 1..rows - 1 { for x in 1..row - 1 { less[((y + 1) / 2) * half + (x + 1) / 2] += held[y * row + x] * 0.25 } }
+        let guess = swollen(less, half, halves)
+        for y in 1..rows - 1 {
+            let (near_y, far_y) = ((y + 1) / 2, if y % 2 == 1 { (y - 1) / 2 } else { y / 2 + 1 })
+            for x in 1..row - 1 {
+                if held[y * row + x] == 0.0 { continue }
+                let (near_x, far_x) = ((x + 1) / 2, if x % 2 == 1 { (x - 1) / 2 } else { x / 2 + 1 })
+                // Half the size stands a quarter as high.
+                high[y * row + x] = 2.25 * guess[near_y * half + near_x] + 0.75 * (guess[near_y * half + far_x] + guess[far_y * half + near_x]) + 0.25 * guess[far_y * half + far_x]
+            }
+        }
+    }
+    // Overshoots on purpose, which settles sooner.
+    let push: f32 = if small { 1.7 } else { 1.4 }
+    let rounds: u64 = if small { 40 } else { 10 }
+    for _ in 0..rounds {
+        for y in 1..rows - 1 {
+            for x in 1..row - 1 {
+                let i = y * row + x
+                if held[i] == 0.0 { continue }
+                let mean = (high[i - 1] + high[i + 1] + high[i - row] + high[i + row] + 1.0) * 0.25
+                high[i] = std.f32.max(high[i] + push * (mean * held[i] - high[i]), 0.0)
+            }
+        }
+    }
+    high
+}
 
 /// Casts what is white in `shape`, which is three times as wide and as high as the result will be.
 /// A shape holds less the lower `swell` is: 1 makes a disc half a ball.
@@ -26,18 +59,7 @@ pub fn Relief.cast(shape: Canvas, swell: f32) -> Relief {
     for y in 0..tall * FINE {
         for x in 0..wide * FINE { held[(y / FINE + 1) * row + x / FINE + 1] += (shape.px[y * shape.w.to_u64() + x] & 0xff).to_f32() / (255 * FINE * FINE).to_f32() }
     }
-    // A skin under even pressure: each spot rises above the mean of its neighbors by as much.
-    let high: Vec<f32> = Vec.filled(row * rows, 0.0f32)
-    for _ in 0..ROUNDS {
-        for y in 1..rows - 1 {
-            for x in 1..row - 1 {
-                let i = y * row + x
-                if held[i] == 0.0 { continue }
-                let mean = (high[i - 1] + high[i + 1] + high[i - row] + high[i + row] + 1.0) * 0.25
-                high[i] = std.f32.max(high[i] + PUSH * (mean * held[i] - high[i]), 0.0)
-            }
-        }
-    }
+    let high = swollen(held, row, rows)
     let out = Relief { w: wide.to_i64(), h: tall.to_i64(), right: [], down: [], cover: [] }
     for y in 1..rows - 1 {
         for x in 1..row - 1 {
