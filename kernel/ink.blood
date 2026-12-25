@@ -83,9 +83,10 @@ pub fn Ink.new(w: i64, h: i64) -> Ink {
 /// Fills orders until the desk is done with it. Only for a core that has nothing else to do.
 pub fn flow_on(tide: std.sync.Mutex<Tide>, bell: std.sync.Semaphore, w: i64, h: i64) needs { std.tasks.Tasks } {
     let ink = Ink.new(w, h)
-    while !(tide.with { mut t => t.over }) {
+    // The desk cancels the scope when it crashes, and nobody rings the bell then.
+    while !std.tasks.scope_cancelled() && !(tide.with { mut t => t.over }) {
         ink.serve(tide)
-        std.sync.Semaphore.acquire(bell, 1)
+        let _ = std.sync.Semaphore.acquire_timeout(bell, 1, std.time.millis(500))
     }
 }
 
