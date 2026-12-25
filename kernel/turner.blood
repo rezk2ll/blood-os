@@ -54,6 +54,8 @@ pub fn Desk.turn(mut d: Desk, back: bool) needs { Cpu } {
         if ids.len() == 0 { return }
         d.turner = Turner { open: true, since: 0, ids: move ids, cards: [], picked: 0, spot: 0.0, seen: d.os.now }
         d.drawer.open = false
+        // On a cleared desktop the last window used is the next one, not the one after it.
+        if d.top() is .None { d.os.sound.mixer.now(.Drip, 560.0, 0.35); return }
     }
     let n = d.turner.ids.len()
     d.turner.picked = (d.turner.picked + if back { n - 1 } else { 1 }) % n
