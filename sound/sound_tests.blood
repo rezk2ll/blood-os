@@ -29,6 +29,44 @@ test "every voice ends" {
     assert m.is_quiet()
 }
 
+test "a tape plays as it is, and a held one stays where it is" {
+    let m = Mixer.new()
+    m.volume = 1.0
+    for i in 0..2000u64 { m.tape.push(0.25); m.tape.push(-0.5) }
+    for v in m.render(500) { assert low(v) == 8000 && low(v >> 16) == -16000 }
+    m.held = true
+    let _ = m.render(600)
+    let left = m.ahead()
+    for v in m.render(500) { assert v == 0 }
+    assert m.ahead() == left && left > 900
+    m.held = false
+    let _ = m.render(5000)
+    assert m.ahead() == 0
+}
+
+test "the ear puts a tone in its band and notices a drum" {
+    for tone in [(70.0f32, 1u64), (900.0, 8), (9000.0, 15)] {
+        let m = Mixer.new()
+        let ear = Ear.new()
+        for i in 0..9000u64 { let v = std.f32.sin((i.to_f32() * tone.0 % 48000.0) * 6.2831853 / 48000.0) * 0.5; m.tape.push(v); m.tape.push(v) }
+        let _ = m.render(8000)
+        ear.listen(m, m.clock - 3000)
+        for b in 0..BANDS { assert b == tone.1 || ear.bands[b] < 0.8 * ear.bands[tone.1] }
+    }
+    let m = Mixer.new()
+    let ear = Ear.new()
+    ear.listen(m, 0)
+    assert ear.quiet()
+    let hits: u64 = 0
+    for i in 0..240u64 {
+        if i % 60 == 20 { m.now(.Kick, 0.0, 1.0) }
+        let _ = m.render(800)
+        ear.listen(m, m.clock)
+        if ear.beat == 1.0 { hits += 1 }
+    }
+    assert hits == 4
+}
+
 test "the requiem stays in time and ends" {
     let notes = requiem(1000)
     for n in notes { assert n.at >= 1000 && n.at < 1000 + REQUIEM_BARS * BAR }

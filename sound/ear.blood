@@ -1,0 +1,104 @@
+namespace sound
+
+/// How many parts the ear splits what it hears into, from the lowest notes to the highest.
+pub const BANDS: u64 = 16
+const LONG: u64 = 2048
+const LOWEST: f32 = 45.0
+const HIGHEST: f32 = 11000.0
+
+/// Follows what comes out of the speaker, for things that move to it.
+pub struct Ear {
+    /// How loud each band is, from 0 to 1, next to the loudest moment of late.
+    bands: Vec<f32>
+    /// Jumps to 1 when a drum hits and falls off again.
+    beat: f32
+    usual: f32
+    loudest: f32
+    window: Vec<f32>
+    turns: Vec<(f32, f32)>
+}
+
+pub fn Ear.new() -> Ear {
+    let e = Ear { bands: Vec.filled(BANDS, 0.0f32), beat: 0.0, usual: 0.0, loudest: 0.0, window: [], turns: [] }
+    for i in 0..LONG {
+        let t = i.to_f32() * 6.2831853 / LONG.to_f32()
+        e.window.push(0.5 - 0.5 * std.f32.cos(t))
+        if i < LONG / 2 { e.turns.push((std.f32.cos(t), 0.0 - std.f32.sin(t))) }
+    }
+    e
+}
+
+/// Whether there is anything to move to.
+pub fn Ear.quiet(e: Ear) -> bool { for b in e.bands { if b > 0.004 { break false } } else { true } }
+
+/// How hard each band pushes on what moves to it, at most `most`. Nothing in silence.
+pub fn Ear.hum(e: Ear, most: f32) -> Vec<f32> {
+    let out: Vec<f32> = []
+    if e.quiet() { return out }
+    for b in e.bands { out.push(b * b * most * (0.6 + 0.4 * e.beat)) }
+    out
+}
+
+/// Takes in the moment that ends at `clock`. Call it once per picture.
+pub fn Ear.listen(mut e: Ear, m: Mixer, clock: u64) {
+    let raw: Vec<f32> = Vec.filled(BANDS, 0.0f32)
+    let back = m.clock.saturating_sub(clock)
+    let silent = m.said.len() < LONG + back || for i in 0..LONG / 16 { if m.said[m.said.len() - back - 1 - i * 16].abs() > 0.0005 { break false } } else { true }
+    if !silent {
+        let from = m.said.len() - back - LONG
+        let wave: Vec<(f32, f32)> = Vec.with_capacity(LONG)
+        for i in 0..LONG { wave.push((m.said[from + i] * e.window[i], 0.0)) }
+        e.split(mut wave)
+        let step = std.f32.pow(HIGHEST / LOWEST, 1.0 / BANDS.to_f32())
+        let low = LOWEST
+        for b in 0..BANDS {
+            let high = low * step
+            let first = std.num.max((low * LONG.to_f32() / RATE.to_f32() + 0.5).to_u64(), 1)
+            let last = std.num.max((high * LONG.to_f32() / RATE.to_f32() + 0.5).to_u64(), first + 1)
+            let sum: f32 = 0.0
+            for k in first..last { sum += wave[k].0 * wave[k].0 + wave[k].1 * wave[k].1 }
+            // Music carries less the higher it goes, and still has to show there.
+            raw[b] = std.f32.sqrt(sum) * (1.0 + b.to_f32() * 0.35)
+            low = high
+        }
+    }
+    let top: f32 = 0.0
+    for r in raw { top = std.f32.max(top, r) }
+    e.loudest = std.f32.max(std.f32.max(top, e.loudest * 0.998), 8.0)
+    for b in 0..BANDS {
+        let v = std.f32.pow(std.f32.clamp(raw[b] / e.loudest, 0.0, 1.0), 0.8)
+        e.bands[b] = std.f32.max(v, e.bands[b] * 0.86)
+    }
+    let bass = (raw[0] + raw[1] + raw[2]) / e.loudest
+    e.beat *= 0.86
+    // Not twice for one drum, whose pitch falls through these bands as it rings.
+    if bass > 0.25 && bass > e.usual * 1.35 && e.beat < 0.15 { e.beat = 1.0 }
+    e.usual += (bass - e.usual) * 0.12
+}
+
+// A Fourier transform, in place.
+priv fn Ear.split(e: Ear, mut x: Vec<(f32, f32)>) {
+    let j: u64 = 0
+    for i in 1..LONG {
+        let bit = LONG / 2
+        while j & bit != 0 { j -= bit; bit /= 2 }
+        j += bit
+        if i < j { x.swap(i, j) }
+    }
+    let half: u64 = 1
+    while half < LONG {
+        let hop = LONG / (2 * half)
+        let at: u64 = 0
+        while at < LONG {
+            for k in 0..half {
+                let (c, s) = e.turns[k * hop]
+                let (a, b) = (x[at + k], x[at + k + half])
+                let (re, im) = (b.0 * c - b.1 * s, b.0 * s + b.1 * c)
+                x[at + k] = (a.0 + re, a.1 + im)
+                x[at + k + half] = (a.0 - re, a.1 - im)
+            }
+            at += 2 * half
+        }
+        half *= 2
+    }
+}

@@ -34,11 +34,24 @@ pub struct Mixer {
     /// Recent loudness, for things that pulse along.
     level: f32
     seed: u32
+    /// Recorded sound still to come, left and right in turn. Whoever plays it keeps it ahead.
+    tape: Vec<f32>
+    /// A held tape waits where it is.
+    held: bool
+    /// How far the tape is let through. It fades, since a sudden stop clicks.
+    open: f32
+    /// The last frames before the volume, both sides as one.
+    said: Vec<f32>
 }
 
 const VOICES_MAX: u64 = 24
+const FADE: f32 = 0.002
+const SAID: u64 = 8192
 
-pub fn Mixer.new() -> Mixer { Mixer { clock: 0, volume: 0.7, waiting: [], voices: [], level: 0.0, seed: 1 } }
+pub fn Mixer.new() -> Mixer { Mixer { clock: 0, volume: 0.7, waiting: [], voices: [], level: 0.0, seed: 1, tape: [], held: false, open: 1.0, said: [] } }
+
+/// How many frames of tape are left.
+pub fn Mixer.ahead(m: Mixer) -> u64 { m.tape.len() / 2 }
 
 pub fn Mixer.play(mut m: Mixer, note: Note) { m.waiting.push(note) }
 
@@ -188,12 +201,26 @@ pub fn Mixer.render(mut m: Mixer, frames: u64) -> Vec<u32> {
     m.clock += frames
     let peak: f32 = 0.0
     let out: Vec<u32> = Vec.filled(frames, 0u32)
+    let wound: u64 = 0
+    if m.said.len() >= 2 * SAID { m.said.drop_front(m.said.len() - SAID) }
     for i in 0..frames {
         let l = squash(left[i] * m.volume)
         let r = squash(right[i] * m.volume)
+        let heard = (left[i] + right[i]) * 0.5
+        m.open = std.f32.clamp(m.open + if m.held { 0.0 - FADE } else { FADE }, 0.0, 1.0)
+        if m.open > 0.0 && wound + 1 < m.tape.len() {
+            // A recording is mixed already, so it goes through as it is.
+            let (a, b) = (m.tape[wound] * m.open, m.tape[wound + 1] * m.open)
+            l += a * m.volume
+            r += b * m.volume
+            heard += (a + b) * 0.5
+            wound += 2
+        }
+        m.said.push(heard)
         peak = std.num.max(peak, l.abs())
         out[i] = pack(l) | (pack(r) << 16)
     }
+    if wound > 0 { m.tape.drop_front(wound) }
     m.level = std.num.max(peak, m.level * 0.85)
     out
 }
