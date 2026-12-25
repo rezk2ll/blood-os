@@ -38,7 +38,7 @@ priv fn Finder.pick(mut f: Finder, path: str, os: Os) {
 priv fn Finder.throw(mut f: Finder, path: str, mut os: Os) needs { Cpu } fails { vein.Refused } {
     if path == TRASH || path.starts_with("$TRASH/") {
         os.files.fs.remove(path, unix_time())?
-        os.requests.push(.Say { text: "${vein.base_name(path)} is gone for good" })
+        os.requests.push(.Say { text: "Deleted ${vein.base_name(path)}" })
         return
     }
     if TRASH.starts_with("$path/") || path == "/home" || path == STATE { fail vein.Refused { why: "$path is needed" } }
@@ -46,7 +46,7 @@ priv fn Finder.throw(mut f: Finder, path: str, mut os: Os) needs { Cpu } fails {
     let to = os.files.fs.free_path(vein.resolve(TRASH, vein.base_name(path)))
     os.files.fs.rename(path, to, unix_time())?
     f.thrown.push((path.clone(), to))
-    os.requests.push(.Say { text: "in the trash. ctrl+z brings it back" })
+    os.requests.push(.Say { text: "Moved to the trash. Ctrl+Z undoes it." })
 }
 
 priv fn Finder.bring_back(mut f: Finder, mut os: Os) needs { Cpu } fails { vein.Refused } {
@@ -209,6 +209,6 @@ priv fn Finder.draw(f: Finder, rows: u64, mut c: draw.Canvas, mut os: Os) {
         c.fill(draw.rect(end + 1, c.h - 22, 2, 16), BLOOD)
         if f.renamed == "" { let _ = os.type_.text(mut c, MONO, 12, c.w - 200, c.h - 22, "end with / for a folder", MUTED) }
     } else {
-        let _ = os.type_.text(mut c, MONO, 12, 14, c.h - 22, "enter open   n new   r rename   del trash   ctrl c x v z", MUTED)
+        let _ = hints(mut c, mut os, 14, c.h - 23, [("enter", "open"), ("n", "new"), ("r", "rename"), ("del", "trash"), ("ctrl c x v", "copy, cut, paste"), ("ctrl z", "undo")])
     }
 }

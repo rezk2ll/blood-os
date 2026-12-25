@@ -24,10 +24,11 @@ priv fn run() needs { Cpu, std.tasks.Tasks } {
         desk.os.sound.feed()
         desk.os.cable.pump()
         input.poll(mut desk)
-        if !desk.frame(ink) { Cpu.wait() }
+        let start = Cpu.tsc()
+        if desk.frame(ink) { desk.os.gauge.note(Cpu.tsc().saturating_sub(start)) } else { Cpu.wait() }
     }
     let _ = std.sync.Mutex.into_inner(move ink)
-    desk.flatline()
+    desk.leave()
     log("bloodos: goodbye")
     power_off()
     Cpu.cli()

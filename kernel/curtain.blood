@@ -9,25 +9,27 @@ pub fn Desk.word(d: Desk) -> str needs { Cpu } {
     if d.idle() { clock_text() } else { d.spelled.clone() }
 }
 
-/// The last thing on screen before the power goes: one more beat, then a flat line.
-pub fn Desk.flatline(mut d: Desk) needs { Cpu } {
+/// The last thing on screen before the power goes: the desktop draws together into a drop, which falls.
+pub fn Desk.leave(mut d: Desk) needs { Cpu } {
     let started = now_ms()
     d.os.sound.mixer.hush()
-    let age: u64 = 0
-    let middle = d.screen.h.to_f32() * 0.5
-    while age < 1300 {
+    let last = draw.Canvas.new(d.screen.w, d.screen.h, INK)
+    last.blit(0, 0, d.canvas, 256)
+    let (cx, cy) = (d.screen.w.to_f32() * 0.5, d.screen.h.to_f32() * 0.45)
+    let dripped = false
+    let age = 0.0f32
+    while age < 900.0 {
         d.os.sound.feed()
         d.canvas.fill(d.canvas.bounds(), 0x050505)
-        let head = d.screen.w * age.to_i64() / 1000
-        let x: i64 = 4
-        while x < std.num.min(head, d.screen.w) {
-            let y0 = beat((x - 4).to_u64() * 1000 / 420).to_f32()
-            let y1 = beat(x.to_u64() * 1000 / 420).to_f32()
-            let alive = if x < 420 { 2.0 } else { 0.0 }
-            d.canvas.line((x - 4).to_f32(), middle - y0 * alive, x.to_f32(), middle - y1 * alive, 3.0, BLOOD, 256)
-            x += 4
-        }
+        let t = std.f32.min(age / 420.0, 1.0)
+        let left = (1.0 - t) * (1.0 - t) * (1.0 - t)
+        let w = (d.screen.w.to_f32() * left).to_i64()
+        let h = (d.screen.h.to_f32() * left).to_i64()
+        if w > 40 { d.canvas.blit_scaled(draw.rect(cx.to_i64() - w / 2, cy.to_i64() - h / 2, w, h), last, (256.0 * left).to_u32() + 40) }
+        let fall = std.f32.max(age - 460.0, 0.0) / 440.0
+        if fall > 0.0 && !dripped { dripped = true; d.os.sound.mixer.now(.Drip, 320.0, 1.0) }
+        d.canvas.bead(cx, cy + fall * fall * (d.screen.h.to_f32() * 0.6 + 60.0), 26.0 * draw.smooth(0.35, 1.0, t))
         d.screen.present(d.canvas)
-        age = now_ms() - started
+        age = (now_ms() - started).to_f32()
     }
 }

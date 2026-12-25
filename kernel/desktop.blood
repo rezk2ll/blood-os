@@ -65,7 +65,7 @@ pub fn Desk.new(move screen: Screen) -> Desk needs { Cpu } {
     let h = screen.h
     let d = Desk {
         running: true, canvas: draw.Canvas.new(w, h, INK), wall: draw.Canvas.new(w, h, INK), glass: draw.Glass { pane: draw.Canvas.new(w, h, INK), clear: INK, pale: PANEL }, hung: "", splashes: [], spelled: "", drips: Drips.new(), screen,
-        os: Os { type_: load_type(), files: Files.mount(), sound: Speaker.start(), cable: Cable.plug(), settings: shell.Settings.new(), clip: "", carried: Carried { path: "", cut: false }, now: now_ms(), fps: 0, redraw: false, requests: [] },
+        os: Os { type_: load_type(), files: Files.mount(), sound: Speaker.start(), cable: Cable.plug(), settings: shell.Settings.new(), clip: "", carried: Carried { path: "", cut: false }, now: now_ms(), fps: 0, gauge: Gauge.new(), redraw: false, requests: [] },
         windows: [], next_id: 1, focused: 0, grab: .Nothing, drawer: Drawer.new(w), rite: .None, held: (false, false), super_: (false, false),
         moon: Moon.new(), touched: now_ms(),
         pointer: Pointer { x: w / 2, y: h / 2, left: false, right: false, wheel: 0 },
@@ -113,7 +113,7 @@ priv fn Desk.raise(mut d: Desk, i: u64) {
 
 pub fn Desk.close(mut d: Desk, i: u64) {
     if d.windows[i].phase is .Closing { return }
-    if d.windows[i].app.unsaved() && !d.warned("not saved. close it again to lose it") { return }
+    if d.windows[i].app.unsaved() && !d.warned("Unsaved changes. Close again to discard them.") { return }
     d.windows[i].enter(.Closing, d.os.now)
     d.drips.bleed(d.windows[i].place, 26)
     d.os.sound.mixer.now(.Drip, 420.0, 0.8)
@@ -131,7 +131,7 @@ priv fn Desk.warned(mut d: Desk, what: str) -> bool {
 
 priv fn Desk.may_stop(mut d: Desk) -> bool {
     let unsaved = for w in d.windows { if w.app.unsaved() { break true } } else { false }
-    !unsaved || d.warned("something is not saved. say it again to lose it")
+    !unsaved || d.warned("Unsaved changes. Repeat to discard them.")
 }
 
 priv fn Desk.toggle_full(mut d: Desk, i: u64) {
@@ -474,7 +474,7 @@ priv fn Desk.hang(mut d: Desk) {
         return
     } catch { vein.Refused { why } => why, eye.Blind { why } => why }
     d.os.settings.wallpaper = "flowing"
-    d.os.requests.push(.Say { text: "no wallpaper: $why" })
+    d.os.requests.push(.Say { text: "Cannot show that wallpaper: $why" })
 }
 
 /// Keeps what is on the screen as a picture.
@@ -484,7 +484,7 @@ priv fn Desk.shoot(mut d: Desk) needs { Cpu } {
     let said = try {
         if !d.os.files.fs.exists("/home/shots") { d.os.files.fs.make_folder("/home/shots", unix_time())? }
         d.os.files.fs.write(path, eye.png(d.canvas), unix_time())?
-        "kept in $path"
+        "Saved $path"
     } catch { vein.Refused { why } => why }
     d.os.files.sync()
     d.os.sound.mixer.now(.Clap, 900.0, 0.6)

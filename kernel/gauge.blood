@@ -1,0 +1,35 @@
+namespace kernel
+
+/// What the last frames cost, in milliseconds.
+pub struct Gauge {
+    costs: Vec<f32>
+    /// Clock cycles in a millisecond, measured against the timer.
+    pace: f32
+    from: (u64, u64)
+}
+
+const GAUGED: u64 = 240
+
+pub fn Gauge.new() -> Gauge needs { Cpu } { Gauge { costs: Vec.filled(GAUGED, 0.0f32), pace: 0.0, from: (Cpu.tsc(), now_ms()) } }
+
+pub fn Gauge.note(mut g: Gauge, cycles: u64) needs { Cpu } {
+    let passed = now_ms() - g.from.1
+    if passed >= 500 {
+        g.pace = Cpu.tsc().saturating_sub(g.from.0).to_f32() / passed.to_f32()
+        g.from = (Cpu.tsc(), now_ms())
+    }
+    if g.pace <= 0.0 { return }
+    forget_first(mut g.costs)
+    g.costs.push(cycles.to_f32() / g.pace)
+}
+
+/// The middle and the worst of the last second.
+pub fn Gauge.sum(g: Gauge) -> (f32, f32) {
+    let total = 0.0f32
+    let worst = 0.0f32
+    for i in GAUGED - 60..GAUGED {
+        total += g.costs[i]
+        worst = std.f32.max(worst, g.costs[i])
+    }
+    (total / 60.0, worst)
+}

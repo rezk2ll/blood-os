@@ -112,7 +112,7 @@ priv fn Editor.type_key(mut ed: Editor, press: KeyPress, rows: u64, mut os: Os) 
 
 priv fn Editor.find_again(mut ed: Editor, back: bool, onward: bool, mut os: Os) {
     if ed.sought == "" { return }
-    if !ed.text.seek(ed.sought, back, onward) { os.requests.push(.Say { text: "no ${ed.sought} in here" }) }
+    if !ed.text.seek(ed.sought, back, onward) { os.requests.push(.Say { text: "${ed.sought}: not found" }) }
 }
 
 priv fn Editor.asks(mut ed: Editor, ask: Ask, start: str) { ed.ask = ask; ed.answer = start.clone() }
@@ -159,13 +159,13 @@ priv fn Editor.answer_key(mut ed: Editor, press: KeyPress, mut os: Os) needs { C
 }
 
 priv fn Editor.save(mut ed: Editor, mut os: Os) needs { Cpu } {
-    if ed.foreign { os.requests.push(.Say { text: "that is not text, so it stays as it was" }); return }
+    if ed.foreign { os.requests.push(.Say { text: "Not a text file, so it was not saved." }); return }
     try {
         os.files.fs.write(ed.path, ed.text.string(), unix_time())?
         os.files.sync()
         ed.text.dirty = false
         if ed.path == shell.SETTINGS_AT { os.tune() }
-        os.requests.push(.Say { text: "saved ${ed.path}" })
+        os.requests.push(.Say { text: "Saved ${ed.path}" })
     } catch { vein.Refused { why } => os.requests.push(.Say { text: why }) }
 }
 
@@ -259,15 +259,26 @@ priv fn Editor.draw(ed: Editor, rows: u64, cols: u64, mut c: draw.Canvas, mut os
 priv fn Editor.draw_foot(ed: Editor, mut c: draw.Canvas, mut os: Os) {
     let y = c.h - FOOTER
     c.fill(draw.rect(0, y, c.w, FOOTER), INK)
-    let (label, help) = match ed.ask {
-        .Nothing => ("", "ctrl  s save  f find  z undo  c x v   ${ed.text.at.row + 1}:${ed.text.at.col + 1}")
-        .Find => ("find ", "enter next   shift+enter back   esc")
-        .Name => ("save as ", "enter   esc")
-        .Line => ("go to line ", "enter   esc")
+    let (label, keys): (str, Vec<(str, str)>) = match ed.ask {
+        .Nothing => ("", [("ctrl s", "save"), ("ctrl f", "find"), ("ctrl z", "undo")])
+        .Find => ("find ", [("enter", "next"), ("shift enter", "previous"), ("esc", "close")])
+        .Name => ("save as ", [("enter", "save"), ("esc", "cancel")])
+        .Line => ("go to line ", [("enter", "go"), ("esc", "cancel")])
     }
-    let _ = os.type_.text(mut c, MONO, 12, c.w - 12 - os.type_.width(MONO, 12, help), y + 5, help, MUTED)
+    let help = keys.view_of()
+    let right = c.w - 12
     if label == "" {
-        let _ = os.type_.text(mut c, MONO, 12, 12, y + 5, "${ed.path}${if ed.text.dirty { "  *" } else { "" }}", if ed.text.dirty { WET } else { TEXT })
+        let place = "${ed.text.at.row + 1}:${ed.text.at.col + 1}"
+        right -= os.type_.width(MONO, 12, place)
+        let _ = os.type_.text(mut c, MONO, 12, right, y + 5, place, MUTED)
+        right -= 20
+    }
+    let wide = hints_wide(mut os, help)
+    let name = "${ed.path}${if ed.text.dirty { "  *" } else { "" }}"
+    let shown = if label == "" { os.type_.width(MONO, 12, name) } else { os.type_.width(MONO, 12, ed.answer) }
+    if right - wide > shown + 120 { let _ = hints(mut c, mut os, right - wide, y + 4, help) }
+    if label == "" {
+        let _ = os.type_.text(mut c, MONO, 12, 12, y + 5, name, if ed.text.dirty { WET } else { TEXT })
         return
     }
     let mid = os.type_.text(mut c, BOLD, 12, 12, y + 5, label, BLOOD)

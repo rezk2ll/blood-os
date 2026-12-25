@@ -84,5 +84,5 @@ priv fn Bath.draw(b: Bath, mut c: draw.Canvas, mut os: Os) {
         tank.show_band(mut part, 0)
     }
     c.fill(draw.rect(0, c.h - FOOT, c.w, FOOT), PANEL)
-    let _ = os.type_.text(mut c, MONO, 12, 14, c.h - FOOT + 6, "hold to pour   left and right tilt   space shakes   del empties", MUTED)
+    let _ = hints(mut c, mut os, 14, c.h - FOOT + 5, [("hold", "pour"), ("left right", "tilt"), ("space", "shake"), ("del", "empty")])
 }

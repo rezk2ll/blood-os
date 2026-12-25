@@ -157,7 +157,7 @@ priv fn Agenda.draw(mut a: Agenda, mut c: draw.Canvas, mut os: Os) needs { Cpu }
         c.fill(draw.rect(stop + 1, c.h - 52, 2, 18), BLOOD)
         c.unclip()
     }
-    let _ = os.type_.text(mut c, MONO, 11, left + 18, c.h - 22, "enter adds or ticks   tab next   del removes", MUTED)
+    let _ = hints(mut c, mut os, left + 18, c.h - 24, [("enter", "add or tick"), ("tab", "next"), ("del", "remove")])
 }
 
 priv fn Agenda.draw_month(a: Agenda, p: shell.Planner, now: u64, mut c: draw.Canvas, mut os: Os) {

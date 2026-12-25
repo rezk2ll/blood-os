@@ -156,11 +156,11 @@ priv fn Leech.draw(l: Leech, mut c: draw.Canvas, mut os: Os) {
             for s in [-1.0f32, 1.0] { c.disc(x + l.way.0.to_f32() * 3.0 + side.0 * s, y + l.way.1.to_f32() * 3.0 + side.1 * s, 2.0, BONE, 256) }
         }
     }
-    let _ = os.type_.text(mut c, BOLD, 14, left, 12, "${l.score()} drunk", BONE)
+    let _ = os.type_.text(mut c, BOLD, 14, left, 12, "score ${l.score()}", BONE)
     let best = "best ${std.num.max(l.best, l.score())}"
     let _ = os.type_.text(mut c, MONO, 14, left + POND_W * STEP - os.type_.width(MONO, 14, best), 12, best, MUTED)
     if l.mood == .Alive { return }
-    let (title, hint) = if l.mood == .Dead { ("BIT ITSELF", "space to try again") } else { ("LEECH", "arrows to swim, space to rest") }
+    let (title, hint) = if l.mood == .Dead { ("GAME OVER", "space to play again") } else { ("LEECH", "arrows move, space pauses") }
     let w = os.type_.width(HEAVY, 54, title)
     let _ = os.type_.text(mut c, HEAVY, 54, (c.w - w) / 2, c.h / 2 - 56, title, BONE)
     let _ = os.type_.text(mut c, MONO, 14, (c.w - os.type_.width(MONO, 14, hint)) / 2, c.h / 2 + 44, hint, TEXT)

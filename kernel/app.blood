@@ -36,12 +36,32 @@ pub struct Os {
     carried: Carried
     now: u64
     fps: u64
+    gauge: Gauge
     redraw: bool
     requests: Vec<Request>
 }
 
 /// The clipboard on one line, for places that hold no more.
 pub fn Os.clip_line(os: Os) -> str { std.text.replace(os.clip, "\n", " ").trim().clone() }
+
+/// A row of keys and what each does. Returns where it ends.
+pub fn hints(mut c: draw.Canvas, mut os: Os, x: i64, y: i64, all: [(str, str)]) -> i64 {
+    let at = x
+    for h in all {
+        let wide = os.type_.width(MONO, 11, h.0)
+        c.fill(draw.rect(at, y, wide + 10, 17), RAISED)
+        c.frame(draw.rect(at, y, wide + 10, 17), EDGE)
+        let _ = os.type_.text(mut c, MONO, 11, at + 5, y + 1, h.0, TEXT)
+        at = os.type_.text(mut c, MONO, 12, at + wide + 16, y, h.1, MUTED) + 16
+    }
+    at - 16
+}
+
+pub fn hints_wide(mut os: Os, all: [(str, str)]) -> i64 {
+    let wide: i64 = 0
+    for h in all { wide += os.type_.width(MONO, 11, h.0) + os.type_.width(MONO, 12, h.1) + 32 }
+    wide - 16
+}
 
 /// Reads the settings file and does what it says.
 pub fn Os.tune(mut os: Os) needs { Cpu } {
@@ -96,7 +116,7 @@ pub fn Tool.blurb(t: Tool) -> str {
         .Bath => "a tank of liquid"
         .Leech => "snake"
         .Lua => "run programs"
-        .Vitals => "frame rate and memory"
+        .Vitals => "frame times, memory, disk, network"
         .Settings => "sound, keyboard, clock, wallpaper"
         .About => "this machine"
     }
@@ -114,7 +134,7 @@ pub fn Tool.size(t: Tool) -> (i64, i64) {
         .Bath => (720, 500)
         .Leech => (660, 460)
         .Lua => (640, 440)
-        .Vitals => (460, 330)
+        .Vitals => (560, 400)
         .Settings => (560, 280)
         .About => (520, 380)
     }

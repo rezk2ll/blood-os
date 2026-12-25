@@ -43,7 +43,7 @@ priv fn Viewer.turn(mut v: Viewer, by: i64, mut os: Os) {
     let folder = if v.path == "" { "/home/shots" } else { vein.parent(v.path) }
     let all: Vec<str> = []
     for e in os.files.fs.list(folder) { if !e.folder && shell.is_picture(e.name) { all.push(vein.resolve(folder, e.name)) } }
-    if all.len() == 0 { v.note = "no pictures yet. the print screen key takes one"; return }
+    if all.len() == 0 { v.note = "No pictures yet. Print Screen takes a screenshot."; return }
     let count = all.len().to_i64()
     let now: i64 = for i in 0..all.len() { if all[i] == v.path { break i.to_i64() } } else { if by > 0 { -1 } else { 0 } }
     v.load(all[((now + by + count) % count).to_u64()], mut os)
@@ -124,7 +124,5 @@ priv fn Viewer.draw(mut v: Viewer, mut c: draw.Canvas, mut os: Os) {
     if v.note != "" { let _ = os.type_.text(mut c, MONO, 14, 24, 24, v.note, MUTED) }
     c.fill(draw.rect(0, room.h, c.w, CAPTION), PANEL)
     let end = os.type_.text(mut c, MONO, 14, 14, room.h + 6, left, BONE)
-    let help = "arrows turn   wheel zooms   w hangs it on the wall"
-    let wide = os.type_.width(MONO, 12, help)
-    if end + wide + 30 < c.w { let _ = os.type_.text(mut c, MONO, 12, c.w - wide - 14, room.h + 8, help, MUTED) }
+    if v.picture is .Some(_) && end + 420 < c.w { let _ = hints(mut c, mut os, c.w - 400, room.h + 6, [("left right", "browse"), ("wheel", "zoom"), ("w", "set as wallpaper")]) }
 }

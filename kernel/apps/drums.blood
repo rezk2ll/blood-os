@@ -119,5 +119,5 @@ priv fn Drums.draw(d: Drums, mut c: draw.Canvas, mut os: Os) {
             if on { c.ball(cx, cy, if here { size * 0.95 } else { size * 0.7 }) } else { c.disc(cx, cy, size * 0.14, EDGE, 256) }
         }
     }
-    let _ = os.type_.text(mut c, MONO, 12, 16, c.h - 24, "space plays   1-4 beats   up and down set the tempo   draw on the pads", MUTED)
+    let _ = hints(mut c, mut os, 16, c.h - 25, [("space", "play"), ("1-4", "beat"), ("up down", "tempo"), ("click", "toggle a step")])
 }

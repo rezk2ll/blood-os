@@ -225,7 +225,7 @@ priv fn Vessel.draw(v: Vessel, mut c: draw.Canvas, mut os: Os) {
     c.fill(draw.rect(0, c.h - tall, c.w, tall), INK)
     c.fill(draw.rect(0, c.h - tall, c.w, 2), BLOOD)
     draw_line("${shell.RED}${v.broken}", 12, c.h - tall + 10, cols, cell_width(os), mut c, mut os)
-    let _ = os.type_.text(mut c, MONO, 11, 12, c.h - 22, "it stopped here. save the file or press f5 to start again", MUTED)
+    let _ = os.type_.text(mut c, MONO, 11, 12, c.h - 22, "Stopped by an error. Save the file or press F5 to run it again.", MUTED)
 }
 
 priv fn lay(s: script.Stroke, mut c: draw.Canvas, mut os: Os) {
