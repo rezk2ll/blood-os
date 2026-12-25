@@ -106,7 +106,7 @@ pub fn Artery.new() -> Artery {
         }
     }
     // Up close a spot covers many pixels, and a sharp ridge would look like a string of beads.
-    for _ in 0..2u64 { high = rounded(high) }
+    for _ in 0..5u64 { high = rounded(high) }
     for j in 0..SPOTS {
         for i in 0..SPOTS {
             let at = j * ROW + i * 4
@@ -374,12 +374,13 @@ priv fn clear_to(z: f32) -> f32 { 1.0 / (1.0 + z * 0.07 + z * z * z * 0.0012) }
 @inline
 priv fn between(row: Vec<f32>, at: u64, steps: simd<f32, 8>) -> simd<f32, 8> { all(row[at]) + steps * all((row[at + 1] - row[at]) * 0.125) }
 
-// Colors the first `n` of eight pixels in a row.
+/// Closer than this the skin of the wall has a grain.
+const SKIN: f32 = 4.5
+
+// Both slopes and the paleness of eight spots of the wall.
 @inline
 @overflow(wrap)
-priv fn shade(wall: Vec<f32>, ramp: Vec<u32>, z: simd<f32, 8>, turn: simd<f32, 8>, out: simd<f32, 8>, round: simd<f32, 8>, on: simd<f32, 8>, along: f32, mut px: [u32], from: u64, n: u64) {
-    let u = std.simd.f32x8.max(turn, all(0.0)) * all(SPOTS.to_f32())
-    let v = (z + all(along)) * all(1.0 / SPOT)
+priv fn feel(wall: Vec<f32>, u: simd<f32, 8>, v: simd<f32, 8>) -> (simd<f32, 8>, simd<f32, 8>, simd<f32, 8>) {
     let (i, j) = (std.simd.f32x8.to_i32(u), std.simd.f32x8.to_i32(v))
     let (us, vs) = (std.simd.i32x8.to_array(i), std.simd.i32x8.to_array(j))
     let fu = std.simd.f32x8.to_array(u - std.simd.i32x8.to_f32(i))
@@ -396,17 +397,34 @@ priv fn shade(wall: Vec<f32>, ramp: Vec<u32>, z: simd<f32, 8>, turn: simd<f32, 8
         hvs[l] = pair[1] + (pair[5] - pair[1]) * fu[l]
         pales[l] = pair[2] + (pair[6] - pair[2]) * fu[l]
     }
+    (std.simd.f32x8.from_array(hus), std.simd.f32x8.from_array(hvs), std.simd.f32x8.from_array(pales))
+}
+
+// Colors the first `n` of eight pixels in a row.
+@inline
+@overflow(wrap)
+priv fn shade(wall: Vec<f32>, ramp: Vec<u32>, z: simd<f32, 8>, turn: simd<f32, 8>, out: simd<f32, 8>, round: simd<f32, 8>, on: simd<f32, 8>, along: f32, mut px: [u32], from: u64, n: u64) {
+    let u = std.simd.f32x8.max(turn, all(0.0)) * all(SPOTS.to_f32())
+    let v = (z + all(along)) * all(1.0 / SPOT)
+    let felt = feel(wall, u, v)
     let one = all(1.0)
     // Far away the folds are smaller than a pixel and would only sparkle.
     let calm = one / (one + z * z * all(0.02))
-    let hu = std.simd.f32x8.from_array(hus) * calm
-    let hv = std.simd.f32x8.from_array(hvs) * calm
+    let hu = felt.0 * calm
+    let hv = felt.1 * calm
+    // Up close they are wide and smooth, so the same map comes back smaller, as the grain of the skin.
+    if std.f32.min(std.simd.f32x8.lane(z, 0), std.simd.f32x8.lane(z, 7)) < SKIN {
+        let near = std.simd.f32x8.max(one - z * all(1.0 / SKIN), all(0.0)) * all(0.42)
+        let fine = feel(wall, u * all(5.0), v * all(5.0))
+        hu = hu + fine.0 * near
+        hv = hv + fine.1 * near
+    }
     let face = std.simd.f32x8.max((out - hu * round - hv * on) / std.simd.f32x8.sqrt(one + hu * hu + hv * hv), all(0.0))
     let fog = one / (one + z * all(0.07) + z * z * z * all(0.0012))
     let f2 = face * face
     let f4 = f2 * f2
     let f16 = f4 * f4 * f4 * f4
-    let light = fog * (std.simd.f32x8.from_array(pales) * (all(0.10) + all(0.56) * f2) + all(0.60) * f16 * f4) + (one - fog) * all(HAZE)
+    let light = fog * (felt.2 * (all(0.10) + all(0.56) * f2) + all(0.60) * f16 * f4) + (one - fog) * all(HAZE)
     let tones = std.simd.i32x8.to_array(std.simd.f32x8.to_i32(std.simd.f32x8.clamp(light, 0.0, 1.0) * all((RAMP - 1).to_f32())))
     let far = std.simd.i32x8.to_array(std.simd.f32x8.to_i32(std.simd.f32x8.sqrt(std.simd.f32x8.clamp(z * all(1.0 / FURTHEST), 0.0, 1.0)) * all(255.0)))
     for l in 0..n { px[from + l] = ramp[tones[l].to_u64()] | far[l].to_u32() << 24 }
