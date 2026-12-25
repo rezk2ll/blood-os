@@ -38,6 +38,9 @@ pub struct Desk {
     moon: Moon
     /// When a key or the mouse last did something.
     touched: u64
+    /// When the pointer last moved, and whether it touched the top edge and is still near it.
+    moved: u64
+    reaching: bool
     /// Left and right arrows held while the drawer is open.
     held: (bool, bool)
     /// Super is down, and whether it was part of a shortcut since.
@@ -73,7 +76,7 @@ pub fn Desk.new(move screen: Screen, move files: Files) -> Desk needs { Cpu } {
         running: true, canvas: draw.Canvas.new(w, h, INK), wall: draw.Canvas.new(w, h, INK), glass: draw.Glass { pane: draw.Canvas.new(w, h, INK), clear: INK, pale: PANEL }, hung: "", splashes: [], spelled: "", spelling: "", ordered: false, drips: Drips.new(), screen,
         os: Os { type_: load_type(), icons: Icons.new(), files: move files, sound: Speaker.start(), cable: Cable.plug(), news: News.new(), settings: shell.Settings.new(), clip: "", carried: Carried { path: "", cut: false }, now: now_ms(), fps: 0, gauge: Gauge.new(), redraw: false, waking: false, front: false, requests: [] },
         windows: [], next_id: 1, focused: 0, grab: .Nothing, drawer: Drawer.new(w), turner: Turner.new(), rite: .None, held: (false, false), super_: (false, false),
-        moon: Moon.new(), touched: now_ms(),
+        moon: Moon.new(), touched: now_ms(), moved: now_ms(), reaching: false,
         pointer: Pointer { x: w / 2, y: h / 2, left: false, right: false, wheel: 0 },
         notice: "", notice_at: 0, pressing: false, diskless: false, title_click: 0, born: now_ms(), greeted: false, restored: 0, session_kept: "", reminded: 0, next_frame: 0, drawn: 0, hurry: false, frames: 0, second: 0,
     }
@@ -153,9 +156,19 @@ priv fn Desk.may_stop(mut d: Desk) -> bool {
     !unsaved || d.warned("Unsaved changes. Repeat to discard them.")
 }
 
-priv fn Desk.toggle_full(mut d: Desk, i: u64) {
+priv fn Desk.maximize(mut d: Desk, i: u64) {
     if d.windows[i].restore is .Some(_) { d.unsnap(i) } else { d.snap(i, draw.rect(0, BAR, d.screen.w, d.screen.h - BAR)) }
 }
+
+priv fn Desk.toggle_full(mut d: Desk, i: u64) {
+    if d.windows[i].full() { d.unsnap(i) } else { d.snap(i, full_place(d.screen)) }
+}
+
+// The window in front has the whole screen.
+priv fn Desk.filled(d: Desk) -> bool { if d.top() is .Some(i) { d.windows[i].full() } else { false } }
+
+// A window that fills the screen hides the bar, until the pointer goes for it.
+priv fn Desk.bar_shows(d: Desk) -> bool { !d.filled() || d.reaching || d.drawer.open || d.turner.open }
 
 pub fn Desk.key(mut d: Desk, press: KeyPress) needs { Cpu } {
     d.touched = d.os.now
@@ -251,6 +264,8 @@ pub fn Desk.pointer_moved(mut d: Desk, dx: i64, dy: i64, left: bool, right: bool
     let y = std.num.clamp(was.y + dy, 0, d.screen.h - 1)
     d.pointer = Pointer { x, y, left, right, wheel }
     d.touched = d.os.now
+    d.moved = d.os.now
+    d.reaching = y == 0 || d.reaching && y < BAR
     d.hurry = true
     if d.moon.up {
         if left { d.moon.drag(x, y, !was.left, d.canvas) }
@@ -279,7 +294,7 @@ priv fn Desk.pressed(mut d: Desk, x: i64, y: i64) needs { Cpu } {
         d.open(.Planner, "")
         return
     }
-    if y < BAR { d.bar_pressed(x); return }
+    if y < BAR && d.bar_shows() { d.bar_pressed(x); return }
     if d.drawer.open {
         if d.drawer.line().contains(x, y) { d.drawer.filter.press(x, y, d.os.now); return }
         let choice = d.drawer.hit(x, y, d.os.files.fs)
@@ -296,9 +311,9 @@ priv fn Desk.pressed(mut d: Desk, x: i64, y: i64) needs { Cpu } {
         let p = d.windows[top].place
         if d.windows[top].close_box().contains(x, y) { d.close(top); return }
         if d.windows[top].hide_box().contains(x, y) { d.windows[top].enter(.Hiding, d.os.now); return }
-        if d.windows[top].grip().contains(x, y) { d.grab = .Corner { dx: p.right() - x, dy: p.bottom() - y }; return }
+        if !d.windows[top].full() && d.windows[top].grip().contains(x, y) { d.grab = .Corner { dx: p.right() - x, dy: p.bottom() - y }; return }
         if y < p.y + TITLE {
-            if d.os.now - d.title_click < 350 { d.toggle_full(top); d.title_click = 0; return }
+            if d.os.now - d.title_click < 350 { d.maximize(top); d.title_click = 0; return }
             d.title_click = d.os.now
             d.grab = .Title { dx: x - p.x, dy: y - p.y }
             return
@@ -464,15 +479,23 @@ pub fn Desk.frame(mut d: Desk, tide: std.sync.Mutex<Tide>) -> bool needs { Cpu, 
 }
 
 const IDLE_MS: u64 = 180000
+/// How long a pointer that lies still shows on a filled screen.
+const STILL_MS: u64 = 1500
 
 pub fn Desk.idle(d: Desk) -> bool { d.greeted && d.os.now - d.touched > IDLE_MS }
 
-// True when a window hides the whole wallpaper.
-priv fn Desk.covered(d: Desk) -> bool {
-    if d.idle() || !d.greeted { return false }
+// The front one of the windows that hide the whole wallpaper, and whatever is behind them.
+priv fn Desk.cover(d: Desk) -> Option<u64> {
     let all = draw.rect(0, BAR, d.screen.w, d.screen.h - BAR)
-    for w in d.windows { if w.phase is .Steady && w.place == all { return true } } else { false }
+    let i = d.windows.len()
+    while i > 0 {
+        i -= 1
+        if d.windows[i].phase is .Steady && (d.windows[i].place == all || d.windows[i].full()) { return .Some(i) }
+    }
+    .None
 }
+
+priv fn Desk.covered(d: Desk) -> bool { !d.idle() && d.greeted && d.cover() is .Some(_) }
 
 // Takes the frame the liquid finished, and passes on what the pointer and the windows did to it.
 priv fn Desk.stir(mut d: Desk, starting: bool, tide: std.sync.Mutex<Tide>) needs { Cpu } {
@@ -503,13 +526,20 @@ priv fn Desk.compose(mut d: Desk) needs { Cpu } {
     let focus = if d.top() is .Some(i) { d.windows[i].id } else { 0 }
     let changed = focus != d.focused
     d.focused = focus
-    d.canvas.blit(0, 0, d.wall, 256)
-    d.picture_windows()
     let turning = d.turner.busy(now)
+    let first: u64 = 0
+    if !turning && d.cover() is .Some(i) {
+        first = i
+        d.canvas.clip_to(draw.rect(0, 0, d.screen.w, BAR))
+    }
+    d.canvas.blit(0, 0, d.wall, 256)
+    d.canvas.unclip()
+    d.picture_windows()
     for i in 0..d.windows.len() {
         let id = d.windows[i].id
         // A hidden one is drawn again once it shows.
         if d.windows[i].phase is .Hidden { continue }
+        if i < first { if changed { d.windows[i].stale = true }; continue }
         d.windows[i].refresh(id == focus, changed, mut d.os)
         if turning { continue }
         let tab = d.tab_place(id)
@@ -519,10 +549,10 @@ priv fn Desk.compose(mut d: Desk) needs { Cpu } {
     d.show_edge()
     d.show_way_in()
     d.drips.show(mut d.canvas)
-    d.show_bar()
+    if d.bar_shows() { d.show_bar() }
     d.drawer.show(mut d.canvas, d.glass, mut d.os, d.pointer)
     d.show_notice()
-    show_pointer(mut d.canvas, d.pointer)
+    if !d.filled() || now < d.moved + STILL_MS { show_pointer(mut d.canvas, d.pointer) }
     d.screen.present(d.canvas)
 }
 

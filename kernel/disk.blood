@@ -278,7 +278,7 @@ const KEYS: str = "# Keys
 - Super+Q or Alt+F4: close the window
 - Super+D: show the desktop
 - Alt+Tab: switch windows
-- F11: full screen
+- F11: full screen, the bar comes back at the top edge
 - F8: play or pause the music
 - F9, F10: volume
 - Print Screen: save a picture of the screen to /home/shots

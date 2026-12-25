@@ -48,6 +48,12 @@ pub fn Window.send(mut w: Window, e: Event, mut os: Os) needs { Cpu } {
 
 pub fn Window.visible(w: Window) -> bool { w.phase != .Hidden }
 
+/// The place that puts a window's title and border just past the edges of the screen.
+pub fn full_place(screen: Screen) -> draw.Rect { draw.rect(-1, -TITLE, screen.w + 2, screen.h + TITLE + 1) }
+
+/// True when only the content shows, over the whole screen. No other window starts above it.
+pub fn Window.full(w: Window) -> bool { w.place.y < 0 }
+
 pub fn Window.close_box(w: Window) -> draw.Rect { draw.rect(w.place.right() - 34, w.place.y, 34, TITLE) }
 pub fn Window.hide_box(w: Window) -> draw.Rect { draw.rect(w.place.right() - 66, w.place.y, 32, TITLE) }
 pub fn Window.grip(w: Window) -> draw.Rect { draw.rect(w.place.right() - 16, w.place.bottom() - 16, 18, 18) }

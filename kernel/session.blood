@@ -82,6 +82,7 @@ pub fn Desk.restore_session(mut d: Desk) -> bool needs { Cpu } {
 
 // The same place on this screen, which may be smaller than the last one.
 priv fn Desk.fitting(d: Desk, r: draw.Rect) -> draw.Rect {
+    if r.y < 0 { return full_place(d.screen) }
     let w = std.num.clamp(r.w, 220, d.screen.w)
     let h = std.num.clamp(r.h, 140, d.screen.h - BAR)
     draw.rect(std.num.clamp(r.x, 60 - w, d.screen.w - 60), std.num.clamp(r.y, BAR, d.screen.h - 40), w, h)
