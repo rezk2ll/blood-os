@@ -102,7 +102,7 @@ pub fn Finder.on(mut f: Finder, e: Event, mut c: draw.Canvas, mut os: Os) needs 
     match e {
         .Draw => { f.draw(rows, mut c, mut os); return }
         .Tick => return
-        .Wheel { by } => f.top = std.num.clamp(f.top.to_i64() - by, 0, std.num.max(count.to_i64() - 1, 0)).to_u64()
+        .Wheel { by } => f.top = std.num.clamp(f.top.to_i64() - by, 0, std.num.max(count.to_i64() - rows.to_i64(), 0)).to_u64()
         .Press { x, y } => {
             if y < 40 { f.up() } else if x < c.w - PEEK {
                 let at = f.top + ((y - 44) / 26).to_u64()
