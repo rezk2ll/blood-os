@@ -28,12 +28,15 @@ pub fn Turner.new() -> Turner { Turner { open: false, since: 0, ids: [], cards: 
 pub fn Turner.busy(t: Turner, now: u64) -> bool { t.since != 0 && (t.open || now < t.since + TURN_MS.to_u64()) }
 
 /// Takes pictures of the windows, two in a frame, and lets them move once it has all.
-pub fn Desk.picture_windows(mut d: Desk) {
+pub fn Desk.picture_windows(mut d: Desk) needs { Cpu } {
     if !d.turner.open || d.turner.since != 0 { return }
     for _ in 0..2u64 {
         let next = d.turner.cards.len() / 2
         if next == d.turner.ids.len() { break }
-        let c = if d.find(d.turner.ids[next]) is .Some(i) { d.windows[i].surface.clone() } else { draw.Canvas.new(1, 1, 0) }
+        let c = if d.find(d.turner.ids[next]) is .Some(i) {
+            if d.windows[i].phase is .Hidden { d.windows[i].refresh(false, false, mut d.os) }
+            d.windows[i].surface.clone()
+        } else { draw.Canvas.new(1, 1, 0) }
         d.turner.cards.push(draw.Card.of(c))
         d.turner.cards.push(draw.Card.of(c.halved()))
     }
