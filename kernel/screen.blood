@@ -1,19 +1,53 @@
 namespace kernel
 
 /// The linear framebuffer the boot loader found.
-pub struct Screen { at: u64, pitch: u64, w: i64, h: i64 }
+pub struct Screen {
+    at: u64
+    pitch: u64
+    w: i64
+    h: i64
+    /// Whether there is room for a second frame below the one that shows.
+    flips: bool
+    /// Which of the two shows.
+    shown: u64
+}
+
+// The registers of the card QEMU and Bochs have.
+const DISPI: u16 = 0x1ce
+const DISPI_ID: u16 = 0
+const DISPI_LEFT: u16 = 8
+const DISPI_TOP: u16 = 9
+const DISPI_MEMORY: u16 = 10
+
+priv fn dispi(index: u16) -> u64 needs { Cpu } {
+    Cpu.out16(DISPI, index)
+    Cpu.in16(DISPI + 1).to_u64()
+}
 
 pub fn Screen.find() -> Screen needs { Cpu } {
-    Screen {
+    let s = Screen {
         at: peek64(BOOT_INFO + 8),
         pitch: Cpu.peek32(BOOT_INFO + 0x10).to_u64(),
         w: Cpu.peek32(BOOT_INFO + 0x14).to_i64(),
         h: Cpu.peek32(BOOT_INFO + 0x18).to_i64(),
+        flips: false, shown: 0,
     }
+    let id = dispi(DISPI_ID)
+    // From version 4 on the card says how much memory it has.
+    s.flips = id >= 0xb0c4 && id <= 0xb0cf && dispi(DISPI_LEFT) == 0 && dispi(DISPI_MEMORY) * 65536 >= s.pitch * s.h.to_u64() * 2
+    s
 }
 
-pub fn Screen.present(s: Screen, c: draw.Canvas) needs { Cpu } {
+/// Shows a frame. When it can it draws out of sight first, so that no half drawn frame is ever seen.
+pub fn Screen.present(mut s: Screen, c: draw.Canvas) needs { Cpu } {
     if s.at == 0 { return }
     let w = s.w.to_u64()
-    for y in 0..s.h.to_u64() { Cpu.show(s.at + y * s.pitch, c.px.view_of()[y * w..(y + 1) * w], w * 4) }
+    let h = s.h.to_u64()
+    if s.flips { s.shown = 1 - s.shown }
+    let at = s.at + s.shown * s.pitch * h
+    for y in 0..h { Cpu.show(at + y * s.pitch, c.px.view_of()[y * w..(y + 1) * w], w * 4) }
+    if s.flips {
+        Cpu.out16(DISPI, DISPI_TOP)
+        Cpu.out16(DISPI + 1, (s.shown * h).to_u16())
+    }
 }
