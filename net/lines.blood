@@ -1,0 +1,62 @@
+namespace net
+
+/// How many requests run side by side. The others wait their turn.
+const LINES: u64 = 6
+const NAMES_KEPT: u64 = 64
+
+/// Where a host was last found, and until when that holds.
+priv struct Known { host: str, ip: u32, until: u64 }
+
+// All the work is done on `job`; the other requests under way lie in `aside` until it is their turn.
+priv fn Stack.trade(mut s: Stack, i: u64) {
+    let next = std.mem.replace(mut s.aside[i], Job.none())
+    s.aside[i] = std.mem.replace(mut s.job, move next)
+}
+
+/// Brings up the request that listens on this port, if there is one.
+pub fn Stack.call_up(mut s: Stack, port: u32) {
+    if s.job.stage != .Idle && s.job.port == port { return }
+    for i in 0..s.aside.len() { if s.aside[i].port == port { s.trade(i); return } }
+}
+
+/// Brings up the request with this id, if it is under way.
+pub fn Stack.call_id(mut s: Stack, id: u64) {
+    if s.job.id == id { return }
+    for i in 0..s.aside.len() { if s.aside[i].id == id { s.trade(i); return } }
+}
+
+/// Moves every request along and starts those there is room for.
+pub fn Stack.work(mut s: Stack) {
+    s.press_on()
+    for i in 0..s.aside.len() { s.trade(i); s.press_on() }
+    s.aside.retain({ j => j.stage != .Idle })
+    while s.ip != 0 && s.queue.len() > 0 {
+        if s.job.stage != .Idle {
+            if s.aside.len() + 1 >= LINES { break }
+            s.aside.push(std.mem.replace(mut s.job, Job.none()))
+        }
+        s.start()
+    }
+}
+
+/// A port no other request listens on.
+pub fn Stack.free_port(mut s: Stack) -> u32 {
+    loop {
+        let port = 49152 + s.random() % 16000
+        let taken = false
+        for j in s.aside { if j.port == port { taken = true } }
+        if !taken { return port }
+    }
+}
+
+pub fn Stack.recall(s: Stack, host: str) -> Option<u32> {
+    for k in s.names { if k.host == host && s.now < k.until { return .Some(k.ip) } }
+    .None
+}
+
+/// Notes down where a host is. The time comes from the network, so it is kept within reason.
+pub fn Stack.note_name(mut s: Stack, host: str, ip: u32, seconds: u32) {
+    s.names.retain({ k => k.host != host })
+    if s.names.len() >= NAMES_KEPT { let _ = s.names.try_remove(0) }
+    s.names.push(Known { host: host.clone(), ip, until: s.now + std.num.min(seconds, 600).to_u64() * 1000 })
+}

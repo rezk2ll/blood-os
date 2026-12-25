@@ -149,6 +149,46 @@ test "it sends a form" {
     assert a.ok && a.url.ends_with("/done")
 }
 
+test "requests run side by side" {
+    let (s, p) = online()
+    let ids: Vec<u64> = []
+    for n in 0..8u64 { ids.push(s.fetch("10.0.2.2/$n") ?? 0) }
+    s.out.clear()
+    s.tick(20)
+    assert s.aside.len() == 5 && s.queue.len() == 2
+    // They are answered last to first, each with its own number.
+    let calls = std.mem.replace(mut s.out, [])
+    assert calls.len() == 6
+    for k in 0..6u64 {
+        let call = calls[5 - k].clone()
+        s.out = [move call]
+        s.call_up(at16(last_body(s), 0))
+        serve(mut s, mut p, 100, SYN | ACK, "")
+        let asked = std.text.from_utf8_lossy(part(last_body(s), 20, 2000))
+        assert asked.starts_with("GET /${5 - k} ")
+        serve(mut s, mut p, 101, FIN | ACK, "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n${5 - k}")
+    }
+    for n in 0..6u64 {
+        let .Some(a) = s.take(ids[n]) else { assert false; return }
+        assert std.text.from_utf8_lossy(a.body) == "$n"
+    }
+    s.tick(40)
+    assert s.queue.len() == 0 && s.aside.len() == 1
+    s.drop_ask(ids[6])
+    s.drop_ask(ids[7])
+    s.tick(60)
+    assert s.job.stage == .Idle && s.aside.len() == 0
+}
+
+test "it remembers where a host is" {
+    let (s, _) = online()
+    s.note_name("blood.test", 0x01020304, 9999)
+    s.note_name("blood.test", 0x05060708, 9999)
+    assert s.names.len() == 1 && s.recall("blood.test") is .Some(0x05060708)
+    s.now += 601000
+    assert s.recall("blood.test") is .None
+}
+
 test "it gives up on silence" {
     let (s, _) = online()
     let id = s.fetch("nowhere.test") ?? 0

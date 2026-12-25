@@ -53,9 +53,8 @@ pub struct Browser {
     scroll: f32
     target: i64
     waiting: u64
-    /// The request for a picture, or 0, and which one it is for.
-    loading: u64
-    loads: u64
+    /// The requests for pictures under way, and which picture each is for.
+    loading: Vec<(u64, u64)>
     /// Bytes of pictures the page holds.
     held: u64
     note: str
@@ -64,12 +63,14 @@ pub struct Browser {
 const HOME: str = "<title>home</title><p>Type an address, or words to search for.</p><ul><li><a href='https://blood-lang.org/'>blood-lang.org</a><li><a href='https://news.ycombinator.com/'>Hacker News</a><li><a href='https://en.wikipedia.org/wiki/Special:Random'>A random Wikipedia article</a><li><a href='http://info.cern.ch/hypertext/WWW/TheProject.html'>The first web page</a><li><a href='/home/readme.md'>readme.md</a></ul>"
 const TOP: i64 = 40
 const BOOKMARKS: str = "/home/bookmarks.txt"
+/// Pictures asked for at the same time. It leaves a line free for the next page.
+const AT_ONCE: u64 = 5
 const PICTURES_MOST: u64 = 100000000
 
 pub fn Browser.new(path: str, mut os: Os) -> Browser {
     let b = Browser {
         address: Entry.new("", 1), typing: true, finding: false, word: Entry.new("", 1), held_line: false, entries: [], focus: -1, held_field: false, menu: .None, marked: .None, marking: false, pressed: (0, 0), aim: "", clicked: 0, found: -1, url: "", past: [], ahead: [], page: page.read(home(os)), placed: [], shots: [],
-        wide: 0, tall: 0, scroll: 0.0, target: 0, waiting: 0, loading: 0, loads: 0, held: 0, note: "",
+        wide: 0, tall: 0, scroll: 0.0, target: 0, waiting: 0, loading: [], held: 0, note: "",
     }
     if path != "" { b.go(path, mut os) }
     b
@@ -143,8 +144,8 @@ pub fn Browser.go(mut b: Browser, to: str, mut os: Os) {
 
 priv fn Browser.show(mut b: Browser, url: str, move p: page.Page, mut os: Os) {
     if b.url != "" && b.url != url { b.past.push(b.url.clone()) }
-    os.cable.stack.drop_ask(b.loading)
-    b.loading = 0
+    for l in b.loading { os.cable.stack.drop_ask(l.0) }
+    b.loading.clear()
     b.held = 0
     b.url = url.clone()
     // Someone may be typing the next address already.
@@ -206,15 +207,16 @@ priv fn Browser.keep(mut b: Browser, url: str, data: [u8], mut os: Os) needs { C
     os.files.sync()
 }
 
-// Asks for the next picture near the part of the page that shows, one at a time.
+// Takes in a picture that arrived, or asks for the next one near the part of the page that shows. One step a frame: opening a picture takes a while.
 priv fn Browser.look(mut b: Browser, view: i64, mut os: Os) {
-    if b.loading != 0 {
-        let .Some(a) = os.cable.stack.take(b.loading) else { return }
-        b.loading = 0
-        if a.ok { b.develop(b.loads, a.body, os.now) } else { b.shots[b.loads].gone = true; b.wide = 0 }
+    for i in 0..b.loading.len() {
+        let (id, shot) = b.loading[i]
+        let .Some(a) = os.cable.stack.take(id) else { continue }
+        let _ = b.loading.try_remove(i)
+        if a.ok { b.develop(shot, a.body, os.now) } else { b.shots[shot].gone = true; b.wide = 0 }
         return
     }
-    if b.waiting != 0 || b.held > PICTURES_MOST { return }
+    if b.waiting != 0 || b.loading.len() >= AT_ONCE || b.held > PICTURES_MOST { return }
     let next = b.shots.len()
     for i in 0..b.shots.len() {
         let y = b.shots[i].y
@@ -222,7 +224,6 @@ priv fn Browser.look(mut b: Browser, view: i64, mut os: Os) {
     }
     if next == b.shots.len() { return }
     b.shots[next].tried = true
-    b.loads = next
     let url = b.shots[next].url.clone()
     if url.starts_with("/") {
         let data = try { os.files.fs.read(url)? } catch { _ => [] }
@@ -231,7 +232,7 @@ priv fn Browser.look(mut b: Browser, view: i64, mut os: Os) {
     }
     // Someone else's picture on a page is no visit there.
     let own = b.is_own(url)
-    try { b.loading = if own { os.cable.stack.visit(url)? } else { os.cable.stack.fetch(url)? } } catch { _ => { b.shots[next].gone = true; b.wide = 0 } }
+    try { b.loading.push((if own { os.cable.stack.visit(url)? } else { os.cable.stack.fetch(url)? }, next)) } catch { _ => { b.shots[next].gone = true; b.wide = 0 } }
 }
 
 priv fn Browser.develop(mut b: Browser, i: u64, data: [u8], now: u64) {

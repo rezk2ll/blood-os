@@ -84,6 +84,7 @@ pub fn Stack.take(mut s: Stack, id: u64) -> Option<Answer> {
 pub fn Stack.drop_ask(mut s: Stack, id: u64) {
     s.queue.retain({ a => a.id != id })
     s.answers.retain({ a => a.id != id })
+    s.call_id(id)
     if s.job.id == id && s.job.stage != .Idle {
         if s.job.stage == .Read { s.send_tcp(RST | ACK, []) }
         s.clear_job()
@@ -91,7 +92,11 @@ pub fn Stack.drop_ask(mut s: Stack, id: u64) {
 }
 
 /// Bytes read so far for request `id`.
-pub fn Stack.progress(s: Stack, id: u64) -> u64 { if s.job.id == id { s.job.data.len() } else { 0 } }
+pub fn Stack.progress(s: Stack, id: u64) -> u64 {
+    if s.job.id == id { return s.job.data.len() }
+    for j in s.aside { if j.id == id { return j.data.len() } }
+    0
+}
 
 pub fn Stack.finish(mut s: Stack, ok: bool, note: str, kind: str, move body: Vec<u8>) {
     s.answers.push(Answer { id: s.job.id, ok, note: note.clone(), url: s.job.url.show(), kind: kind.clone(), body: move body })
@@ -104,27 +109,29 @@ pub fn Stack.hang_up_with(mut s: Stack, why: str) {
     s.finish(false, why, "", [])
 }
 
-pub fn Stack.work(mut s: Stack) {
+/// Takes the next request in the queue. Whatever was at hand has to be over.
+pub fn Stack.start(mut s: Stack) {
+    let .Some(a) = s.queue.try_remove(0) else { return }
+    s.clear_job()
+    s.job.id = a.id
+    s.job.ping = a.ping
+    s.job.known = a.known
+    s.job.form = a.form.clone()
+    s.job.url = move a.url
+    s.look_up()
+}
+
+/// Sends again what got no answer in time, and gives up when that keeps happening.
+pub fn Stack.press_on(mut s: Stack) {
     if s.job.stage == .Idle {
-        if s.queue.len() == 0 { return }
-        if s.ip == 0 {
-            // Without an address nothing can leave; wait for one, but not for ever.
-            if s.job.since == 0 { s.job.since = s.now + 1 }
-            if s.now > s.job.since + 8000 {
-                s.job.id = s.queue[0].id
-                let _ = s.queue.try_remove(0)
-                s.finish(false, "there is no network here", "", [])
-            }
-            return
+        if s.queue.len() == 0 || s.ip != 0 { return }
+        // Without an address nothing can leave; wait for one, but not for ever.
+        if s.job.since == 0 { s.job.since = s.now + 1 }
+        if s.now > s.job.since + 8000 {
+            s.job.id = s.queue[0].id
+            let _ = s.queue.try_remove(0)
+            s.finish(false, "there is no network here", "", [])
         }
-        let .Some(a) = s.queue.try_remove(0) else { return }
-        s.clear_job()
-        s.job.id = a.id
-        s.job.ping = a.ping
-        s.job.known = a.known
-        s.job.form = a.form.clone()
-        s.job.url = move a.url
-        s.look_up()
         return
     }
     let listening = s.job.stage == .Read && s.job.unheard.len() == 0
@@ -161,8 +168,9 @@ pub fn Stack.again(mut s: Stack) {
 }
 
 pub fn Stack.look_up(mut s: Stack) {
-    s.job.port = 49152 + s.random() % 16000
-    if read_ip(s.job.url.host) is .Some(ip) { s.found(ip) } else { s.enter(.Resolve) }
+    s.job.port = s.free_port()
+    let host = s.job.url.host.clone()
+    if read_ip(host) is .Some(ip) { s.found(ip) } else if s.recall(host) is .Some(ip) { s.found(ip) } else { s.enter(.Resolve) }
 }
 
 pub fn Stack.found(mut s: Stack, ip: u32) {
@@ -212,20 +220,26 @@ priv fn skip_name(b: [u8], from: u64) -> u64 {
 }
 
 pub fn Stack.named(mut s: Stack, port: u32, b: Vec<u8>) {
+    s.call_up(port)
     if s.job.stage != .Resolve || port != s.job.port || at16(b, 0) != s.job.port || at16(b, 2) & 0x8000 == 0 { return }
+    let host = s.job.url.host.clone()
     let i = skip_name(b, 12) + 4
     for _ in 0..at16(b, 6) {
         i = skip_name(b, i)
         if i + 10 > b.len() { break }
         let size = at16(b, i + 8).to_u64()
-        if at16(b, i) == 1 && size == 4 && i + 14 <= b.len() { s.found(at32(b, i + 10)); return }
+        if at16(b, i) == 1 && size == 4 && i + 14 <= b.len() {
+            s.note_name(host, at32(b, i + 10), at32(b, i + 4))
+            s.found(at32(b, i + 10))
+            return
+        }
         i += 10 + size
     }
-    let host = s.job.url.host.clone()
     s.finish(false, "nobody knows $host", "", [])
 }
 
 pub fn Stack.echoed(mut s: Stack, from: u32, id: u32) {
+    s.call_up(id)
     if s.job.stage != .Echo || from != s.job.server || id != s.job.port { return }
     let took = s.now - s.job.since
     s.finish(true, "${show_ip(from)} is alive, ${if took == 0 { "under 1" } else { "$took" }} ms away", "", [])
@@ -268,6 +282,7 @@ pub fn Stack.send_at(mut s: Stack, flags: u32, seq: u32, body: [u8]) {
 }
 
 pub fn Stack.segment(mut s: Stack, from: u32, t: Vec<u8>) {
+    s.call_up(at16(t, 2))
     if from != s.job.server || at16(t, 2) != s.job.port || at16(t, 0) != s.job.url.port { return }
     let flags = at16(t, 12) & 63
     let seq = at32(t, 4)
