@@ -107,7 +107,10 @@ priv fn Player.feed(mut p: Player, mut os: Os) {
     let some = s.read(SPOON)
     p.song = .Some(s)
     for v in some { os.sound.mixer.tape.push(v) }
-    if some.len() == 0 && os.sound.mixer.ahead() == 0 { p.turn(1, mut os) }
+    if some.len() == 0 && os.sound.mixer.ahead() == 0 {
+        // A file that cannot be played does not end the music.
+        for _ in 0..p.songs.len() { p.turn(1, mut os); if p.song is .Some(_) { break } }
+    }
 }
 
 priv fn thread(c: draw.Canvas) -> draw.Rect { draw.rect(16, c.h - DECK + 14, c.w - 32, 12) }
