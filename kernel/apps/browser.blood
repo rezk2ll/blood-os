@@ -74,6 +74,8 @@ const BOOKMARKS: str = "/home/bookmarks.txt"
 const AT_ONCE: u64 = 5
 const PICTURES_MOST: u64 = 100000000
 const CODE_PAD: i64 = 14
+/// Longer lines are tiring to read.
+const LINE_W: i64 = 1040
 
 pub fn Browser.new(path: str, mut os: Os) -> Browser {
     let b = Browser {
@@ -515,6 +517,7 @@ priv fn Browser.lay_out(mut b: Browser, wide: i64, os: Os) {
     b.found = -1
     b.placed.clear()
     b.bands.clear()
+    let side = std.num.max(24, (wide - LINE_W) / 2)
     let y: i64 = 20
     let count = b.page.pieces.len()
     let n: u64 = 0
@@ -522,8 +525,8 @@ priv fn Browser.lay_out(mut b: Browser, wide: i64, os: Os) {
         let table = b.page.pieces[n].spot.table
         let end = n
         while end < count && b.page.pieces[end].spot.table == table { end += 1 }
-        let whole: Option<i64> = if table == 0 { .None } else { b.table(n, end, 24, wide - 24, y + 14, os) }
-        y = whole ?? b.flow(n, end, 24, wide - 24, y, false, os)
+        let whole: Option<i64> = if table == 0 { .None } else { b.table(n, end, side, wide - side, y + 14, os) }
+        y = whole ?? b.flow(n, end, side, wide - side, y, false, os)
         n = end
     }
     b.tall = y + 30
