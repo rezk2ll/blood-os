@@ -50,12 +50,19 @@ priv fn key_pressed() -> bool needs { Cpu } {
 
 priv fn bleed_out(cause: str) needs { Cpu } {
     let screen = Screen.find()
-    let c = draw.Canvas.new(screen.w, screen.h, BLOOD)
+    let c = draw.Canvas.new(screen.w, screen.h, INK)
     let t = load_type()
     let edge = screen.w / 12
-    let size = screen.h / 4
-    let _ = t.text(mut c, HEAVY, size.to_u64(), edge, screen.h / 8, "BLED OUT", INK)
-    let y = screen.h / 8 + size * 3 / 2
+    let size = std.num.min(screen.h * 2 / 5, screen.w / 4)
+    // Three times as large as it will show, which is what a relief is cast from.
+    let shape = draw.Canvas.new(screen.w * 3, size * 3 * 2, 0)
+    shape.fill(draw.rect(0, 0, shape.w, 18), WHITE)
+    drip_from(mut shape, 0, shape.w, 9, 1)
+    let foot = size * 3 * 3 / 2
+    let wide = t.text(mut shape, HEAVY, (size * 3).to_u64(), edge * 3, size * 3 / 3, "BLED OUT", WHITE)
+    drip_from(mut shape, edge * 3, wide, foot, 7)
+    c.relief(0, 0, draw.Relief.cast(shape, 1.0), draw.Light.new(), (0.0, 0.0), 256)
+    let y = size * 2 - 20
     let cols = ((screen.w - edge * 2) / t.width(BOLD, 16, "M")).to_u64()
     for line in std.text.split(cause, "\n") {
         let bytes: Vec<u8> = []
@@ -63,19 +70,33 @@ priv fn bleed_out(cause: str) needs { Cpu } {
         let at: u64 = 0
         while at < bytes.len() && y < screen.h - 90 {
             let end = std.num.min(at + cols, bytes.len())
-            let _ = t.text(mut c, BOLD, 16, edge, y, std.text.from_utf8_lossy(bytes.view_range(at, end)), INK)
+            let _ = t.text(mut c, BOLD, 16, edge, y, std.text.from_utf8_lossy(bytes.view_range(at, end)), TEXT)
             at = end
             y += 24
         }
     }
-    let _ = t.text(mut c, MONO, 16, edge, screen.h - 70, "Saved files are safe. Press any key to restart.", INK)
-    let x: i64 = 0
-    while x < screen.w {
-        let n = draw.hash(x.to_u32())
-        let long = 6 + (n % 60).to_i64() * (n >> 8 & 3).to_i64() / 2
-        c.fill(draw.rect(x, 0, 14, long), INK)
-        c.disc(x.to_f32() + 7.0, long.to_f32(), 7.0, INK, 256)
-        x += 14
-    }
+    let _ = t.text(mut c, MONO, 16, edge, screen.h - 70, "Saved files are safe. Press any key to restart.", MUTED)
     screen.present(c)
+}
+
+const WHITE: u32 = 0xffffff
+
+// Lets drops run down from wherever the shape is white at height `y`.
+priv fn drip_from(mut shape: draw.Canvas, from: i64, to: i64, y: i64, seed: u32) {
+    let x = from + 40
+    while x < to - 40 {
+        let n = draw.hash(x.to_u32() * 31 + seed)
+        let r = 9 + (n >> 4 & 7).to_i64()
+        if shape.get(x - r, y) == WHITE && shape.get(x + r, y) == WHITE {
+            let long = 30 + (n >> 8 & 0xff).to_i64() * (n >> 16 & 3).to_i64() / 3
+            // It leaves the edge in a curve, thins out, and hangs heavier at the end.
+            for down in 0..long {
+                let near = std.num.max(r - down / 2, 0)
+                let half = r - r * down / (long * 3) + near * near / r
+                shape.fill(draw.rect(x - half, y + down, half * 2, 1), WHITE)
+            }
+            shape.disc(x.to_f32(), (y + long).to_f32(), r.to_f32() * 1.05, WHITE, 256)
+        }
+        x += 50 + (n >> 20 & 63).to_i64()
+    }
 }
