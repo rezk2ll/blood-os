@@ -59,10 +59,16 @@ pub fn Vitals.show(mut v: Vitals, mut c: draw.Canvas, mut os: Os) needs { Cpu, s
 priv fn Vitals.live(mut v: Vitals, dt: f32, cost: f32) {
     let aim = 54.0 + 110.0 * std.f32.min(cost / BEAT_MS, 1.0)
     v.pace += (aim - v.pace) * std.f32.min(dt * 1.5, 1.0)
+    // The spike is shorter than a frame, so keep the highest of what passed since the last one.
+    let peak = 0.0f32
+    for k in 1..9u64 {
+        let now = voltage(std.f32.fract(v.beat + dt * v.pace / 60.0 * k.to_f32() * 0.125))
+        if std.f32.abs(now) > std.f32.abs(peak) { peak = now }
+    }
     v.beat += dt * v.pace / 60.0
     if v.beat >= 1.0 { v.beat -= 1.0 }
     forget_first(mut v.trace)
-    v.trace.push(voltage(v.beat))
+    v.trace.push(peak)
 }
 
 // What electrodes on the chest would read at this point of a beat.
@@ -151,7 +157,15 @@ priv fn draw_vitals(mut c: draw.Canvas, mut os: Os, from: i64) needs { Cpu } {
         }
         if from >= 0 { c.shade(draw.rect(plot.x + from, y, plot.w - from, 1), BLOOD, alpha) }
     }
-    for x in 1..plot.w { c.line((plot.x + x - 1).to_f32(), line[(x - 1).to_u64()], (plot.x + x).to_f32(), line[x.to_u64()], 1.6, WET, 256) }
+    for x in 1..plot.w {
+        let (a, b) = (line[(x - 1).to_u64()], line[x.to_u64()])
+        let (top, low) = (std.f32.min(a, b) - 0.8, std.f32.max(a, b) + 0.8)
+        let (first, last) = (std.f32.ceil(top), std.f32.floor(low))
+        // The two ends cover only a part of their pixel.
+        c.shade(draw.rect(plot.x + x, first.to_i64() - 1, 1, 1), WET, ((first - top) * 256.0).to_u32())
+        c.fill(draw.rect(plot.x + x, first.to_i64(), 1, (last - first).to_i64()), WET)
+        c.shade(draw.rect(plot.x + x, last.to_i64(), 1, 1), WET, ((low - last) * 256.0).to_u32())
+    }
     c.shade(draw.rect(plot.x, plot.y + plot.h / 2, plot.w, 1), BONE, 28)
     let _ = os.type_.text(mut c, MONO, 11, plot.x + 6, plot.y + 4, "16 ms", MUTED)
     let _ = os.type_.text(mut c, MONO, 11, plot.x + 6, plot.y + plot.h / 2 + 3, "8", MUTED)
