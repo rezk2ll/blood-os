@@ -10,6 +10,8 @@ pub struct Solid {
     /// How pale each point is, from 0 to 1.
     pale: Vec<f32>
     faces: Vec<(u32, u32, u32)>
+    /// Nothing of the inside can be seen. Files do not promise that, or which side of a face is out.
+    shut: bool
 }
 
 /// How a solid is turned and where it stands on the canvas. `size` is half the box, in pixels.
@@ -55,7 +57,7 @@ pub fn Solid.carve(n: u64, far: |f32, f32, f32| -> f32) -> Solid {
         }
     }
 
-    let s = Solid { at: [], facing: [], open: [], pale: [], faces: [] }
+    let s = Solid { at: [], facing: [], open: [], pale: [], faces: [], shut: true }
     // One point per cell that the surface passes through, in the middle of where it crosses the edges.
     let names: Vec<u32> = Vec.filled(n * n * n, 0u32)
     for z in 0..n {
@@ -176,7 +178,9 @@ pub fn Studio.show(mut t: Studio, mut c: Canvas, s: Solid, pose: Posture, swell:
     let away = ((box.x * QUARTERS).to_f32(), (box.y * QUARTERS).to_f32())
     for i in 0..s.faces.len() {
         let f = s.faces[i]
-        fill_face(mut t.px, mut t.depth, box.w * QUARTERS, box.h * QUARTERS, away, t.spots[f.0.to_u64()], t.spots[f.1.to_u64()], t.spots[f.2.to_u64()])
+        let (a, b, d) = (t.spots[f.0.to_u64()], t.spots[f.1.to_u64()], t.spots[f.2.to_u64()])
+        fill_face(mut t.px, mut t.depth, box.w * QUARTERS, box.h * QUARTERS, away, a, b, d)
+        if !s.shut { fill_face(mut t.px, mut t.depth, box.w * QUARTERS, box.h * QUARTERS, away, a.back(), d.back(), b.back()) }
     }
     t.develop(mut c, box)
 }
@@ -184,6 +188,10 @@ pub fn Studio.show(mut t: Studio, mut c: Canvas, s: Solid, pose: Posture, swell:
 /// Where a point lands and what it looks like there, in the ranges that a quarter of a pixel keeps.
 @derive(Copy)
 priv struct Spot { x: f32, y: f32, deep: f32, nx: f32, ny: f32, open: f32, pale: f32 }
+
+// The same point seen from the other side.
+@inline
+priv fn Spot.back(s: Spot) -> Spot { Spot { x: s.x, y: s.y, deep: s.deep, nx: 256.0 - s.nx, ny: 256.0 - s.ny, open: s.open, pale: s.pale } }
 
 // Writes down for every quarter which way the surface looks there. The light comes later, once per pixel.
 @overflow(wrap)

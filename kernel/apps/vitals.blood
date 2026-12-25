@@ -21,7 +21,7 @@ const HEART_W: i64 = 330
 const TRACED: u64 = 150
 
 pub fn Vitals.new() -> Vitals {
-    Vitals { last: 0, heart: draw.Solid.heart(), studio: draw.Studio.new(), beat: 0.0, pace: 60.0, trace: Vec.filled(TRACED, 0.0f32), yaw: 0.0, pitch: 0.1, held: .None }
+    Vitals { last: 0, heart: draw.Solid.heart(72), studio: draw.Studio.new(), beat: 0.0, pace: 60.0, trace: Vec.filled(TRACED, 0.0f32), yaw: 0.0, pitch: 0.1, held: .None }
 }
 
 pub fn Vitals.on(mut v: Vitals, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cpu } {

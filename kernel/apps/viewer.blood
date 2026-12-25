@@ -1,9 +1,16 @@
 namespace kernel
 
-/// One picture at a time, out of a folder.
+/// One picture or 3D model at a time, out of a folder.
 pub struct Viewer {
     path: str
     picture: Option<eye.Picture>
+    model: Option<draw.Solid>
+    studio: draw.Studio
+    /// How far the model is turned. It turns by itself until someone takes it.
+    yaw: f32
+    pitch: f32
+    taken: bool
+    turned: u64
     note: str
     /// The picture at the size it is shown, or empty when it has to be scaled again.
     ready: draw.Canvas
@@ -20,7 +27,7 @@ const CAPTION: i64 = 30
 const READY_MOST: i64 = 6000000
 
 pub fn Viewer.new(path: str, mut os: Os) -> Viewer {
-    let v = Viewer { path: "", picture: .None, note: "", ready: draw.Canvas.new(0, 0, 0), zoom: 1.0, at: (0.5, 0.5), held: (0, 0), opened: 0 }
+    let v = Viewer { path: "", picture: .None, model: .None, studio: draw.Studio.new(), yaw: 0.0, pitch: 0.0, taken: false, turned: 0, note: "", ready: draw.Canvas.new(0, 0, 0), zoom: 1.0, at: (0.5, 0.5), held: (0, 0), opened: 0 }
     if path == "" { v.turn(1, mut os) } else { v.load(path, mut os) }
     v
 }
@@ -32,6 +39,18 @@ priv fn Viewer.load(mut v: Viewer, path: str, mut os: Os) {
     v.ready = draw.Canvas.new(0, 0, 0)
     v.opened = os.now
     v.note = ""
+    v.picture = .None
+    v.model = .None
+    if shell.is_model(path) {
+        v.yaw = -0.5
+        v.pitch = -0.35
+        v.taken = false
+        v.model = try { .Some(draw.Solid.read(os.files.fs.read(path)?)?) } catch {
+            vein.Refused { why } => { v.note = why; .None }
+            draw.NotSolid { why } => { v.note = why; .None }
+        }
+        return
+    }
     v.picture = try { .Some(eye.open(os.files.fs.read(path)?)?) } catch {
         vein.Refused { why } => { v.note = why; .None }
         eye.Blind { why } => { v.note = why; .None }
@@ -42,7 +61,7 @@ priv fn Viewer.load(mut v: Viewer, path: str, mut os: Os) {
 priv fn Viewer.turn(mut v: Viewer, by: i64, mut os: Os) {
     let folder = if v.path == "" { "/home/shots" } else { vein.parent(v.path) }
     let all: Vec<str> = []
-    for e in os.files.fs.list(folder) { if !e.folder && shell.is_picture(e.name) { all.push(vein.resolve(folder, e.name)) } }
+    for e in os.files.fs.list(folder) { if !e.folder && (shell.is_picture(e.name) || shell.is_model(e.name)) { all.push(vein.resolve(folder, e.name)) } }
     if all.len() == 0 { v.note = "No pictures yet. Print Screen takes a screenshot."; return }
     let count = all.len().to_i64()
     let now: i64 = for i in 0..all.len() { if all[i] == v.path { break i.to_i64() } } else { if by > 0 { -1 } else { 0 } }
@@ -50,13 +69,19 @@ priv fn Viewer.turn(mut v: Viewer, by: i64, mut os: Os) {
 }
 
 priv fn Viewer.scale(mut v: Viewer, by: f32) {
-    v.zoom = std.num.clamp(v.zoom * by, 1.0, 40.0)
+    v.zoom = std.num.clamp(v.zoom * by, 1.0, if v.model is .Some(_) { 6.0 } else { 40.0 })
     v.ready = draw.Canvas.new(0, 0, 0)
 }
 
 pub fn Viewer.on(mut v: Viewer, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
     match e {
         .Draw => { v.draw(mut c, mut os); return }
+        .Tick if v.model is .Some(_) => {
+            let passed = std.num.min(os.now - v.turned, 100)
+            if v.taken || passed < 15 { return }
+            v.turned = os.now
+            v.yaw += passed.to_f32() * 0.0006
+        }
         .Tick => {
             let .Some(p) = std.mem.replace(mut v.picture, .None) else { return }
             let moved = p.play(os.now - v.opened)
@@ -65,7 +90,12 @@ pub fn Viewer.on(mut v: Viewer, e: Event, mut c: draw.Canvas, mut os: Os) needs 
             v.ready = draw.Canvas.new(0, 0, 0)
         }
         .Wheel { by } => v.scale(if by > 0 { 1.25 } else { 0.8 })
-        .Press { x, y } => v.held = (x, y)
+        .Press { x, y } => { v.held = (x, y); v.taken = true }
+        .Drag { x, y } if v.model is .Some(_) => {
+            v.yaw += (x - v.held.0).to_f32() * 0.009
+            v.pitch = std.f32.clamp(v.pitch - (y - v.held.1).to_f32() * 0.009, -1.57, 1.57)
+            v.held = (x, y)
+        }
         .Drag { x, y } => {
             let size = v.size(c)
             v.at.0 -= (x - v.held.0).to_f32() / size.0.to_f32()
@@ -121,8 +151,15 @@ priv fn Viewer.draw(mut v: Viewer, mut c: draw.Canvas, mut os: Os) {
         c.unclip()
         left.push("  ${p.w()}x${p.h()}  ${size.0 * 100 / p.w()}%")
     }
+    if v.model is .Some(m) {
+        c.clip_to(room)
+        let side = std.num.min(room.w, room.h).to_f32()
+        v.studio.show(mut c, m, draw.Posture { x: room.w.to_f32() * 0.5, y: room.h.to_f32() * 0.5, size: side * 0.46 * v.zoom, yaw: v.yaw, pitch: v.pitch }, |x, y, z| 0.0)
+        c.unclip()
+        left.push("  ${m.faces.len()} faces")    }
     if v.note != "" { let _ = os.type_.text(mut c, MONO, 14, 24, 24, v.note, MUTED) }
     c.fill(draw.rect(0, room.h, c.w, CAPTION), PANEL)
     let end = os.type_.text(mut c, MONO, 14, 14, room.h + 6, left, BONE)
+    if v.model is .Some(_) && end + 340 < c.w { let _ = hints(mut c, mut os, c.w - 324, room.h + 6, [("left right", "browse"), ("wheel", "zoom"), ("drag", "turn")]) }
     if v.picture is .Some(_) && end + 420 < c.w { let _ = hints(mut c, mut os, c.w - 400, room.h + 6, [("left right", "browse"), ("wheel", "zoom"), ("w", "set as wallpaper")]) }
 }

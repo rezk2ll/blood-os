@@ -93,9 +93,9 @@ pub fn heart_at(x: f32, y: f32, z: f32) -> f32 {
     whole * 0.9
 }
 
-/// A heart, ready to be drawn.
-pub fn Solid.heart() -> Solid {
-    let s = Solid.carve(72, |x, y, z| heart_at(x, y, z))
+/// A heart, ready to be drawn. `n` is how fine it is.
+pub fn Solid.heart(n: u64) -> Solid {
+    let s = Solid.carve(n, |x, y, z| heart_at(x, y, z))
     // The arteries on the flesh are paler, and only where nothing lies over them.
     s.paint(|x, y, z| if y > -0.25 && z > 0.0 { std.f32.min(coronary(x, y, z) * 45.0, 1.0) } else { 0.0 })
     s

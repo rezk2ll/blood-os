@@ -1,0 +1,217 @@
+namespace draw
+
+/// Why a model could not be read.
+pub struct NotSolid { why: str }
+
+const MOST_FACES: u64 = 400000
+
+/// Reads a 3D model: STL, as bytes or as text, or OBJ.
+pub fn Solid.read(data: [u8]) -> Solid fails { NotSolid } {
+    // The size gives the first kind away. Its header is free text and may even say it is the other one.
+    if data.len() > 84 && std.bytes.load_u32_le(data, 80).to_u64() * 50 + 84 == data.len() { return Solid.join(stl_bytes(data)?)? }
+    let text = std.text.from_utf8_lossy(data)
+    let stl = text.contains("endfacet")
+    Solid.join(if stl { stl_text(text)? } else { obj_text(text)? })?
+}
+
+// A model file calls up what the screen calls up. Printers point z up, and most drawing programs y.
+priv fn z_up(x: f32, y: f32, z: f32) -> (f32, f32, f32) { (x, 0.0 - z, 0.0 - y) }
+
+priv fn stl_bytes(data: [u8]) -> Vec<(f32, f32, f32)> fails { NotSolid } {
+    let count = std.bytes.load_u32_le(data, 80).to_u64()
+    if count > MOST_FACES { fail NotSolid { why: "This model has too many faces." } }
+    let out: Vec<(f32, f32, f32)> = Vec.with_capacity(count * 3)
+    for i in 0..count {
+        for k in 0..3u64 {
+            let at = 84 + i * 50 + 12 + k * 12
+            out.push(z_up(std.f32.from_bits(std.bytes.load_u32_le(data, at)), std.f32.from_bits(std.bytes.load_u32_le(data, at + 4)), std.f32.from_bits(std.bytes.load_u32_le(data, at + 8))))
+        }
+    }
+    out
+}
+
+priv fn number(s: str) -> f32 fails { NotSolid } { std.num.parse_f32(s) ?? fail NotSolid { why: "This model has a number that is none." } }
+
+priv fn stl_text(text: str) -> Vec<(f32, f32, f32)> fails { NotSolid } {
+    let out: Vec<(f32, f32, f32)> = []
+    for line in std.text.split(text, "\n") {
+        let words: Vec<str> = []
+        for w in std.text.split_whitespace(line) { words.push(w.clone()) }
+        if words.len() < 4 || words[0] != "vertex" { continue }
+        out.push(z_up(number(words[1])?, number(words[2])?, number(words[3])?))
+        if out.len() > MOST_FACES * 3 { fail NotSolid { why: "This model has too many faces." } }
+    }
+    out
+}
+
+priv fn obj_text(text: str) -> Vec<(f32, f32, f32)> fails { NotSolid } {
+    let points: Vec<(f32, f32, f32)> = []
+    let out: Vec<(f32, f32, f32)> = []
+    for line in std.text.split(text, "\n") {
+        let words: Vec<str> = []
+        for w in std.text.split_whitespace(line) { words.push(w.clone()) }
+        if words.len() < 4 { continue }
+        if words[0] == "v" { points.push((number(words[1])?, 0.0 - number(words[2])?, number(words[3])?)) }
+        if words[0] != "f" { continue }
+        let ring: Vec<(f32, f32, f32)> = []
+        for i in 1..words.len() {
+            // Each corner is point/texture/normal, counted from 1, or from the last one back when below 0.
+            let name = for part in std.text.split(words[i], "/") { break part.clone() } else { "" }
+            let n = name.parse_i64() ?? 0
+            let at = if n < 0 { points.len().to_i64() + n } else { n - 1 }
+            if at < 0 || at >= points.len().to_i64() { fail NotSolid { why: "This model asks for a point that it does not have." } }
+            ring.push(points[at.to_u64()])
+        }
+        for i in 2..ring.len() {
+            out.push(ring[0])
+            out.push(ring[i - 1])
+            out.push(ring[i])
+        }
+        if out.len() > MOST_FACES * 3 { fail NotSolid { why: "This model has too many faces." } }
+    }
+    out
+}
+
+priv fn cross(a: (f32, f32, f32), b: (f32, f32, f32), c: (f32, f32, f32)) -> (f32, f32, f32) {
+    let (ux, uy, uz) = (b.0 - a.0, b.1 - a.1, b.2 - a.2)
+    let (vx, vy, vz) = (c.0 - a.0, c.1 - a.1, c.2 - a.2)
+    (uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx)
+}
+
+priv fn dot(a: (f32, f32, f32), b: (f32, f32, f32)) -> f32 { a.0 * b.0 + a.1 * b.1 + a.2 * b.2 }
+
+// Faces that meet at less than about 45 degrees are one round surface. Past that, it is an edge.
+const EDGE_COS: f32 = 0.7
+
+/// Joins loose triangles, three corners each, into one surface that fills its box.
+priv fn Solid.join(corners: Vec<(f32, f32, f32)>) -> Solid fails { NotSolid } {
+    if corners.len() < 3 { fail NotSolid { why: "There is no 3D model in this file." } }
+    let (lo, hi) = (corners[0], corners[0])
+    for i in 0..corners.len() {
+        let p = corners[i]
+        if !(std.f32.abs(p.0) < 1.0e12 && std.f32.abs(p.1) < 1.0e12 && std.f32.abs(p.2) < 1.0e12) { fail NotSolid { why: "This model has a point that is nowhere." } }
+        lo = (std.f32.min(lo.0, p.0), std.f32.min(lo.1, p.1), std.f32.min(lo.2, p.2))
+        hi = (std.f32.max(hi.0, p.0), std.f32.max(hi.1, p.1), std.f32.max(hi.2, p.2))
+    }
+    let middle = ((lo.0 + hi.0) * 0.5, (lo.1 + hi.1) * 0.5, (lo.2 + hi.2) * 0.5)
+    let far = 0.0f32
+    for i in 0..corners.len() {
+        let p = corners[i]
+        let d = (p.0 - middle.0, p.1 - middle.1, p.2 - middle.2)
+        far = std.f32.max(far, dot(d, d))
+    }
+    if far <= 0.0 { fail NotSolid { why: "This model has no size." } }
+    let scale = 0.98 / std.f32.sqrt(far)
+
+    let at: Vec<(f32, f32, f32)> = Vec.with_capacity(corners.len())
+    let order: Vec<(u64, u64)> = Vec.with_capacity(corners.len())
+    for i in 0..corners.len() {
+        let p = corners[i]
+        let q = ((p.0 - middle.0) * scale, (p.1 - middle.1) * scale, (p.2 - middle.2) * scale)
+        at.push(q)
+        let (x, y, z) = (((q.0 + 1.0) * 100000.0).to_u64(), ((q.1 + 1.0) * 100000.0).to_u64(), ((q.2 + 1.0) * 100000.0).to_u64())
+        order.push((x << 40 | y << 20 | z, i))
+    }
+    order.sort()
+    // The screen counts y down, which turns every face around. Hence the minus.
+    let looks: Vec<(f32, f32, f32)> = Vec.with_capacity(at.len() / 3)
+    for i in 0..at.len() / 3 {
+        let n = cross(at[i * 3], at[i * 3 + 1], at[i * 3 + 2])
+        looks.push((0.0 - n.0, 0.0 - n.1, 0.0 - n.2))
+    }
+
+    let s = Solid { at: [], facing: [], open: [], pale: [], faces: [], shut: false }
+    let names: Vec<u32> = Vec.filled(at.len(), 0u32)
+    let from: u64 = 0
+    while from < order.len() {
+        let to = from + 1
+        while to < order.len() && order[to].0 == order[from].0 { to += 1 }
+        let first = s.at.len()
+        // So many faces around one point are the tip of a cone.
+        let many = to - from > 64
+        for i in from..to {
+            let own = looks[order[i].1 / 3]
+            let u = unit(own.0, own.1, own.2)
+            let sum = (0.0f32, 0.0f32, 0.0f32)
+            if many { sum = u } else {
+                for k in from..to {
+                    let other = looks[order[k].1 / 3]
+                    let long = std.f32.sqrt(dot(other, other))
+                    if dot(u, other) >= EDGE_COS * long { sum = (sum.0 + other.0, sum.1 + other.1, sum.2 + other.2) }
+                }
+            }
+            let n = unit(sum.0, sum.1, sum.2)
+            let name = for k in first..s.at.len() { if dot(s.facing[k], n) > 0.999 { break k } } else { s.at.len() }
+            if name == s.at.len() {
+                s.at.push(at[order[i].1])
+                s.facing.push(n)
+                s.open.push(1.0)
+                s.pale.push(0.0)
+            }
+            names[order[i].1] = name.to_u32()
+        }
+        from = to
+    }
+    for i in 0..at.len() / 3 { s.faces.push((names[i * 3], names[i * 3 + 2], names[i * 3 + 1])) }
+    s.shade_folds()
+    s
+}
+
+// Less light reaches a point whose neighbours stand higher than it does.
+priv fn Solid.shade_folds(mut s: Solid) {
+    let bend: Vec<f32> = Vec.filled(s.at.len(), 0.0f32)
+    let met: Vec<f32> = Vec.filled(s.at.len(), 0.0f32)
+    for i in 0..s.faces.len() {
+        let f = s.faces[i]
+        for (a, b) in [(f.0, f.1), (f.1, f.2), (f.2, f.0), (f.1, f.0), (f.2, f.1), (f.0, f.2)] {
+            let (p, q, n) = (s.at[a.to_u64()], s.at[b.to_u64()], s.facing[a.to_u64()])
+            let d = (q.0 - p.0, q.1 - p.1, q.2 - p.2)
+            bend[a.to_u64()] += dot(d, n) / std.f32.max(dot(d, d), 0.00001)
+            met[a.to_u64()] += 1.0
+        }
+    }
+    for i in 0..s.at.len() { s.open[i] = std.f32.clamp(0.92 - bend[i] / std.f32.max(met[i], 1.0) * 0.12, 0.3, 1.0) }
+}
+
+/// A solid as an STL file, ten centimetres wide, ready for a printer.
+pub fn Solid.stl(s: Solid) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(84 + s.faces.len() * 50)
+    let head = "blood os"
+    for i in 0..80u64 { out.push(if i < head.len() { head.byte(i) } else { 0 }) }
+    out.push_u32_le(s.faces.len().to_u32())
+    for i in 0..s.faces.len() {
+        let f = s.faces[i]
+        for _ in 0..3u64 { out.push_u32_le(0) }
+        for name in [f.0, f.2, f.1] {
+            let p = s.at[name.to_u64()]
+            for v in [p.0, 0.0 - p.2, 0.0 - p.1] { out.push_u32_le(std.f32.to_bits(v * 50.0)) }
+        }
+        out.push(0)
+        out.push(0)
+    }
+    out
+}
+
+const CUBE: str = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 0 0 1\nv 1 0 1\nv 1 1 1\nv 0 1 1\nf 4 3 2 1\nf 5 6 7 8\nf 1 2 6 5\nf 2/9 3/9 7/9 6/9\nf 3 4 8 7\nf -8 -4 -1 -5\n"
+
+test "a cube keeps its edges, and its faces look out" {
+    let s = Solid.read(std.bytes.of_str(CUBE))?
+    assert s.faces.len() == 12
+    assert s.at.len() == 24
+    for i in 0..s.at.len() { assert dot(s.at[i], s.facing[i]) > 0.3 }
+}
+
+test "a round model survives a trip through a file" {
+    let ball = Solid.carve(24, |x, y, z| std.f32.sqrt(x * x + y * y + z * z) - 0.6)
+    let back = Solid.read(ball.stl())?
+    assert back.faces.len() == ball.faces.len()
+    assert back.at.len() == ball.at.len()
+    for i in 0..back.at.len() { assert dot(back.at[i], back.facing[i]) > 0.9 }
+}
+
+test "what is not a model says so" {
+    for bad in ["", "hello", "v 1 2 3\nf 1 2 9\n", "v a b c\n", "v 1 1 1\nf 1 1 1\n"] {
+        let refused = try { let _ = Solid.read(std.bytes.of_str(bad))?; false } catch { NotSolid { why } => why != "" }
+        assert refused
+    }
+}

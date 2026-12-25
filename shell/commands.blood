@@ -22,6 +22,12 @@ pub fn is_picture(path: str) -> bool {
     false
 }
 
+/// Whether the name of a file says it is a 3D model.
+pub fn is_model(path: str) -> bool {
+    let low = std.text.lower(path)
+    low.ends_with(".stl") || low.ends_with(".obj")
+}
+
 /// Whether the name of a file says it is music.
 pub fn is_music(path: str) -> bool {
     let low = std.text.lower(path)
@@ -31,7 +37,7 @@ pub fn is_music(path: str) -> bool {
 /// The tool that shows what is at this path.
 pub fn tool_for(path: str, fs: vein.Vein) -> str {
     let low = std.text.lower(path)
-    if fs.is_folder(path) { "files" } else if is_picture(path) { "pictures" } else if is_music(path) { "music" } else if low.ends_with(".html") { "browser" } else if low.ends_with(".lua") { "lua" } else { "editor" }
+    if fs.is_folder(path) { "files" } else if is_picture(path) || is_model(path) { "pictures" } else if is_music(path) { "music" } else if low.ends_with(".html") { "browser" } else if low.ends_with(".lua") { "lua" } else { "editor" }
 }
 
 // A program that draws gets a window. Any other prints here, with what came down the pipe in `input`.

@@ -64,7 +64,7 @@ priv fn Finder.look(mut f: Finder, side: i64, os: Os) -> bool {
             f.peek.note = if count == 1 { "1 item" } else { "$count items" }
             f.peek.sign = .Some(.Files)
             f.peek.done = true
-        } else if !shell.is_picture(path) && !shell.is_music(path) {
+        } else if !shell.is_picture(path) && !shell.is_music(path) && !shell.is_model(path) {
             let data = try { os.files.fs.read(path)? } catch { vein.Refused { .. } => [] }
             let start = data.view_of()[..std.num.min(data.len(), 3000)]
             let zero = false
@@ -90,6 +90,22 @@ priv fn Finder.look(mut f: Finder, side: i64, os: Os) -> bool {
             vein.Refused { why } => f.peek.note = why
             song.NotMusic { .. } => f.peek.note = "not music"
             eye.Blind { .. } => {}
+        }
+        return true
+    }
+    if shell.is_model(path) {
+        try {
+            let m = draw.Solid.read(os.files.fs.read(path)?)?
+            let wide = side - 32
+            let page = draw.Canvas.new(wide, wide, INK)
+            let half = wide.to_f32() * 0.5
+            let studio = draw.Studio.new()
+            studio.show(mut page, m, draw.Posture { x: half, y: half, size: half * 0.94, yaw: -0.5, pitch: -0.35 }, |x, y, z| 0.0)
+            f.peek.picture = .Some(move page)
+            f.peek.note = "${m.faces.len()} faces"
+        } catch {
+            vein.Refused { why } => f.peek.note = why
+            draw.NotSolid { why } => f.peek.note = why
         }
         return true
     }
