@@ -141,5 +141,35 @@ const KEYS: str = "# Keys
 - Super+D: show the desktop
 - Alt+Tab: switch windows
 - F11: full screen
+- F9, F10: volume
 - Print Screen: save a picture of the screen to /home/shots
+
+## Terminal
+
+- Tab: finish a name
+- Up, Ctrl+R: past commands
+- Drag the mouse, then Ctrl+C: copy
+- Ctrl+C: give up waiting
+
+## Files
+
+- N: new file
+- R: rename
+- Del: to the trash, Ctrl+Z: back again
+- Ctrl+C, Ctrl+X, Ctrl+V: copy, move, paste
+
+## Editor
+
+- Ctrl+S: save
+- Ctrl+Z, Ctrl+Y: undo, redo
+- Ctrl+F: find
+- Ctrl+G: go to a line
+- Ctrl+P: read a .md file as a page
+
+## Browser
+
+- Ctrl+L: address
+- Ctrl+F: find
+- Ctrl+D: keep or forget the page
+- Left, Right: back, forward
 "
