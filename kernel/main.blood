@@ -47,6 +47,7 @@ priv fn Desk.beat(mut d: Desk, mut input: Input, tide: std.sync.Mutex<Tide>) -> 
     d.os.sound.feed()
     d.os.cable.pump()
     input.poll(mut d)
+    if !input.alt && !d.super_.0 { d.stop_turning(true) }
     let start = Cpu.tsc()
     if d.frame(tide) { d.os.gauge.note(Cpu.tsc().saturating_sub(start)) } else { Cpu.wait() }
     std.mem.replace(mut d.ordered, false)

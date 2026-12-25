@@ -1,0 +1,103 @@
+namespace kernel
+
+/// The open windows, standing side by side on a dark mirror while alt is held.
+pub struct Turner {
+    open: bool
+    since: u64
+    /// The last one used comes first.
+    ids: Vec<u64>
+    /// Two for every window, one of them half as large to be seen from afar.
+    cards: Vec<draw.Card>
+    picked: u64
+    /// Which one is in the middle right now, on its way to `picked`.
+    spot: f32
+    seen: u64
+}
+
+const TURN_MS: f32 = 260.0
+/// The floor, below the middle of the screen.
+const FLOOR: f32 = 300.0
+
+pub fn Turner.new() -> Turner { Turner { open: false, since: 0, ids: [], cards: [], picked: 0, spot: 0.0, seen: 0 } }
+
+/// Whether it draws the windows at the moment.
+pub fn Turner.busy(t: Turner, now: u64) -> bool { t.open || (t.since != 0 && now < t.since + TURN_MS.to_u64()) }
+
+/// Moves to the next window, or the one before, and opens when it was not.
+pub fn Desk.turn(mut d: Desk, back: bool) needs { Cpu } {
+    if !d.turner.open {
+        let ids: Vec<u64> = []
+        let i = d.windows.len()
+        while i > 0 { i -= 1; if !(d.windows[i].phase is .Closing) { ids.push(d.windows[i].id) } }
+        if ids.len() == 0 { return }
+        d.turner = Turner { open: true, since: d.os.now, ids: move ids, cards: [], picked: 0, spot: 0.0, seen: d.os.now }
+        d.drawer.open = false
+    }
+    let n = d.turner.ids.len()
+    d.turner.picked = (d.turner.picked + if back { n - 1 } else { 1 }) % n
+    d.os.sound.mixer.now(.Drip, 560.0, 0.35)
+}
+
+/// Puts the windows back, with the one in the middle on top.
+pub fn Desk.stop_turning(mut d: Desk, keep: bool) {
+    if !d.turner.open { return }
+    d.turner.open = false
+    d.turner.since = d.os.now
+    if !keep { return }
+    if d.find(d.turner.ids[d.turner.picked]) is .Some(i) {
+        d.windows[i].phase = .Steady
+        d.raise(i)
+    }
+}
+
+priv fn upright(at: f32) -> draw.Stand {
+    let side = std.f32.clamp(at, -1.0, 1.0)
+    let past = at - side
+    let far = 380.0 + 330.0 * std.f32.abs(side) + 90.0 * std.f32.abs(past)
+    // What stands further off has to be further out to look as far.
+    let out = side * 455.0 + past * 135.0
+    draw.Stand { x: out * (1100.0 + far) / 1100.0, foot: FLOOR, away: far, turn: side * 0.78 }
+}
+
+/// Draws the windows wherever they are between the desk and the mirror.
+pub fn Desk.show_turner(mut d: Desk) {
+    let now = d.os.now
+    let part = std.f32.min((now - d.turner.since).to_f32() / TURN_MS, 1.0)
+    let up = ease_out(part)
+    if !d.turner.open { up = 1.0 - up }
+    d.turner.spot += (d.turner.picked.to_f32() - d.turner.spot) * (1.0 - std.f32.exp((d.turner.seen.to_f32() - now.to_f32()) * 0.013))
+    d.turner.seen = now
+    d.canvas.shade(d.canvas.bounds(), INK, (up * 150.0).to_u32())
+    if d.turner.cards.len() == 0 {
+        for id in d.turner.ids {
+            let .Some(i) = d.find(id) else { continue }
+            d.turner.cards.push(draw.Card.of(d.windows[i].surface))
+            d.turner.cards.push(draw.Card.of(d.windows[i].surface.halved()))
+        }
+    }
+    let n = d.turner.ids.len()
+    // From the outermost to the one in the middle, which covers the rest.
+    let order: Vec<(u64, u64)> = []
+    for i in 0..n { order.push(((std.f32.abs(i.to_f32() - d.turner.spot) * 1000.0).to_u64(), i)) }
+    order.sort()
+    let screen = d.canvas.bounds()
+    let left = n
+    while left > 0 {
+        left -= 1
+        let i = order[left].1
+        let .Some(at) = d.find(d.turner.ids[i]) else { continue }
+        let p = d.windows[at].place
+        let flat = draw.Stand { x: (p.x + p.w / 2 - screen.w / 2).to_f32(), foot: (p.bottom() - screen.h / 2).to_f32(), away: 0.0, turn: 0.0 }
+        let stand = flat.toward(upright(i.to_f32() - d.turner.spot), up)
+        let shown = if d.windows[at].phase is .Hidden | .Hiding { (up * 256.0).to_u32() } else { 256 }
+        let size = if stand.scale() > 0.7 { 0 } else { 1 }
+        d.canvas.stand(d.turner.cards[i * 2 + size], p.w.to_f32(), p.h.to_f32(), stand, shown)
+    }
+    if up < 0.6 || !d.turner.open { return }
+    let .Some(at) = d.find(d.turner.ids[d.turner.picked]) else { return }
+    let tool = d.windows[at].tool
+    let name = tool.name()
+    let wide = d.os.type_.width(BOLD, 18, name)
+    d.drawer.icons.show(tool, mut d.canvas, screen.w / 2 - ICON / 2, screen.h - 146, (0.0, 0.0), 256)
+    let _ = d.os.type_.text(mut d.canvas, BOLD, 18, (screen.w - wide) / 2, screen.h - 62, name, BONE)
+}

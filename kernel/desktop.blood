@@ -33,6 +33,7 @@ pub struct Desk {
     pointer: Pointer
     grab: Grab
     drawer: Drawer
+    turner: Turner
     rite: Option<Rite>
     moon: Moon
     /// When a key or the mouse last did something.
@@ -69,7 +70,7 @@ pub fn Desk.new(move screen: Screen) -> Desk needs { Cpu } {
     let d = Desk {
         running: true, canvas: draw.Canvas.new(w, h, INK), wall: draw.Canvas.new(w, h, INK), glass: draw.Glass { pane: draw.Canvas.new(w, h, INK), clear: INK, pale: PANEL }, hung: "", splashes: [], spelled: "", spelling: "", ordered: false, drips: Drips.new(), screen,
         os: Os { type_: load_type(), files: Files.mount(), sound: Speaker.start(), cable: Cable.plug(), settings: shell.Settings.new(), clip: "", carried: Carried { path: "", cut: false }, now: now_ms(), fps: 0, gauge: Gauge.new(), redraw: false, requests: [] },
-        windows: [], next_id: 1, focused: 0, grab: .Nothing, drawer: Drawer.new(w), rite: .None, held: (false, false), super_: (false, false),
+        windows: [], next_id: 1, focused: 0, grab: .Nothing, drawer: Drawer.new(w), turner: Turner.new(), rite: .None, held: (false, false), super_: (false, false),
         moon: Moon.new(), touched: now_ms(),
         pointer: Pointer { x: w / 2, y: h / 2, left: false, right: false, wheel: 0 },
         notice: "", notice_at: 0, pressing: false, title_click: 0, born: now_ms(), greeted: false, restored: 0, session_kept: "", reminded: 0, next_frame: 0, drawn: 0, hurry: false, frames: 0, second: 0,
@@ -106,7 +107,7 @@ pub fn Desk.open(mut d: Desk, tool: Tool, path: str) needs { Cpu } {
 }
 
 /// Brings a window to the front.
-priv fn Desk.raise(mut d: Desk, i: u64) {
+pub fn Desk.raise(mut d: Desk, i: u64) {
     let j = i
     while j + 1 < d.windows.len() {
         d.windows.swap(j, j + 1)
@@ -181,6 +182,22 @@ pub fn Desk.key(mut d: Desk, press: KeyPress) needs { Cpu } {
         }
         return
     }
+    if press.down && press.key is .Tab && (press.alt || d.super_.0) {
+        d.super_.1 = true
+        d.turn(press.shift)
+        return
+    }
+    if d.turner.open {
+        if !press.down { return }
+        match press.key {
+            .Left => d.turn(true)
+            .Right => d.turn(false)
+            .Escape => d.stop_turning(false)
+            .Enter => d.stop_turning(true)
+            _ => {}
+        }
+        return
+    }
     if d.super_.0 && press.down {
         d.super_.1 = true
         d.shortcut(press)
@@ -191,17 +208,7 @@ pub fn Desk.key(mut d: Desk, press: KeyPress) needs { Cpu } {
         return
     }
     let .Some(top) = d.top() else { return }
-    if press.down && press.alt {
-        match press.key {
-            .Tab => {
-                let first = for i in 0..d.windows.len() { if d.windows[i].visible() { break i } } else { top }
-                d.raise(first)
-                return
-            }
-            .F { n } => { if n == 4 { d.close(top); return } }
-            _ => {}
-        }
-    }
+    if press.down && press.alt && press.key is .F { n: 4 } { d.close(top); return }
     if press.down && press.key is .F { n: 11 } { d.toggle_full(top); return }
     d.windows[top].send(.Type { press }, mut d.os)
 }
@@ -218,6 +225,11 @@ pub fn Desk.pointer_moved(mut d: Desk, dx: i64, dy: i64, left: bool, right: bool
         if !left && was.left && !d.moon.dragged {
             if d.moon.strike(x, y, d.os.now, d.canvas) { d.os.sound.mixer.now(.Kick, 48.0, 1.0) } else { d.moon.up = false }
         }
+        return
+    }
+    if d.turner.open {
+        if left && !was.left { d.stop_turning(true) }
+        if wheel != 0 { d.turn(wheel > 0) }
         return
     }
     if d.drawer.open && (dx != 0 || dy != 0) { d.drawer.point(x, y) }
@@ -452,12 +464,15 @@ priv fn Desk.compose(mut d: Desk) needs { Cpu } {
     let changed = focus != d.focused
     d.focused = focus
     d.canvas.blit(0, 0, d.wall, 256)
+    let turning = d.turner.busy(now)
     for i in 0..d.windows.len() {
         let id = d.windows[i].id
         d.windows[i].refresh(id == focus, changed, mut d.os)
+        if turning { continue }
         let tab = d.tab_place(id)
         d.windows[i].show(mut d.canvas, d.glass, tab, now)
     }
+    if turning { d.show_turner() }
     d.show_edge()
     d.drips.show(mut d.canvas)
     d.show_bar()
