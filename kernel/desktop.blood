@@ -47,6 +47,8 @@ pub struct Desk {
     notice_at: u64
     /// The notice is a reminder, and stays until it is clicked.
     pressing: bool
+    /// It was said that there is no disk.
+    diskless: bool
     title_click: u64
     /// When the intro started, or 0 once it is skipped.
     born: u64
@@ -73,7 +75,7 @@ pub fn Desk.new(move screen: Screen, move files: Files) -> Desk needs { Cpu } {
         windows: [], next_id: 1, focused: 0, grab: .Nothing, drawer: Drawer.new(w), turner: Turner.new(), rite: .None, held: (false, false), super_: (false, false),
         moon: Moon.new(), touched: now_ms(),
         pointer: Pointer { x: w / 2, y: h / 2, left: false, right: false, wheel: 0 },
-        notice: "", notice_at: 0, pressing: false, title_click: 0, born: now_ms(), greeted: false, restored: 0, session_kept: "", reminded: 0, next_frame: 0, drawn: 0, hurry: false, frames: 0, second: 0,
+        notice: "", notice_at: 0, pressing: false, diskless: false, title_click: 0, born: now_ms(), greeted: false, restored: 0, session_kept: "", reminded: 0, next_frame: 0, drawn: 0, hurry: false, frames: 0, second: 0,
     }
     d.os.tune()
     d
@@ -401,6 +403,10 @@ pub fn Desk.frame(mut d: Desk, tide: std.sync.Mutex<Tide>) -> bool needs { Cpu, 
         d.second = now
         d.keep_session()
         if d.greeted { d.remind() }
+        if d.greeted && !d.os.files.disk.present && !d.diskless {
+            d.diskless = true
+            d.os.requests.push(.Remind { text: "No disk to write to. Files last until the power goes off." })
+        }
     }
     let starting = now - d.born < INTRO_MS
     if !starting && !d.greeted {
@@ -537,7 +543,7 @@ priv fn Desk.show_way_in(mut d: Desk) {
     if d.next_id > 1 || d.drawer.open { return }
     let since = (d.os.now - d.restored).to_f32() / 600.0 - 1.0
     if since <= 0.0 { return }
-    let y = d.screen.h - (ease_out(std.f32.min(since, 1.0)) * 44.0).to_i64()
+    let y = d.screen.h - (ease_out(std.f32.min(since, 1.0)) * 32.0).to_i64()
     let x = (d.screen.w - hints_wide(mut d.os, WAY_IN)) / 2
     let _ = hints(mut d.canvas, mut d.os, x, y, WAY_IN)
 }

@@ -36,13 +36,28 @@ pub struct Disk {
 priv fn Disk.find() -> Disk needs { Cpu } {
     Cpu.out8(ATA + 0x206, 2)
     let d = Disk { present: true, engine: 0, queue: [], done: 0, stage: .Rest, since: 0 }
-    let .Some(controller) = find_device(0x8086, [0x7010u32, 0x7111]) else { return d }
-    controller.enable()
-    d.engine = (controller.get(0x20) & 0xfffc).to_u16()
-    let trial: Vec<u8> = Vec.filled(512, 0u8)
-    d.read(FILES_LBA, mut trial)
-    if !d.present { d.present = true; d.engine = 0 }
+    Cpu.out8(ATA + 6, 0xe0)
+    for _ in 0..4u64 { let _ = Cpu.in8(ATA + 0x206) }
+    let status = Cpu.in8(ATA + 7)
+    if status == 0 || status == 0xff { d.present = false; return d }
+    if find_device(0x8086, [0x7010u32, 0x7111]) is .Some(controller) {
+        controller.enable()
+        d.engine = (controller.get(0x20) & 0xfffc).to_u16()
+    }
+    if !d.started_us() && d.engine != 0 {
+        d.present = true
+        d.engine = 0
+        d.present = d.started_us()
+    }
     d
+}
+
+// Whether this is the disk the machine started from. On any other, writing would ruin someone's files.
+priv fn Disk.started_us(mut d: Disk) -> bool needs { Cpu } {
+    let sector: Vec<u8> = Vec.filled(512, 0u8)
+    d.read(0, mut sector)
+    for i in 0..512u64 { if sector[i] != Cpu.peek8(0x7c00 + i) { d.present = false } }
+    d.present
 }
 
 priv fn Disk.settle(mut d: Disk, want: u8, patience: u64) needs { Cpu } {
