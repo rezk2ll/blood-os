@@ -81,7 +81,9 @@ pub fn Browser.marked_text(b: Browser) -> str {
         if piece < m.0.piece || piece > m.1.piece { continue }
         let gap: u32 = 0
         while last < piece { last += 1; gap = std.num.max(gap, b.page.pieces[last].gap) }
-        if out != "" { for _ in 0..gap { out.push("\n") } }
+        let (at, before) = (b.page.pieces[piece].spot, b.page.pieces[piece.saturating_sub(1)].spot)
+        // Cells come out the way a spreadsheet takes them in.
+        if out != "" { if at.table != 0 && at.row == before.row && at.col != before.col && !out.ends_with("\t") { out.push("\t") } else { for _ in 0..gap { out.push("\n") } } }
         let (from, to) = b.marked_in(i, m)
         out.push(letters(b.placed[i].text, from, to))
     }

@@ -28,14 +28,15 @@ priv fn html_of(text: str) -> str {
         if !goes_on {
             if block is .Text { out.push("</p>") }
             if block is .Items { for _ in 0..depth { out.push("</ul>") }; depth = 0 }
-            if block is .Table { out.push("</pre>") }
+            if block is .Table { out.push("</table>") }
             block = .None
         }
         if line == "" { continue }
         if line.starts_with("```") { out.push("<pre>"); block = .Code; continue }
         if table {
-            if !(block is .Table) { out.push("<pre>"); block = .Table }
-            out.push("${escape(line)}\n")
+            let first = !(block is .Table)
+            if first { out.push("<table>"); block = .Table }
+            out.push(row(line, first))
         } else if level > 0 {
             out.push("<h$level>${inline(line[level..].trim())}</h$level>")
         } else if item > 0 {
@@ -53,7 +54,20 @@ priv fn html_of(text: str) -> str {
             out.push(inline(line[quoted..]))
         }
     }
-    if block is .Code | .Table { out.push("</pre>") }
+    if block is .Code { out.push("</pre>") }
+    if block is .Table { out.push("</table>") }
+    out
+}
+
+// The line under the names of the columns holds nothing to read.
+priv fn row(line: str, first: bool) -> str {
+    let bare = true
+    for i in 0..line.len() { if !(line.byte(i) is '|' | '-' | ':' | ' ') { bare = false } }
+    if bare { return "" }
+    let out = "<tr>"
+    let end = if line.len() > 1 && line.ends_with("|") { line.len() - 1 } else { line.len() }
+    let inside = line[1..end].clone()
+    for cell in std.text.split(inside, "|") { out.push("${if first { "<th>" } else { "<td>" }}${inline(cell.trim())}") }
     out
 }
 
@@ -144,6 +158,7 @@ test "markdown becomes a page" {
     assert html_of("# A *b*\n\ntext\nmore\n\n- one\n- two **x**\n  - deep\n\n1. first") == "<h1>A b</h1><p>text more</p><ul><li>one<li>two <b>x</b><ul><li>deep</ul></ul><ul><li>1. first"
     assert inline("a `<b>` [x](/y) ![p](q.png) 2 * 3 \\* <i>") == "a <code>&lt;b&gt;</code> <a href=\"/y\">x</a> <img alt=\"p\" src=\"q.png\"> 2 * 3 * &lt;i&gt;"
     assert html_of("```\na < b\n```\nend") == "<pre>a &lt; b\n</pre><p>end"
+    assert html_of("| a | b |\n|---|:-:|\n| **1** | |\nend") == "<table><tr><th>a<th>b<tr><td><b>1</b><td></table><p>end"
     assert markdown("intro\n# Blood\nis thick").title == "Blood"
 }
 

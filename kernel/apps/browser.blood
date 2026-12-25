@@ -46,6 +46,7 @@ pub struct Browser {
     ahead: Vec<str>
     page: page.Page
     placed: Vec<Placed>
+    bands: Vec<Band>
     shots: Vec<Shot>
     /// The width the page was laid out for, or 0 when it has to be done again.
     wide: i64
@@ -75,7 +76,7 @@ const PICTURES_MOST: u64 = 100000000
 
 pub fn Browser.new(path: str, mut os: Os) -> Browser {
     let b = Browser {
-        address: Entry.new("", 1), typing: true, finding: false, word: Entry.new("", 1), held_line: false, entries: [], focus: -1, held_field: false, menu: .None, marked: .None, marking: false, pressed: (0, 0), aim: "", clicked: 0, found: -1, url: "", past: [], ahead: [], page: page.read(""), placed: [], shots: [],
+        address: Entry.new("", 1), typing: true, finding: false, word: Entry.new("", 1), held_line: false, entries: [], focus: -1, held_field: false, menu: .None, marked: .None, marking: false, pressed: (0, 0), aim: "", clicked: 0, found: -1, url: "", past: [], ahead: [], page: page.read(""), placed: [], bands: [], shots: [],
         wide: 0, tall: 0, scroll: 0.0, target: 0, waiting: 0, loading: [], held: 0, note: "", feed: "", followed: false, badge: 0, edition: 0,
     }
     b.go(path, mut os)
@@ -457,7 +458,7 @@ priv fn Browser.settle(mut b: Browser, from: u64, y: i64, tall: i64) {
 }
 
 // The picture of a piece, noted down the first time it is met.
-priv fn Browser.shot_of(mut b: Browser, address: str) -> u64 {
+pub fn Browser.shot_of(mut b: Browser, address: str) -> u64 {
     let url = try { b.address_of(address)? } catch { _ => "" }
     for i in 0..b.shots.len() { if b.shots[i].url == url { return i } }
     let lost = url == ""
@@ -466,7 +467,7 @@ priv fn Browser.shot_of(mut b: Browser, address: str) -> u64 {
 }
 
 // The room a picture takes: its own size once it is here, what the page says before. Nothing while neither is known.
-priv fn Browser.room_for(b: Browser, shot: u64, asked: (i64, i64), most: i64) -> (i64, i64) {
+pub fn Browser.room_for(b: Browser, shot: u64, asked: (i64, i64), most: i64) -> (i64, i64) {
     let (w, h) = asked
     if b.shots[shot].picture is .Some(p) {
         // The page's height gives way, so that no picture is bent.
@@ -485,23 +486,61 @@ priv fn Browser.lay_out(mut b: Browser, wide: i64, os: Os) {
     b.wide = wide
     b.found = -1
     b.placed.clear()
-    let x: i64 = 24
+    b.bands.clear()
     let y: i64 = 20
+    let count = b.page.pieces.len()
+    let n: u64 = 0
+    while n < count {
+        let table = b.page.pieces[n].spot.table
+        let end = n
+        while end < count && b.page.pieces[end].spot.table == table { end += 1 }
+        let whole: Option<i64> = if table == 0 { .None } else { b.table(n, end, 24, wide - 24, y + 14, os) }
+        y = whole ?? b.flow(n, end, 24, wide - 24, y, false, os)
+        n = end
+    }
+    b.tall = y + 30
+    let moved: i64 = 0
+    if anchor >= 0 {
+        for p in b.placed { if p.piece.to_i64() >= anchor { moved = p.y - was; break } }
+        if b.target == 0 { moved = 0 }
+    } else if fresh && b.page.main > 0 {
+        // Menus stay a scroll away, above what the page is about.
+        for p in b.placed { if p.piece >= b.page.main { moved = p.y - 16; break } }
+        if moved < 200 { moved = 0 }
+    }
+    b.target += moved
+    b.scroll += moved.to_f32()
+}
+
+/// The font, size and color of a piece.
+pub fn Browser.look_of(b: Browser, n: u64) -> (u64, u64, u32) {
+    let (bold, mono) = (b.page.pieces[n].bold || b.page.pieces[n].spot.top, b.page.pieces[n].mono)
+    match b.page.pieces[n].head {
+        1 => (HEAVY, 40u64, BLOOD)
+        2 => (HEAVY, 28u64, BONE)
+        3 => (BOLD, 17u64, BONE)
+        _ => (if bold { BOLD } else { MONO }, 14u64, if b.page.pieces[n].link != "" { WET } else if bold { BONE } else if mono { MUTED } else { TEXT })
+    }
+}
+
+/// Sets the pieces `from` to `to` between two edges, line after line. Returns where the last line ends. A cell starts at its very top.
+pub fn Browser.flow(mut b: Browser, from: u64, to: u64, edge: i64, right: i64, top: i64, cell: bool, os: Os) -> i64 {
+    let x = edge
+    let y = top
     let tall: i64 = 0
-    let line: u64 = 0
-    for n in 0..b.page.pieces.len() {
-        let (indent, head, bold, mono, gap) = (b.page.pieces[n].indent, b.page.pieces[n].head, b.page.pieces[n].bold, b.page.pieces[n].mono, b.page.pieces[n].gap)
+    let line = b.placed.len()
+    for n in from..to {
+        let indent = b.page.pieces[n].indent
+        let gap = if cell && n == from { 0 } else { b.page.pieces[n].gap }
         let link = b.page.pieces[n].link.clone()
         let text = b.page.pieces[n].text.clone()
         let picture = b.page.pieces[n].picture.clone()
-        let left = 24 + indent.to_i64() * 22
-        let (font, size, color) = match head {
-            1 => (HEAVY, 40u64, BLOOD)
-            2 => (HEAVY, 28u64, BONE)
-            3 => (BOLD, 17u64, BONE)
-            _ => (if bold { BOLD } else { MONO }, 14u64, if link != "" { WET } else if bold { BONE } else if mono { MUTED } else { TEXT })
-        }
+        let left = edge + indent.to_i64() * 22
+        let (font, size, color) = b.look_of(n)
         let high = size.to_i64() * 3 / 2
+        // Cells whose table found no room for its columns follow each other like words.
+        if !cell && n > from && gap == 0 && b.page.pieces[n].spot != b.page.pieces[n - 1].spot { x += 12 }
+        if cell && n == from { x = left }
         if gap > 0 {
             b.settle(line, y, tall)
             line = b.placed.len()
@@ -511,8 +550,8 @@ priv fn Browser.lay_out(mut b: Browser, wide: i64, os: Os) {
         }
         let field = b.page.pieces[n].field
         if field >= 0 {
-            let (w, h) = b.field_size(field.to_u64(), wide - 24 - left, os)
-            if x + w > wide - 24 && x > left {
+            let (w, h) = b.field_size(field.to_u64(), right - left, os)
+            if x + w > right && x > left {
                 b.settle(line, y, tall)
                 line = b.placed.len()
                 y += tall
@@ -527,8 +566,8 @@ priv fn Browser.lay_out(mut b: Browser, wide: i64, os: Os) {
         if picture != "" {
             let shot = b.shot_of(picture)
             let asked = b.page.pieces[n].size
-            let (w, h) = b.room_for(shot, asked, wide - 24 - left)
-            if h > 0 && x + w > wide - 24 && x > left {
+            let (w, h) = b.room_for(shot, asked, right - left)
+            if h > 0 && x + w > right && x > left {
                 b.settle(line, y, tall)
                 line = b.placed.len()
                 y += tall
@@ -554,8 +593,23 @@ priv fn Browser.lay_out(mut b: Browser, wide: i64, os: Os) {
         for w in std.text.split(text, " ") {
             let room = os.type_.reach(font, size, w)
             if !first { if x > left { run.push(" "); along += blank; x = from + std.f32.ceil(along).to_i64() } }
+            let glued = first && w != ""
             first = false
-            if from.to_f32() + along + room > (wide - 24).to_f32() && x > left {
+            if from.to_f32() + along + room > right.to_f32() && x > left {
+                let start = if glued { b.torn(line, left, os) } else { b.placed.len() }
+                if start < b.placed.len() {
+                    b.settle(line, y, tall)
+                    y += tall
+                    line = start
+                    tall = high
+                    let by = b.placed[start].x - left
+                    for i in start..b.placed.len() { b.placed[i].x -= by }
+                    from -= by
+                    along = room
+                    run.push(w)
+                    x = from + std.f32.ceil(along).to_i64()
+                    continue
+                }
                 let count = pen.runes(run).len()
                 b.placed.push(Placed { x: from, y, w: x - from, h: high, size, font, color, text: std.mem.replace(mut run, ""), link: link.clone(), shot: -1, field: -1, piece: n, letter })
                 letter += count
@@ -574,18 +628,30 @@ priv fn Browser.lay_out(mut b: Browser, wide: i64, os: Os) {
         if run != "" { b.placed.push(Placed { x: from, y, w: x - from, h: high, size, font, color, text: run, link, shot: -1, field: -1, piece: n, letter }) }
     }
     b.settle(line, y, tall)
-    b.tall = y + tall + 30
-    let moved: i64 = 0
-    if anchor >= 0 {
-        for p in b.placed { if p.piece.to_i64() >= anchor { moved = p.y - was; break } }
-        if b.target == 0 { moved = 0 }
-    } else if fresh && b.page.main > 0 {
-        // Menus stay a scroll away, above what the page is about.
-        for p in b.placed { if p.piece >= b.page.main { moved = p.y - 16; break } }
-        if moved < 200 { moved = 0 }
+    y + tall
+}
+
+// A word can change its style halfway, which is no place to break it. Tells where in `placed` the word starts that the
+// line since `line` ends in, or the end when it ends between words or is nothing but that word.
+priv fn Browser.torn(mut b: Browser, line: u64, left: i64, os: Os) -> u64 {
+    let count = b.placed.len()
+    let i = count
+    while i > line {
+        let text = b.placed[i - 1].text.clone()
+        if text == "" || text.ends_with(" ") { break }
+        i -= 1
+        let cut = text.rfind(" ") ?? continue
+        let end = b.placed[i].clone()
+        end.text = text[cut + 1..].clone()
+        end.letter += pen.runes(text[..cut + 1]).len()
+        end.w = os.type_.width(end.font, end.size, end.text)
+        b.placed[i].text = text[..cut + 1].clone()
+        b.placed[i].w -= end.w
+        end.x += b.placed[i].w
+        try { b.placed.insert(i + 1, move end)? } catch { _ => return count }
+        return i + 1
     }
-    b.target += moved
-    b.scroll += moved.to_f32()
+    if i < count && b.placed[i].x > left { i } else { count }
 }
 
 // The picture at the size it is shown in, kept until that size changes.
@@ -602,6 +668,7 @@ priv fn Browser.draw(mut b: Browser, mut c: draw.Canvas, mut os: Os) {
     c.clip_to(draw.rect(0, TOP, c.w, c.h - TOP))
     let up = TOP - b.scroll.to_i64()
     let hung = draw.rect(0, 0, 0, 0)
+    for l in b.bands { if l.y + up < c.h && l.y + l.h + up > TOP { c.fill(draw.rect(l.x, l.y + up, l.w, l.h), l.color) } }
     for i in 0..b.placed.len() {
         let (x, y, w, h) = (b.placed[i].x, b.placed[i].y + up, b.placed[i].w, b.placed[i].h)
         if y > c.h || y + h < TOP { continue }

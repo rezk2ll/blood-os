@@ -1,0 +1,102 @@
+namespace page
+
+/// The cell of a table a piece stands in. `table` is 0 outside of tables; `wide` and `high` are the columns and rows it covers.
+@derive(Copy, Eq)
+pub struct Spot { table: u32, row: u32, col: u32, wide: u32, high: u32, top: bool }
+
+const NOWHERE: Spot = Spot { table: 0, row: 0, col: 0, wide: 1, high: 1, top: false }
+const MOST_COLUMNS: u32 = 64
+
+/// The table being read. `held` counts for each column the rows that cells from above still cover.
+priv struct Grid { open: bool, count: u32, row: u32, col: u32, held: Vec<u32>, spot: Spot }
+
+pub fn Grid.new() -> Grid { Grid { open: false, count: 0, row: 0, col: 0, held: [], spot: NOWHERE } }
+
+// Many pages set their columns with tables. One that names its columns, and holds nothing but text, is about what is in it.
+priv fn is_data(inside: [u8]) -> bool {
+    for word in ["<table", "<form", "<input", "<select", "<textarea"] { if seek(inside, word, 0) < inside.len { return false } }
+    let at: u64 = 0
+    loop {
+        at = seek(inside, "<th", at)
+        if at + 3 >= inside.len { return false }
+        if inside[at + 3] == '>' || is_space(inside[at + 3]) { return true }
+        at += 3
+    }
+}
+
+pub fn Reader.open_table(mut r: Reader) {
+    r.turn(2)
+    r.cell = false
+    r.grid.open = true
+    r.grid.count += 1
+    r.grid.row = 0
+    r.grid.col = 0
+    r.grid.held.clear()
+    r.grid.spot = NOWHERE
+}
+
+priv fn Reader.open_row(mut r: Reader) {
+    for i in 0..r.grid.held.len() { r.grid.held[i] = r.grid.held[i].saturating_sub(1) }
+    r.grid.row += 1
+    r.grid.col = 0
+}
+
+priv fn Reader.open_cell(mut r: Reader, top: bool, rest: [u8]) {
+    r.flush()
+    if r.grid.row == 0 { r.open_row() }
+    if r.grid.col > 0 { r.gap = 0 }
+    while r.grid.col.to_u64() < r.grid.held.len() && r.grid.held[r.grid.col.to_u64()] > 0 { r.grid.col += 1 }
+    let wide = std.num.clamp(pixels(attribute(rest, "colspan")), 1, MOST_COLUMNS.to_i64()).to_u32()
+    let high = std.num.clamp(pixels(attribute(rest, "rowspan")), 1, 1000).to_u32()
+    r.grid.spot = Spot { table: r.grid.count, row: r.grid.row, col: r.grid.col, wide, high, top }
+    for k in r.grid.col..std.num.min(r.grid.col + wide, MOST_COLUMNS) {
+        while r.grid.held.len() <= k.to_u64() { r.grid.held.push(0) }
+        r.grid.held[k.to_u64()] = high
+    }
+    r.grid.col += wide
+    r.space = false
+    r.fresh = true
+    r.cell = true
+}
+
+/// Takes in a tag that builds the open table. False for any other tag.
+pub fn Reader.table_tag(mut r: Reader, name: str, closing: bool, rest: [u8]) -> bool {
+    match name {
+        "table" => {
+            if !closing { return false }
+            r.turn(2)
+            r.grid.open = false
+            r.grid.spot = NOWHERE
+            r.cell = false
+        }
+        "tr" => { r.turn(1); if !closing { r.open_row() } }
+        "td" | "th" => if closing { r.flush(); r.cell = false } else { r.open_cell(name == "th", rest) }
+        "thead" | "tbody" | "tfoot" => {}
+        _ => return false
+    }
+    true
+}
+
+priv fn cells(html: str) -> str {
+    let out = ""
+    for p in read(html).pieces {
+        let s = p.spot
+        out.push(if s.table == 0 { "${p.text};" } else { "${s.row}.${s.col}${if s.wide > 1 { "w${s.wide}" } else { "" }}${if s.high > 1 { "h${s.high}" } else { "" }}${if s.top { "!" } else { "" }} ${p.text};" })
+    }
+    out
+}
+
+test "a table that names its columns keeps them" {
+    assert cells("a<table><caption>c</caption><tr><th>x<th>y</tr><tr><td><p>1</p></td><td>2</td></tr></table>b") == "a;c;1.0! x;1.1! y;2.0 1;2.1 2;b;"
+    assert cells("<table><tr><td>1<td>2</table>") == "1 2;"
+    assert cells("<table><thead><tr><td>1</table>") == "1;"
+}
+
+test "cells cover rows and columns" {
+    assert cells("<table><tr><th rowspan=2>a<th colspan=2>b<tr><td>c<td>d<tr><td>e<td>f</table>") == "1.0h2! a;1.1w2! b;2.1 c;2.2 d;3.0 e;3.1 f;"
+    assert cells("<table><tr><th rowspan=99999999 colspan=99999>a<th>b<tr><td>c</table>") == "1.0w64h1000! a;1.64! b;2.64 c;"
+}
+
+test "tables inside tables hold no columns" {
+    assert cells("<table><tr><th>a<td><table><tr><th>b<td>c</table></table>") == "a;1.0! b;1.1 c;"
+}

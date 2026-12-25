@@ -1,0 +1,147 @@
+namespace kernel
+
+/// Ground or a line of a table, under what is written in it.
+@derive(Copy)
+pub struct Band { x: i64, y: i64, w: i64, h: i64, color: u32 }
+
+/// A cell: its pieces, and the width it takes on one line and at the very least.
+@derive(Copy)
+priv struct Cell { from: u64, to: u64, spot: page.Spot, most: i64, least: i64 }
+
+/// A cell that reaches into rows below: its last row, where it ends, and the columns it covers.
+@derive(Copy)
+priv struct Reach { row: u32, bottom: i64, from: u64, to: u64 }
+
+const BETWEEN: i64 = 22
+const ROW_PAD: i64 = 5
+const COLUMNS_MOST: u64 = 40
+
+// Numbers read best with their last digits below each other.
+priv fn is_number(text: str) -> bool {
+    let digits = false
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c >= '0' && c <= '9' { digits = true }
+        if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' { return false }
+    }
+    digits
+}
+
+priv fn Browser.measure(mut b: Browser, from: u64, to: u64, spot: page.Spot, os: Os) -> Cell {
+    let (most, least, line) = (0i64, 0i64, 0i64)
+    let (word, last) = (0i64, 0i64)
+    for n in from..to {
+        if n > from && b.page.pieces[n].gap > 0 { most = std.num.max(most, line); line = 0 }
+        let indent = b.page.pieces[n].indent.to_i64() * 22
+        if line == 0 { line = indent }
+        let picture = b.page.pieces[n].picture.clone()
+        if picture != "" {
+            let shot = b.shot_of(picture)
+            let asked = b.page.pieces[n].size
+            let (w, h) = b.room_for(shot, asked, 400)
+            if h > 0 { line += w + 8; least = std.num.max(least, std.num.min(w + indent, 160)); continue }
+        }
+        let text = b.page.pieces[n].text.clone()
+        let look = b.look_of(n)
+        // A word that goes on from the piece before stays in one part.
+        if n > from && b.page.pieces[n].gap > 0 { word = 0 }
+        for w in std.text.split(text, " ") {
+            word += os.type_.width(look.0, look.1, w)
+            least = std.num.max(least, word + indent)
+            last = word
+            word = 0
+        }
+        word = last
+        line += os.type_.width(look.0, look.1, text) + 1
+    }
+    Cell { from, to, spot, most: std.num.max(most, line), least }
+}
+
+/// Lays out the table made of the pieces `from` to `to`. Returns where it ends, or none when its columns do not fit.
+pub fn Browser.table(mut b: Browser, from: u64, to: u64, left: i64, right: i64, top: i64, os: Os) -> Option<i64> {
+    let cells: Vec<Cell> = []
+    let count: u64 = 0
+    let n = from
+    while n < to {
+        let spot = b.page.pieces[n].spot
+        let end = n
+        while end < to && b.page.pieces[end].spot == spot { end += 1 }
+        count = std.num.max(count, (spot.col + spot.wide).to_u64())
+        if count > COLUMNS_MOST { return .None }
+        cells.push(b.measure(n, end, spot, os))
+        n = end
+    }
+    let most = Vec.filled(count, 0i64)
+    let least = Vec.filled(count, 0i64)
+    let numbers = Vec.filled(count, 0i64)
+    for c in cells {
+        let k = c.spot.col.to_u64()
+        if !c.spot.top { numbers[k] += if c.to == c.from + 1 && is_number(b.page.pieces[c.from].text) { 1 } else { -1 } }
+        if c.spot.wide > 1 { continue }
+        most[k] = std.num.max(most[k], c.most)
+        least[k] = std.num.max(least[k], c.least)
+    }
+    for c in cells {
+        if c.spot.wide == 1 { continue }
+        let (k, last) = (c.spot.col.to_u64(), (c.spot.col + c.spot.wide - 1).to_u64())
+        let room = (c.spot.wide - 1).to_i64() * BETWEEN
+        let slim = room
+        for i in k..last + 1 { room += most[i]; slim += least[i] }
+        if c.most > room { most[last] += c.most - room }
+        if c.least > slim { least[last] += c.least - slim }
+    }
+    let avail = right - left - BETWEEN * count.to_i64()
+    let (all, tight) = (0i64, 0i64)
+    for i in 0..count { most[i] = std.num.max(most[i], least[i]); all += most[i]; tight += least[i] }
+    if tight > avail { return .None }
+    if all > avail { for i in 0..count { most[i] = least[i] + (most[i] - least[i]) * (avail - tight) / (all - tight) } }
+    let at: Vec<i64> = []
+    let x = left + BETWEEN / 2
+    for i in 0..count { at.push(x); x += most[i] + BETWEEN }
+    let y = top + ROW_PAD
+    let reaches: Vec<Reach> = []
+    let i: u64 = 0
+    while i < cells.len() {
+        let row = cells[i].spot.row
+        let bottom = y
+        let heads = true
+        while i < cells.len() && cells[i].spot.row == row {
+            let c = cells[i]
+            let (k, last) = (c.spot.col.to_u64(), (c.spot.col + c.spot.wide - 1).to_u64())
+            let first = b.placed.len()
+            let edge = at[last] + most[last]
+            let end = b.flow(c.from, c.to, at[k], edge, y, true, os)
+            if c.spot.wide == 1 && numbers[k] > 0 { b.push_right(first, edge) }
+            if !c.spot.top { heads = false }
+            if c.spot.high > 1 { reaches.push(Reach { row: row + c.spot.high - 1, bottom: end, from: k, to: last }) } else { bottom = std.num.max(bottom, end) }
+            i += 1
+        }
+        let next = if i < cells.len() { cells[i].spot.row } else { row + 100000 }
+        for r in reaches { if r.row < next { bottom = std.num.max(bottom, r.bottom) } }
+        if heads { b.bands.push(Band { x: left, y: y - ROW_PAD, w: x - left - BETWEEN / 2, h: bottom - y + ROW_PAD * 2, color: PANEL }) }
+        // The line under a row leaves out the cells that go on below it.
+        let start = left
+        for k in 0..count {
+            let held = false
+            for r in reaches { if r.row >= next && r.from <= k && r.to >= k { held = true } }
+            let edge = at[k] + most[k] + BETWEEN / 2
+            if !held { b.bands.push(Band { x: start, y: bottom + ROW_PAD, w: edge - start, h: 1, color: if heads { DRIED } else { EDGE } }) }
+            start = edge
+        }
+        y = bottom + ROW_PAD * 2 + 1
+    }
+    .Some(y - ROW_PAD)
+}
+
+// Moves every line placed since `first` against the right edge.
+priv fn Browser.push_right(mut b: Browser, first: u64, edge: i64) {
+    let i = first
+    while i < b.placed.len() {
+        let floor = b.placed[i].y + b.placed[i].h
+        let end = i
+        let far: i64 = 0
+        while end < b.placed.len() && b.placed[end].y + b.placed[end].h == floor { far = std.num.max(far, b.placed[end].x + b.placed[end].w); end += 1 }
+        for k in i..end { b.placed[k].x += edge - far }
+        i = end
+    }
+}

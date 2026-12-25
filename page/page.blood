@@ -18,6 +18,7 @@ pub struct Piece {
     size: (i64, i64)
     /// Which of the page's fields stands here, or -1.
     field: i64
+    spot: Spot
 }
 
 /// `main` is the piece its real content starts at, past the menus. `feed` is where the site tells its news, or empty.
@@ -28,7 +29,7 @@ priv fn blank() -> Page { Page { title: "", pieces: [], main: 0, forms: [], fiel
 /// A page that is nothing but a picture.
 pub fn picture(address: str) -> Page {
     let p = blank()
-    p.pieces.push(Piece { text: "", link: "", bold: false, mono: false, head: 0, gap: 0, indent: 0, picture: address.clone(), size: (0, 0), field: -1 })
+    p.pieces.push(Piece { text: "", link: "", bold: false, mono: false, head: 0, gap: 0, indent: 0, picture: address.clone(), size: (0, 0), field: -1, spot: NOWHERE })
     p
 }
 
@@ -54,19 +55,20 @@ pub struct Reader {
     /// Where the article that is open starts, and whether the page's big title went by.
     article: Option<u64>
     titled: bool
+    grid: Grid
 }
 
 pub fn plain(text: str) -> Page {
     let p = blank()
     for line in std.text.split(text, "\n") {
         if p.pieces.len() == MOST_PIECES { break }
-        p.pieces.push(Piece { text: line.clone(), link: "", bold: false, mono: true, head: 0, gap: 1, indent: 0, picture: "", size: (0, 0), field: -1 })
+        p.pieces.push(Piece { text: line.clone(), link: "", bold: false, mono: true, head: 0, gap: 1, indent: 0, picture: "", size: (0, 0), field: -1, spot: NOWHERE })
     }
     p
 }
 
 pub fn read(html: [u8]) -> Page {
-    let r = Reader { page: blank(), text: [], link: "", bold: false, mono: false, pre: false, head: 0, gap: 0, indent: 0, space: false, fresh: true, cell: false, form: .None, article: .None, titled: false }
+    let r = Reader { page: blank(), text: [], link: "", bold: false, mono: false, pre: false, head: 0, gap: 0, indent: 0, space: false, fresh: true, cell: false, form: .None, article: .None, titled: false, grid: Grid.new() }
     let i: u64 = 0
     while i < html.len() && r.page.pieces.len() < MOST_PIECES {
         let c = html[i]
@@ -123,7 +125,7 @@ pub fn Reader.flush(mut r: Reader) {
 }
 
 pub fn Reader.push(mut r: Reader, text: str, picture: str, size: (i64, i64)) {
-    r.page.pieces.push(Piece { text: text.clone(), link: r.link.clone(), bold: r.bold, mono: r.mono || r.pre, head: r.head, gap: r.gap, indent: r.indent, picture: picture.clone(), size, field: -1 })
+    r.page.pieces.push(Piece { text: text.clone(), link: r.link.clone(), bold: r.bold, mono: r.mono || r.pre, head: r.head, gap: r.gap, indent: r.indent, picture: picture.clone(), size, field: -1, spot: r.grid.spot })
     r.gap = 0
 }
 
@@ -181,6 +183,9 @@ pub fn Reader.tag(mut r: Reader, b: [u8], from: u64) -> u64 {
     if !closing && (name is "div" | "span" | "nav" | "ul" | "section" | "aside" | "table" | "dialog") && conceals(rest) {
         if close_of(b, name, after) is .Some(past) { r.unseen(b[after..past]); return past }
     }
+    if !closing && name == "table" {
+        if close_of(b, name, after) is .Some(past) { if is_data(b[after..past]) { r.open_table(); return after } }
+    }
     r.style(name, closing, rest)
     after
 }
@@ -228,6 +233,7 @@ pub fn Reader.style(mut r: Reader, name: str, closing: bool, rest: [u8]) {
     }
     if name == "link" && r.page.feed == "" && attribute(rest, "type").lower() is "application/rss+xml" | "application/atom+xml" { r.page.feed = attribute(rest, "href") }
     if name == "form" { r.open_form(closing, rest) }
+    if r.grid.open && r.table_tag(name, closing, rest) { return }
     if r.cell && (name is "div" | "p" | "table" | "form" | "center") { return }
     match name {
         "input" => r.input(rest)
