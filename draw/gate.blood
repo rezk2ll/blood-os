@@ -11,10 +11,16 @@ pub fn Gate.new() -> Gate { Gate { open: 0.0, light: Light.new() } }
 
 /// Draws `beyond` where the gate is open, over the picture that is there. `px` is whole rows of a
 /// picture as large as `beyond`, from row `top` on. `turn` makes the lip move.
-@overflow(wrap)
 pub fn Gate.show_band(g: Gate, mut px: [u32], beyond: Canvas, top: u64, turn: f32) {
-    let w = beyond.w.to_u64()
-    let (cx, cy) = (beyond.w.to_f32() * 0.5, beyond.h.to_f32() * 0.5)
+    let from = top * beyond.w.to_u64()
+    g.show_rows(mut px, beyond.px.view_of()[from..from + px.len()], beyond.w, beyond.h, top, turn)
+}
+
+/// The same for who only has those rows of `beyond`, a picture of `wide` by `high`.
+@overflow(wrap)
+pub fn Gate.show_rows(g: Gate, mut px: [u32], beyond: [u32], wide: i64, high: i64, top: u64, turn: f32) {
+    let w = wide.to_u64()
+    let (cx, cy) = (wide.to_f32() * 0.5, high.to_f32() * 0.5)
     // It opens slowly and then comes at you, the way a hole does that you fall into.
     let far = std.f32.sqrt(cx * cx + cy * cy)
     let radius = far * 1.25 * (g.open * 0.22 + 0.78 * g.open * g.open * g.open)
@@ -34,7 +40,7 @@ pub fn Gate.show_band(g: Gate, mut px: [u32], beyond: Canvas, top: u64, turn: f3
             let at = row * w + col
             if off < 0.0 {
                 let deep = std.f32.min(0.0 - off / lip, 1.0)
-                px[at] = mix(0x080103, beyond.px[(top + row) * w + col], (56.0 + 200.0 * deep * (2.0 - deep)).to_u32())
+                px[at] = mix(0x080103, beyond[at], (56.0 + 200.0 * deep * (2.0 - deep)).to_u32())
             } else if off < lip {
                 let across = off / lip * 2.0 - 1.0
                 // Creases run across the lip, more of them the wider it is stretched.

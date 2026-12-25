@@ -18,5 +18,7 @@ pub fn heart_show(at: u64, beat: f32, yaw: f32, pitch: f32, mut out: [u32]) {
     let (w, h) = (v.canvas.w.to_f32(), v.canvas.h.to_f32())
     let size = std.f32.min(w * 0.5, h * 0.42)
     v.studio.show(mut v.canvas, v.solid, draw.Posture { x: w * 0.5, y: h * 0.5 + size * 0.14, size, yaw, pitch }, |x, y, z| squeeze.moves(y))
-    for_page(v.canvas.px, mut out)
+    if !fits(v.canvas.w, v.canvas.h, 0, out) { return }
+    for i in 0..out.len() { out[i] = v.canvas.px[i] }
+    for_page(mut out)
 }

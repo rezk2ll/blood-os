@@ -4,10 +4,9 @@ const INK: u32 = 0x090909
 const BEADS: u64 = 2048
 const HEAVY: u64 = 0
 
-/// The liquid on a page, and the picture it makes.
+/// The liquid on a page.
 struct Ink {
     pool: pool.Pool
-    canvas: draw.Canvas
     hand: pool.Hand
     word: str
     /// The mould to use once the present one is gone.
@@ -25,7 +24,7 @@ pub fn ink_open(w: i32, h: i32, font: [u8]) -> u64 {
     ]
     let type_ = draw.Type.new()
     try { let _ = type_.add(draw.Font.parse(font.to_vec())?) } catch { draw.BadFont { .. } => { return 0 } }
-    let ink = Ink { pool: pool.Pool.new(w, h, move bodies, BEADS, INK), canvas: draw.Canvas.new(w, h, INK), hand: pool.Hand.away(), word: "", next: .None, type_: move type_ }
+    let ink = Ink { pool: pool.Pool.new(w, h, move bodies, BEADS, INK), hand: pool.Hand.away(), word: "", next: .None, type_: move type_ }
     let face = draw.Canvas.new(pool.WIDE.to_i64(), ink.pool.flow.high.to_i64(), 0)
     face.disc(face.w.to_f32() * 0.5, face.h.to_f32() * 0.5, 150.0, 0xffffff, 256)
     ink.pool.flow.place(pool.spots(face, BEADS))
@@ -34,6 +33,14 @@ pub fn ink_open(w: i32, h: i32, font: [u8]) -> u64 {
 
 @export("ink_close")
 pub fn ink_close(at: u64) { let _ = std.hot.try_box_drop<Ink>(at) }
+
+/// Goes on at another size of the same shape.
+@export("ink_size")
+pub fn ink_size(at: u64, w: i32, h: i32) {
+    let .Some(ink) = std.hot.try_box_take<Ink>(at) else { return }
+    defer { std.hot.box_put<Ink>(at, move ink) }
+    ink.pool.resize(w.to_i64(), h.to_i64(), INK)
+}
 
 /// Draws the liquid together into a word, or into lines of them. An empty one lets it go.
 @export("ink_spell")
@@ -92,20 +99,28 @@ pub fn ink_step(at: u64) {
     ink.hand.dy = 0.0
 }
 
+/// Draws the rows from `top` on, as many as `out` holds. Several that were told the same things can
+/// each draw a part of one picture.
 @export("ink_show")
-pub fn ink_show(at: u64, mut out: [u32]) {
+pub fn ink_show(at: u64, top: i32, mut out: [u32]) {
     let .Some(ink) = std.hot.try_box_take<Ink>(at) else { return }
     defer { std.hot.box_put<Ink>(at, move ink) }
-    ink.pool.show(mut ink.canvas)
-    for_page(ink.canvas.px, mut out)
+    if !fits(ink.pool.w, ink.pool.h, top, out) { return }
+    ink.pool.show_band(mut out, top.to_u64())
+    for_page(mut out)
 }
 
-/// Turns pixels around the way a page wants them. Leaves `out` alone if it is too small.
+/// Whether these are whole rows of a picture of `w` by `h`.
+fn fits(w: i64, h: i64, top: i32, out: [u32]) -> bool {
+    let long = out.len().to_i64()
+    top >= 0 && long % w == 0 && top.to_i64() + long / w <= h
+}
+
+/// Turns pixels around the way a page wants them.
 @overflow(wrap)
-fn for_page(px: Vec<u32>, mut out: [u32]) {
-    if out.len() < px.len() { return }
-    for i in 0..px.len() {
-        let c = px[i]
+fn for_page(mut out: [u32]) {
+    for i in 0..out.len() {
+        let c = out[i]
         out[i] = 0xff000000 | (c & 0xff) << 16 | (c & 0xff00) | (c >> 16 & 0xff)
     }
 }

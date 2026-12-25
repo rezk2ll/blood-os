@@ -15,6 +15,8 @@ pub struct Artery {
     corners: Vec<f32>
     w: i64
     h: i64
+    /// Draws every row, however large the canvas is.
+    fine: bool
 }
 
 /// Where the swimmer is: how far along, how far off the middle, how much it leans, and how far the
@@ -91,7 +93,7 @@ priv fn knit(u: f32, v: f32, wide: u32, high: u32, seed: u32) -> f32 {
 }
 
 pub fn Artery.new() -> Artery {
-    let a = Artery { wall: Vec.filled((SPOTS + 1) * ROW, 0i32), ramp: Vec.with_capacity(RAMP), corners: [], w: 0, h: 0 }
+    let a = Artery { wall: Vec.filled((SPOTS + 1) * ROW, 0i32), ramp: Vec.with_capacity(RAMP), corners: [], w: 0, h: 0, fine: false }
     for i in 0..RAMP { a.ramp.push(tone(i.to_f32() / (RAMP - 1).to_f32())) }
     let high: Vec<f32> = Vec.with_capacity(SPOTS * SPOTS)
     let pale: Vec<f32> = Vec.with_capacity(SPOTS * SPOTS)
@@ -151,7 +153,7 @@ pub fn Artery.fit(mut a: Artery, w: i64, h: i64) {
 // How many corners a row has, rounded up to what eight at a time need.
 priv fn Artery.across(a: Artery) -> u64 { (a.w.to_u64() / TILE_W + 2 + 7) / 8 * 8 }
 
-priv fn Artery.skips(a: Artery) -> bool { (a.w * a.h).to_u64() > LARGE }
+priv fn Artery.skips(a: Artery) -> bool { !a.fine && (a.w * a.h).to_u64() > LARGE }
 
 // A distance as the top byte of a pixel has it, finer up close.
 priv fn deep(z: f32) -> u32 { (std.f32.sqrt(std.f32.clamp(z / FURTHEST, 0.0, 1.0)) * 255.0).to_u32() }
@@ -238,6 +240,19 @@ pub fn Artery.show(mut a: Artery, mut c: Canvas, s: Swim, cells: Cells, stream: 
     let all = c.px.slice_mut(0, c.px.len())
     a.show_band(mut all, 0, look)
     for cell in stream { cells.show_band(mut all, 0, a, s, cell) }
+}
+
+/// Only the rows from `top` on, as many as `px` holds, for a picture that several draw together.
+pub fn Artery.show_rows(mut a: Artery, mut px: [u32], top: u64, s: Swim, cells: Cells, stream: Vec<Cell>) {
+    let rows = px.len() / a.w.to_u64()
+    if rows == 0 || top + rows > a.h.to_u64() { return }
+    let look = Gaze.of(a, s)
+    let line = a.across() * SEEN
+    let first = top / TILE_H
+    let corners = a.corners.slice_mut(first * line, ((top + rows - 1) / TILE_H + 2) * line)
+    look.probe(mut corners, first)
+    a.show_band(mut px, top, look)
+    for cell in stream { cells.show_band(mut px, top, a, s, cell) }
 }
 
 /// The same with every core at work.

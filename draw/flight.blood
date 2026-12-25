@@ -61,12 +61,26 @@ pub fn Flight.show(mut f: Flight, mut c: Canvas, shake: f32, wide: bool) needs {
     f.artery.fit(c.w, c.h)
     let s = f.swim
     s.lean += shake
+    let ahead = f.ahead()
+    if wide { f.artery.show_wide(mut c, s, f.cells, ahead) } else { f.artery.show(mut c, s, f.cells, ahead) }
+}
+
+/// Draws the rows from `top` on of a picture of `w` by `h`, all of them sharp.
+pub fn Flight.show_rows(mut f: Flight, mut px: [u32], w: i64, h: i64, top: u64) {
+    f.artery.fine = true
+    f.artery.fit(w, h)
+    f.artery.show_rows(mut px, top, f.swim, f.cells, f.ahead())
+}
+
+// What is still in front of the eye, the furthest first.
+priv fn Flight.ahead(f: Flight) -> Vec<Cell> {
+    let s = f.swim
     let order: Vec<(u64, u64)> = []
     for i in 0..f.stream.len() { if f.stream[i].along > s.along { order.push((((f.stream[i].along - s.along) * 1000.0).to_u64(), i)) } }
     order.sort()
     let ahead: Vec<Cell> = []
     for i in 0..order.len() { ahead.push(f.stream[order[order.len() - 1 - i].1]) }
-    if wide { f.artery.show_wide(mut c, s, f.cells, ahead) } else { f.artery.show(mut c, s, f.cells, ahead) }
+    ahead
 }
 
 /// Drifts on without anybody steering. It looks a little toward `eye`, which goes from -1 to 1 both

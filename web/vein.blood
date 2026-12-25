@@ -3,21 +3,30 @@ namespace web
 /// The way down the artery, as seen through a ring that opens.
 struct Vein {
     flight: draw.Flight
-    canvas: draw.Canvas
     gate: draw.Gate
-    /// The ring on black and on white. What differs between them is see-through.
-    black: draw.Canvas
-    white: draw.Canvas
+    w: i64
+    h: i64
+    /// The artery, and the ring on black. The one on white goes straight to the page.
+    beyond: Vec<u32>
+    black: Vec<u32>
 }
 
 @export("vein_open")
 pub fn vein_open(w: i32, h: i32) -> u64 {
-    let (w, h) = (w.to_i64(), h.to_i64())
-    std.hot.box_new<Vein>(Vein { flight: draw.Flight.new(0), canvas: draw.Canvas.new(w, h, INK), gate: draw.Gate.new(), black: draw.Canvas.new(w, h, 0), white: draw.Canvas.new(w, h, 0) })
+    std.hot.box_new<Vein>(Vein { flight: draw.Flight.new(0), gate: draw.Gate.new(), w: w.to_i64(), h: h.to_i64(), beyond: [], black: [] })
 }
 
 @export("vein_close")
 pub fn vein_close(at: u64) { let _ = std.hot.try_box_drop<Vein>(at) }
+
+/// Goes on at another size, from the same place.
+@export("vein_size")
+pub fn vein_size(at: u64, w: i32, h: i32) {
+    let .Some(v) = std.hot.try_box_take<Vein>(at) else { return }
+    defer { std.hot.box_put<Vein>(at, move v) }
+    v.w = w.to_i64()
+    v.h = h.to_i64()
+}
 
 /// Swims on to `now`, in milliseconds. The pointer is at `x` and `y`, from -1 to 1, and `rush` is how
 /// much faster than by itself.
@@ -37,30 +46,40 @@ pub fn vein_jump(at: u64) {
     v.flight.beat = 0.0
 }
 
-/// Draws the artery through a ring this far `open`, from 0 to 1. Outside of it the picture is clear.
+/// Draws the artery through a ring this far `open`, from 0 to 1, and only the rows from `top` on, as
+/// many as `out` holds. Outside of the ring the picture is clear.
 @export("vein_show")
-pub fn vein_show(at: u64, open: f32, turn: f32, mut out: [u32]) {
+pub fn vein_show(at: u64, open: f32, turn: f32, top: i32, mut out: [u32]) {
     let .Some(v) = std.hot.try_box_take<Vein>(at) else { return }
     defer { std.hot.box_put<Vein>(at, move v) }
-    provide { std.tasks.PoolTasks } { v.flight.show(mut v.canvas, 0.0, false) }
-    if open >= 1.0 { for_page(v.canvas.px, mut out); return }
+    if !fits(v.w, v.h, top, out) { return }
+    let from = top.to_u64()
+    if open >= 1.0 {
+        v.flight.show_rows(mut out, v.w, v.h, from)
+        for_page(mut out)
+        return
+    }
+    let long = out.len()
+    if v.beyond.len() != long {
+        v.beyond = Vec.filled(long, 0u32)
+        v.black = Vec.filled(long, 0u32)
+    }
+    let far = v.beyond.slice_mut(0, long)
+    v.flight.show_rows(mut far, v.w, v.h, from)
     v.gate.open = open
-    v.black.fill(v.black.bounds(), 0x000000)
-    v.white.fill(v.white.bounds(), 0xffffff)
-    let dark = v.black.px.slice_mut(0, v.black.px.len())
-    v.gate.show_band(mut dark, v.canvas, 0, turn)
-    let light = v.white.px.slice_mut(0, v.white.px.len())
-    v.gate.show_band(mut light, v.canvas, 0, turn)
-    cut_out(v.black.px, v.white.px, mut out)
+    let dark = v.black.slice_mut(0, long)
+    for i in 0..long { dark[i] = 0; out[i] = 0xffffff }
+    v.gate.show_rows(mut dark, v.beyond, v.w, v.h, from, turn)
+    v.gate.show_rows(mut out, v.beyond, v.w, v.h, from, turn)
+    cut_out(v.black, mut out)
 }
 
-/// A pixel that is the same on black and on white covers what is behind it, and one that is not lets
-/// that much of it through.
+/// `out` has the picture on white. A pixel that is the same on black covers what is behind it, and one
+/// that is not lets that much of it through.
 @overflow(wrap)
-fn cut_out(black: Vec<u32>, white: Vec<u32>, mut out: [u32]) {
-    if out.len() < black.len() { return }
+fn cut_out(black: Vec<u32>, mut out: [u32]) {
     for i in 0..black.len() {
-        let (b, w) = (black[i], white[i])
+        let (b, w) = (black[i], out[i])
         let alpha = 255 - std.num.min((w >> 8 & 0xff) - std.num.min(b >> 8 & 0xff, w >> 8 & 0xff), 255)
         if alpha == 0 { out[i] = 0; continue }
         out[i] = alpha << 24 | full(b, alpha) << 16 | full(b >> 8, alpha) << 8 | full(b >> 16, alpha)

@@ -47,6 +47,15 @@ pub fn Pool.new(w: i64, h: i64, move bodies: Vec<Body>, count: u64, ground: u32)
     p
 }
 
+/// Draws the same liquid larger or smaller from now on. The shape of the picture has to stay.
+pub fn Pool.resize(mut p: Pool, w: i64, h: i64, ground: u32) {
+    p.w = w
+    p.h = h
+    p.scale = w.to_f32() / WIDE
+    p.sky = sky(w, h, ground)
+    p.grain = Grain.new(p.scale)
+}
+
 // Specks of dust far behind.
 priv fn sky(w: i64, h: i64, ground: u32) -> draw.Canvas {
     let c = draw.Canvas.new(w, h, ground)
@@ -127,9 +136,14 @@ pub fn Pool.surface(mut p: Pool) {
     p.gather()
     let size = p.mass.len()
     for i in 0..size { p.dome[i] = 0.0; p.spare[i] = 0.0 }
+    // Nothing rises where there is no liquid, so the rows above and below all of it can be left out.
+    let (first, last) = (0u64, size)
+    while first < size && p.mass[first] <= 0.0 { first += 1 }
+    while last > first && p.mass[last - 1] <= 0.0 { last -= 1 }
+    let (from, to) = (first / COLS * COLS, (last + COLS - 1) / COLS * COLS)
     for stride in [8u64, 8, 8, 8, 8, 6, 5, 4, 3, 3, 2, 2, 1, 1] {
-        inflate(p.mass, p.dome, mut p.spare, stride)
-        inflate(p.mass, p.spare, mut p.dome, stride)
+        inflate(p.mass, p.dome, mut p.spare, stride, from, to)
+        inflate(p.mass, p.spare, mut p.dome, stride, from, to)
     }
     for i in COLS..size - COLS {
         if p.dome[i] <= 0.0 { p.nx[i] = 0.0; p.ny[i] = 0.0; continue }
@@ -214,13 +228,13 @@ priv fn Pool.soak(mut p: Pool) {
 
 // The height of a ball curves by the same amount everywhere, so a height that is its neighbours'
 // average plus a constant settles into round caps. Long strides first, or it would take hundreds of passes.
-priv fn inflate(mass: Vec<f32>, from: Vec<f32>, mut to: Vec<f32>, stride: u64) {
+priv fn inflate(mass: Vec<f32>, from: Vec<f32>, mut to: Vec<f32>, stride: u64, first: u64, last: u64) {
     let quarter = std.simd.f32x8.splat(0.25)
     let lift = std.simd.f32x8.splat((stride * stride).to_f32())
     let down = COLS * stride
     let out = to.slice_mut(0, mass.len())
-    let i = down
-    while i < mass.len() - down {
+    let i = std.num.max(down, first)
+    while i < std.num.min(mass.len() - down, last) {
         let around = std.simd.f32x8.load_slice(from.view_of(), i - down) + std.simd.f32x8.load_slice(from.view_of(), i + down)
             + std.simd.f32x8.load_slice(from.view_of(), i - stride) + std.simd.f32x8.load_slice(from.view_of(), i + stride)
         std.simd.f32x8.store_slice((around * quarter + lift) * std.simd.f32x8.load_slice(mass.view_of(), i), mut out, i)
