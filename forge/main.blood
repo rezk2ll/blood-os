@@ -132,11 +132,17 @@ priv fn has_gtk() -> bool needs { std.sys.Process } fails { std.sys.IoError } {
     "${std.sys.Process.run_status(cmd)?.stdout}".contains("gtk")
 }
 
+// As many as this machine has, up to the eight the kernel wakes.
+priv fn cores() -> u64 needs { std.sys.Process } {
+    let said = try { "${std.sys.Process.run_status(std.sys.command("nproc"))?.stdout}" } catch { std.sys.IoError { .. } => "" }
+    std.num.clamp(said.trim().parse_u64() ?? 4, 2, 8)
+}
+
 priv fn boot(window: bool) needs { std.sys.Process } fails { ToolFailed, std.sys.IoError } {
     let args: Vec<str> = [
         // QEMU takes the first accelerator that works.
         "-accel", "kvm", "-accel", "tcg",
-        "-machine", "pc", "-m", "512M", "-cpu", "max", "-smp", "4",
+        "-machine", "pc", "-m", "512M", "-cpu", "max", "-smp", "${cores()}",
         // Enough for two frames of the largest screen.
         "-vga", "none", "-device", "VGA,vgamem_mb=32",
         "-drive", "file=build/bloodos.img,format=raw,if=ide,index=0",
