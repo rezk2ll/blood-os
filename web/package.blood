@@ -1,0 +1,8 @@
+/// The liquid, the artery and the heart for a web page: the same code the kernel runs, as WebAssembly.
+Package {
+    name: "web"
+    deps: [Dep { name: "draw" }, Dep { name: "pool" }]
+    caps: [.Scheduler]
+    test_caps: [.Fs, .Scheduler]
+    ffi: Ffi { symbols: ["ink_*", "vein_*", "heart_*"] }
+}

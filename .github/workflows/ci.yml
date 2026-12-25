@@ -35,7 +35,7 @@ jobs:
         run: blood check
       - name: Test
         run: |
-          for package in draw eye forge hand net page pen pool script shell song sound vein; do
+          for package in draw eye forge hand net page pen pool script shell song sound vein web; do
             echo "::group::$package"
             blood test "$package"
             echo "::endgroup::"

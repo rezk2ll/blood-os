@@ -1,0 +1,111 @@
+namespace web
+
+const INK: u32 = 0x090909
+const BEADS: u64 = 2048
+const HEAVY: u64 = 0
+
+/// The liquid on a page, and the picture it makes.
+struct Ink {
+    pool: pool.Pool
+    canvas: draw.Canvas
+    hand: pool.Hand
+    word: str
+    /// The mould to use once the present one is gone.
+    next: Option<draw.Canvas>
+    type_: draw.Type
+}
+
+/// Starts as one ball. `font` is the TrueType file that words are set in. Gives 0 if it cannot be read.
+@export("ink_open")
+pub fn ink_open(w: i32, h: i32, font: [u8]) -> u64 {
+    let (w, h) = (w.to_i64(), h.to_i64())
+    let bodies: Vec<pool.Body> = [
+        pool.Body { x: 330.0, y: 260.0, r: 100.0, roam_x: 130.0, roam_y: 70.0, pace: 0.31, phase: 0.0 }
+        pool.Body { x: 570.0, y: 290.0, r: 112.0, roam_x: 130.0, roam_y: 80.0, pace: 0.27, phase: 2.0 }
+    ]
+    let type_ = draw.Type.new()
+    try { let _ = type_.add(draw.Font.parse(font.to_vec())?) } catch { draw.BadFont { .. } => { return 0 } }
+    let ink = Ink { pool: pool.Pool.new(w, h, move bodies, BEADS, INK), canvas: draw.Canvas.new(w, h, INK), hand: pool.Hand.away(), word: "", next: .None, type_: move type_ }
+    let face = draw.Canvas.new(pool.WIDE.to_i64(), ink.pool.flow.high.to_i64(), 0)
+    face.disc(face.w.to_f32() * 0.5, face.h.to_f32() * 0.5, 150.0, 0xffffff, 256)
+    ink.pool.flow.place(pool.spots(face, BEADS))
+    std.hot.box_new<Ink>(move ink)
+}
+
+@export("ink_close")
+pub fn ink_close(at: u64) { let _ = std.hot.try_box_drop<Ink>(at) }
+
+/// Draws the liquid together into a word, or into lines of them. An empty one lets it go.
+@export("ink_spell")
+pub fn ink_spell(at: u64, word: [u8]) {
+    let .Some(ink) = std.hot.try_box_take<Ink>(at) else { return }
+    defer { std.hot.box_put<Ink>(at, move ink) }
+    ink.word = std.text.from_utf8_lossy(word.to_vec())
+    if ink.word == "" { ink.pool.flow.take_shape([]); return }
+    let face = draw.Canvas.new(pool.WIDE.to_i64(), ink.pool.flow.high.to_i64(), 0)
+    let lines: Vec<str> = []
+    let wide = 1i64
+    for line in ink.word.split("\n") { wide = std.num.max(wide, ink.type_.width(HEAVY, 100, line)); lines.push(line.clone()) }
+    let size = std.num.min(face.w * 82 / wide, face.h * 6 / 10 / lines.len().to_i64())
+    let top = face.h / 2 - size * 3 / 4 - size * (lines.len().to_i64() - 1) / 2
+    for i in 0..lines.len() {
+        let x = (face.w - ink.type_.width(HEAVY, size.to_u64(), lines[i])) / 2
+        let _ = ink.type_.text(mut face, HEAVY, size.to_u64(), x, top + size * i.to_i64(), lines[i], 0xffffff)
+    }
+    ink.pool.flow.take_shape(pool.spots(face, BEADS))
+    if ink.pool.set == 0.0 { ink.pool.cast(face); ink.next = .None } else { ink.next = .Some(move face) }
+}
+
+/// Where the pointer is, in pixels, and whether it holds on to the liquid. Left of the picture it is away.
+@export("ink_touch")
+pub fn ink_touch(at: u64, x: f32, y: f32, holds: bool) {
+    let .Some(ink) = std.hot.try_box_take<Ink>(at) else { return }
+    defer { std.hot.box_put<Ink>(at, move ink) }
+    if x < 0.0 { ink.hand = pool.Hand.away(); return }
+    let (fx, fy) = (x / ink.pool.scale, y / ink.pool.scale)
+    let was = ink.hand
+    let seen = was.x > -1000.0
+    ink.hand = pool.Hand { x: fx, y: fy, dx: if seen { fx - was.x } else { 0.0 }, dy: if seen { fy - was.y } else { 0.0 }, pull: if holds { 1.0 } else { 0.0 } }
+}
+
+/// Knocks into the liquid at a place in pixels.
+@export("ink_splash")
+pub fn ink_splash(at: u64, x: f32, y: f32, force: f32) {
+    let .Some(ink) = std.hot.try_box_take<Ink>(at) else { return }
+    defer { std.hot.box_put<Ink>(at, move ink) }
+    ink.pool.flow.splash(x / ink.pool.scale, y / ink.pool.scale, force)
+}
+
+/// Moves the liquid by a sixtieth of a second.
+@export("ink_step")
+pub fn ink_step(at: u64) {
+    let .Some(ink) = std.hot.try_box_take<Ink>(at) else { return }
+    defer { std.hot.box_put<Ink>(at, move ink) }
+    let waiting = ink.next is .Some(_)
+    ink.pool.filling = ink.word != "" && !waiting
+    if waiting && ink.pool.set == 0.0 {
+        if std.mem.replace(mut ink.next, .None) is .Some(face) { ink.pool.cast(face) }
+    }
+    ink.pool.step(ink.hand, 0.55)
+    // Until the pointer moves again it stands still.
+    ink.hand.dx = 0.0
+    ink.hand.dy = 0.0
+}
+
+@export("ink_show")
+pub fn ink_show(at: u64, mut out: [u32]) {
+    let .Some(ink) = std.hot.try_box_take<Ink>(at) else { return }
+    defer { std.hot.box_put<Ink>(at, move ink) }
+    ink.pool.show(mut ink.canvas)
+    for_page(ink.canvas.px, mut out)
+}
+
+/// Turns pixels around the way a page wants them. Leaves `out` alone if it is too small.
+@overflow(wrap)
+fn for_page(px: Vec<u32>, mut out: [u32]) {
+    if out.len() < px.len() { return }
+    for i in 0..px.len() {
+        let c = px[i]
+        out[i] = 0xff000000 | (c & 0xff) << 16 | (c & 0xff00) | (c >> 16 & 0xff)
+    }
+}

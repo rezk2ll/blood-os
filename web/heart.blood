@@ -1,0 +1,22 @@
+namespace web
+
+struct Heart { solid: draw.Solid, studio: draw.Studio, canvas: draw.Canvas }
+
+/// `fine` is how fine it is: 72 on the desktop.
+@export("heart_open")
+pub fn heart_open(w: i32, h: i32, fine: i32) -> u64 {
+    std.hot.box_new<Heart>(Heart { solid: draw.Solid.heart(fine.to_u64()), studio: draw.Studio.new(), canvas: draw.Canvas.new(w.to_i64(), h.to_i64(), 0) })
+}
+
+/// Draws the heart `beat` seconds into a beat, turned this far, on the colour of the page.
+@export("heart_show")
+pub fn heart_show(at: u64, beat: f32, yaw: f32, pitch: f32, mut out: [u32]) {
+    let .Some(v) = std.hot.try_box_take<Heart>(at) else { return }
+    defer { std.hot.box_put<Heart>(at, move v) }
+    v.canvas.fill(v.canvas.bounds(), INK)
+    let squeeze = draw.Squeeze.at(beat)
+    let (w, h) = (v.canvas.w.to_f32(), v.canvas.h.to_f32())
+    let size = std.f32.min(w * 0.5, h * 0.42)
+    v.studio.show(mut v.canvas, v.solid, draw.Posture { x: w * 0.5, y: h * 0.5 + size * 0.14, size, yaw, pitch }, |x, y, z| squeeze.moves(y))
+    for_page(v.canvas.px, mut out)
+}

@@ -1,0 +1,44 @@
+namespace web
+
+priv fn blank() -> Vec<u32> {
+    let out: Vec<u32> = []
+    for _ in 0..320 * 200u64 { out.push(0) }
+    out
+}
+
+test "the liquid spells" {
+    let font = provide { std.sys.Host } { std.sys.Fs.read("assets/fonts/anton.ttf")? }
+    let at = ink_open(320, 200, font)
+    assert at != 0
+    let out = blank()
+    let word: Vec<u8> = []
+    word.push_str("BLOOD\nOS")
+    ink_spell(at, word)
+    for _ in 0..90 { ink_step(at) }
+    ink_show(at, mut out)
+    let red: u64 = 0
+    for c in out {
+        assert c >> 24 == 255
+        if c & 0xff > 90 { red += 1 }
+    }
+    assert red > 2000
+    ink_close(at)
+    // A page that keeps calling after that does no harm.
+    ink_step(at)
+}
+
+test "a font that is none opens nothing" {
+    let junk: Vec<u8> = [1, 2, 3]
+    assert ink_open(320, 200, junk) == 0
+}
+
+test "the ring is clear outside and full inside" {
+    let at = vein_open(320, 200)
+    let out = blank()
+    vein_drift(at, 16.0, 0.0, 0.0, 0.0)
+    vein_show(at, 0.6, 0.0, mut out)
+    assert out[0] == 0
+    assert out[100 * 320 + 160] >> 24 == 255
+    vein_show(at, 1.0, 0.0, mut out)
+    for c in out { assert c >> 24 == 255 }
+}
