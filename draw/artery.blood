@@ -106,6 +106,8 @@ pub fn Artery.new() -> Artery {
             a.wall[j * ROW + i * 4 + 2] = 0.72 + 0.34 * knit(u, v, 9, 9, 8) - 0.42 * std.f32.min(line, 1.0)
         }
     }
+    // Up close a spot covers many pixels, and a sharp ridge would look like a string of beads.
+    for _ in 0..2u64 { high = rounded(high) }
     for j in 0..SPOTS {
         for i in 0..SPOTS {
             let at = j * ROW + i * 4
@@ -116,6 +118,21 @@ pub fn Artery.new() -> Artery {
     }
     for i in 0..ROW { a.wall[SPOTS * ROW + i] = a.wall[i] }
     a
+}
+
+// Averages every height with the ones around it.
+priv fn rounded(high: Vec<f32>) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(high.len())
+    for j in 0..SPOTS {
+        let (up, here, down) = ((j + SPOTS - 1) % SPOTS * SPOTS, j * SPOTS, (j + 1) % SPOTS * SPOTS)
+        for i in 0..SPOTS {
+            let (l, r) = ((i + SPOTS - 1) % SPOTS, (i + 1) % SPOTS)
+            let sides = high[here + l] + high[here + r] + high[up + i] + high[down + i]
+            let edges = high[up + l] + high[up + r] + high[down + l] + high[down + r]
+            out.push((high[here + i] * 4.0 + sides * 2.0 + edges) / 16.0)
+        }
+    }
+    out
 }
 
 pub fn Artery.fit(mut a: Artery, w: i64, h: i64) {
@@ -418,7 +435,7 @@ pub fn Cells.new() -> Cells {
             faces.push(1.0)
         }
     }
-    Cells { faces: softened(faces), light: Light.new() }
+    Cells { faces: softened(softened(faces)), light: Light.new() }
 }
 
 // Averages every spot with its neighbours, which rounds off the stairs along the outlines.
@@ -469,6 +486,8 @@ pub fn Cells.show(all: Cells, mut c: Canvas, a: Artery, s: Swim, cell: Cell) {
     let (cs, sn) = (std.f32.cos(turn), std.f32.sin(turn))
     let scale = FACE.to_f32() / (2.2 * r)
     let half = FACE.to_f32() * 0.5 - 0.5
+    // The outline fades over about a pixel and a half, whatever the size.
+    let band = std.f32.clamp(scale * 0.4, 0.05, 0.8)
     let most = FACE.to_f32() - 1.01
     for y in box.y..box.bottom() {
         let ry = y.to_f32() + 0.5 - p.1
@@ -484,7 +503,7 @@ pub fn Cells.show(all: Cells, mut c: Canvas, a: Artery, s: Swim, cell: Cell) {
             let next = at + FACE * 3
             let (wp, wq, wr, wt) = ((1.0 - fu) * (1.0 - fv), fu * (1.0 - fv), (1.0 - fu) * fv, fu * fv)
             let there = all.faces[at + 2] * wp + all.faces[at + 5] * wq + all.faces[next + 2] * wr + all.faces[next + 5] * wt
-            if there < 0.3 { continue }
+            if there <= 0.5 - band * 0.5 { continue }
             let pixel = (y * c.w + x).to_u64()
             if a.depth[(known * c.w + x).to_u64()] < z { continue }
             let fu2 = (all.faces[at] * wp + all.faces[at + 3] * wq + all.faces[next] * wr + all.faces[next + 3] * wt) / there
@@ -495,7 +514,7 @@ pub fn Cells.show(all: Cells, mut c: Canvas, a: Artery, s: Swim, cell: Cell) {
                 let lit = std.f32.clamp(0.42 - 0.45 * nx - 0.55 * ny, 0.05, 1.0)
                 mix(0x2c1014, 0xfff4e8, (lit * 256.0).to_u32())
             } else { moist(all.light.at(nx, ny)) }
-            let cover = std.f32.clamp((there - 0.3) / 0.4, 0.0, 1.0) * near
+            let cover = std.f32.clamp((there - 0.5) / band + 0.5, 0.0, 1.0) * near
             c.px[pixel] = mix(c.px[pixel], mix(0x0a0406, color, (fog * 256.0).to_u32()), (cover * 256.0).to_u32())
         }
     }
