@@ -1,0 +1,66 @@
+namespace draw
+
+/// A round opening with a wet lip, for going from one picture into another.
+pub struct Gate {
+    /// From 0, closed, to 1, past the corners of the screen.
+    open: f32
+    light: Light
+}
+
+pub fn Gate.new() -> Gate { Gate { open: 0.0, light: Light.new() } }
+
+/// Draws `beyond` where the gate is open, over the picture that is there. `px` is whole rows of a
+/// picture as large as `beyond`, from row `top` on. `turn` makes the lip move.
+@overflow(wrap)
+pub fn Gate.show_band(g: Gate, mut px: [u32], beyond: Canvas, top: u64, turn: f32) {
+    let w = beyond.w.to_u64()
+    let (cx, cy) = (beyond.w.to_f32() * 0.5, beyond.h.to_f32() * 0.5)
+    // It opens slowly and then comes at you, the way a hole does that you fall into.
+    let far = std.f32.sqrt(cx * cx + cy * cy)
+    let radius = far * 1.25 * (g.open * 0.22 + 0.78 * g.open * g.open * g.open)
+    let lip = std.f32.min(radius * 0.5, 8.0 + radius * 0.17)
+    if lip < 0.5 { return }
+    let (a, b, c) = (0.055 * std.f32.sin(turn), 0.055 * std.f32.cos(turn * 0.8), 0.045 * std.f32.sin(turn * 1.3 + 1.0))
+    for row in 0..px.len() / w {
+        let y = (top + row).to_f32() + 0.5 - cy
+        for col in 0..w {
+            let x = col.to_f32() + 0.5 - cx
+            let r = std.f32.sqrt(x * x + y * y) + 0.001
+            // Past the lip and its shadow, whatever the lip does.
+            if r > radius * 1.2 + lip * 2.0 { continue }
+            let (co, si) = (x / r, y / r)
+            let bent = 1.0 + a * 2.0 * co * si + b * (co * co - si * si) + c * si * (3.0 - 4.0 * si * si)
+            let off = r - radius * bent
+            let at = row * w + col
+            if off < 0.0 {
+                let deep = std.f32.min(0.0 - off / lip, 1.0)
+                px[at] = mix(0x080103, beyond.px[(top + row) * w + col], (56.0 + 200.0 * deep * (2.0 - deep)).to_u32())
+            } else if off < lip {
+                let across = off / lip * 2.0 - 1.0
+                // Creases run across the lip, more of them the wider it is stretched.
+                let crease = 0.16 * si * co * (1.0 - 2.0 * si * si) * 4.0
+                let lit = moist(g.light.at(std.f32.clamp(co * across - si * crease, -1.0, 1.0), std.f32.clamp(si * across + co * crease, -1.0, 1.0)))
+                let edge = std.f32.min(std.f32.min(off, lip - off), 1.0)
+                let shade = std.f32.clamp(0.55 + (across + 1.0) * 0.6, 0.0, 1.0)
+                px[at] = mix(px[at], mix(0x140206, lit, (shade * 256.0).to_u32()), (edge * 256.0).to_u32())
+            } else {
+                let near = (off - lip) / lip
+                if near < 1.0 { px[at] = mix(0x000000, px[at], (90.0 + 166.0 * near * (2.0 - near)).to_u32()) }
+            }
+        }
+    }
+}
+
+test "an open gate shows the other side in the middle and a closed one nothing" {
+    let beyond = Canvas.new(64, 40, 0x00ff00)
+    let c = Canvas.new(64, 40, 0x0000ff)
+    let g = Gate.new()
+    let all = c.px.slice_mut(0, c.px.len())
+    g.show_band(mut all, beyond, 0, 0.0)
+    assert c.get(32, 20) == 0x0000ff
+    g.open = 0.5
+    let again = c.px.slice_mut(0, c.px.len())
+    g.show_band(mut again, beyond, 0, 0.0)
+    assert c.get(32, 20) & 0xff00 > 0xe000
+    assert c.get(0, 0) == 0x0000ff
+}

@@ -571,7 +571,7 @@ priv fn Desk.hang(mut d: Desk) {
         d.hung = path
         return
     } catch { vein.Refused { why } => why, eye.Blind { why } => why }
-    d.os.settings.wallpaper = "flowing"
+    d.os.settings.wallpaper = shell.WALLPAPERS[0].clone()
     d.os.requests.push(.Say { text: "Cannot show that wallpaper: $why" })
 }
 
@@ -595,7 +595,7 @@ priv fn Desk.notice_place(mut d: Desk) -> draw.Rect {
     draw.rect(d.screen.w - wide - 16, d.screen.h - 80, wide, 38)
 }
 
-const WAY_IN: [(str, str); 4] =[("super", "launcher"), ("super t", "terminal"), ("click", "splash the blood"), ("hold", "pull it")]
+const WAY_IN: [(str, str); 3] = [("super", "launcher"), ("super t", "terminal"), ("click", "disturb the blood")]
 
 // What to press, on a desktop where nothing was opened yet.
 priv fn Desk.show_way_in(mut d: Desk) {
@@ -603,7 +603,9 @@ priv fn Desk.show_way_in(mut d: Desk) {
     let since = (d.os.now - d.restored).to_f32() / 600.0 - 1.0
     if since <= 0.0 { return }
     let y = d.screen.h - (ease_out(std.f32.min(since, 1.0)) * 32.0).to_i64()
-    let x = (d.screen.w - hints_wide(mut d.os, WAY_IN)) / 2
+    let wide = hints_wide(mut d.os, WAY_IN)
+    let x = (d.screen.w - wide) / 2
+    d.canvas.shade(draw.rect(x - 14, y - 8, wide + 28, 34), INK, 200)
     let _ = hints(mut d.canvas, mut d.os, x, y, WAY_IN)
 }
 

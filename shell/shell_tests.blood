@@ -85,7 +85,7 @@ test "settings" {
     }
     assert load_settings(fs, boards) == want
     fs.write("/home/settings.txt", b"volume\n\nkeys klingon\nzone +5:45 x\n\xff\xfe 1\n", 0)?
-    assert load_settings(fs, boards) == Settings { volume: 70, keys: "us", zone: 345, wallpaper: "flowing", screen: "1280x800" }
+    assert load_settings(fs, boards) == Settings { volume: 70, keys: "us", zone: 345, wallpaper: "artery", screen: "1280x800" }
     fs.write("/home/my cat.PNG", "", 0)?
     assert s.run("set wallpaper my cat.PNG", mut fs, facts()).acts.len() == 1
     assert load_settings(fs, boards).wallpaper == "/home/my cat.PNG"

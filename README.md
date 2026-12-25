@@ -2,7 +2,7 @@
 
 [![ci](https://github.com/rezk2ll/blood-os/actions/workflows/ci.yml/badge.svg)](https://github.com/rezk2ll/blood-os/actions/workflows/ci.yml)
 
-A desktop operating system written in [Blood](https://blood-lang.org), from the boot sector to the web browser. There is no Linux under it, no C and no GPU. The wallpaper is a liquid simulation, and the CPU draws all of it at 60 frames per second.
+A desktop operating system written in [Blood](https://blood-lang.org), from the boot sector to the web browser. There is no Linux under it, no C and no GPU. It starts as a liquid that spells its name, then drops you into an artery, and that is your desktop. The CPU draws all of it at 60 frames per second.
 
 ![Blood OS playing a song, its tools, its window switcher, the moon, a flight down an artery and the crash screen](docs/demo.webp)
 
@@ -43,7 +43,7 @@ blood run forge -- get mine/notes
 
 Windows come back after a restart, and the filesystem survives a power cut in the middle of a write. Leave the machine alone and the wallpaper turns into a clock.
 
-`set wallpaper artery` swaps the liquid for a slow swim down an artery. It leans after the mouse, and a click makes the heart jump.
+The artery leans after the mouse, and a click makes the heart jump. `set wallpaper flowing` brings back the liquid, which you can splash and pull.
 
 Try `spell` with a word, `moon`, and `crash`. The rest is hidden, and you have to find it.
 

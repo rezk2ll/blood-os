@@ -52,7 +52,15 @@ pub struct Ink {
     next: Option<draw.Canvas>
     /// The way down an artery, once that was the wallpaper.
     flight: Option<Flight>
+    /// The way from the liquid into the artery, and the artery as seen through it.
+    gate: draw.Gate
+    beyond: draw.Canvas
+    last: u64
 }
+
+/// How long the gate takes to open and to close, in milliseconds.
+const OPENS: f32 = 1500.0
+const CLOSES: f32 = 800.0
 
 /// A blow to the liquid, in pixels from the top left.
 @derive(Copy)
@@ -81,7 +89,7 @@ pub fn Ink.new(w: i64, h: i64) -> Ink {
         pool.Body { x: 420.0, y: 90.0, r: 13.0, roam_x: 170.0, roam_y: 30.0, pace: 0.45, phase: 2.5 }
         pool.Body { x: 740.0, y: 290.0, r: 11.0, roam_x: 80.0, roam_y: 100.0, pace: 0.4, phase: 1.5 }
     ]
-    let ink = Ink { pool: pool.Pool.new(w, h, move bodies, BEADS, INK), canvas: draw.Canvas.new(w, h, INK), pane: draw.Canvas.new(w, h, INK), frost: draw.Frost.new(w, h), fresh: false, hand: pool.Hand.away(), dried: "", awake: 0, word: "", next: .None, flight: .None }
+    let ink = Ink { pool: pool.Pool.new(w, h, move bodies, BEADS, INK), canvas: draw.Canvas.new(w, h, INK), pane: draw.Canvas.new(w, h, INK), frost: draw.Frost.new(w, h), fresh: false, hand: pool.Hand.away(), dried: "", awake: 0, word: "", next: .None, flight: .None, gate: draw.Gate.new(), beyond: draw.Canvas.new(0, 0, INK), last: 0 }
     ink.gather()
     ink
 }
@@ -162,12 +170,24 @@ priv fn Ink.swim(mut ink: Ink, order: Order) needs { std.tasks.Tasks } {
     let eye = if order.pointer is .Some(p) { (p.0.to_f32() / w * 2.0 - 1.0, p.1.to_f32() / h * 2.0 - 1.0) } else { (0.0f32, 0.0f32) }
     let loud: f32 = 0.0
     for b in order.hum { loud += b }
+    // Through the gate it goes fast.
+    if ink.gate.open < 1.0 { f.surge = std.f32.max(f.surge, 5.0) }
     f.drift(order.now, eye, std.f32.min(loud * 2.0, 4.0))
-    f.show(mut ink.canvas, 0.0, true)
+    if ink.gate.open < 1.0 { f.show(mut ink.beyond, 0.0, true) } else { f.show(mut ink.canvas, 0.0, true) }
     ink.flight = .Some(move f)
-    ink.fresh = true
-    ink.dried = ""
-    ink.freeze()
+}
+
+// Opens the way into the artery a little more, or closes it.
+priv fn Ink.swing(mut ink: Ink, order: Order) {
+    let dt = std.num.min(order.now.saturating_sub(ink.last), 50).to_f32()
+    ink.last = order.now
+    let inside = order.wallpaper == "artery" && ink.word == ""
+    let open = ink.gate.open + if inside { dt / OPENS } else { 0.0 - dt / CLOSES }
+    // A picture or a black wall takes its place at once.
+    if !inside && ink.word == "" && order.wallpaper != "flowing" { open = 0.0 }
+    ink.gate.open = std.f32.clamp(open, 0.0, 1.0)
+    let between = ink.gate.open > 0.0 && ink.gate.open < 1.0
+    if between != (ink.beyond.w > 0) { ink.beyond = if between { draw.Canvas.new(ink.canvas.w, ink.canvas.h, INK) } else { draw.Canvas.new(0, 0, INK) } }
 }
 
 // Makes the next frame of the wallpaper: flowing, an artery, still, black, or a picture the desk hung itself.
@@ -175,10 +195,16 @@ priv fn Ink.work(mut ink: Ink, move order: Order) needs { std.tasks.Tasks } {
     let wallpaper = order.wallpaper.clone()
     ink.fresh = false
     ink.spell(order.word, std.mem.replace(mut order.face, .None))
-    if wallpaper == "artery" && ink.word == "" { ink.swim(order); return }
+    ink.swing(order)
+    if ink.gate.open > 0.0 {
+        ink.swim(order)
+        ink.fresh = true
+        ink.dried = ""
+        if ink.gate.open >= 1.0 { ink.freeze(); return }
+    }
     if order.pointer is .Some(p) { ink.touch(p.0, p.1, order.holding) } else { ink.hand = pool.Hand.away() }
     if order.splashes.len() > 0 { ink.awake = order.now + 6000 }
-    let moving = wallpaper == "flowing" || ink.word != "" || (wallpaper == "still" && order.now < ink.awake)
+    let moving = wallpaper == "flowing" || wallpaper == "artery" || ink.word != "" || (wallpaper == "still" && order.now < ink.awake)
     if !moving && ink.dried == wallpaper { return }
     if !moving && wallpaper.starts_with("/") { ink.dried = ""; return }
     ink.fresh = true
@@ -202,6 +228,13 @@ priv fn Ink.pour(mut ink: Ink) needs { std.tasks.Tasks } {
     let p = ink.pool
     let all = ink.canvas.px.slice_mut(0, ink.canvas.px.len())
     std.tasks.par_for_chunks_mut(mut all, band, |i, mut px| { p.show_band(mut px, i * band / w) })
+    if ink.gate.open > 0.0 {
+        let g = ink.gate
+        let beyond = ink.beyond
+        let turn = (ink.last % 1000000).to_f32() * 0.0021
+        let again = ink.canvas.px.slice_mut(0, ink.canvas.px.len())
+        std.tasks.par_for_chunks_mut(mut again, band, |i, mut px| { g.show_band(mut px, beyond, i * band / w, turn) })
+    }
     ink.freeze()
 }
 
