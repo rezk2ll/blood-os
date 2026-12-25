@@ -7,7 +7,24 @@ const ICON: i64 = 72
 const SMALL: i64 = 22
 
 /// One cast per tool, in the order of `TOOLS`, one per kind of file, and the lamp they share.
-pub struct Icons { casts: Vec<draw.Relief>, small: Vec<draw.Relief>, light: draw.Light }
+pub struct Icons { casts: Vec<draw.Relief>, small: Vec<draw.Relief>, signs: Vec<Sign>, light: draw.Light }
+
+/// Words cast in heavy letters.
+pub struct Sign { words: str, size: u64, cast: draw.Relief }
+
+const SIGNS_KEPT: u64 = 6
+
+/// Shows `words` in raised letters, centered on `middle`.
+pub fn Os.sign(mut os: Os, mut c: draw.Canvas, size: u64, middle: i64, y: i64, words: str) {
+    let at = for i in 0..os.icons.signs.len() { if os.icons.signs[i].words == words && os.icons.signs[i].size == size { break i } } else {
+        let shape = draw.Canvas.new(os.type_.width(HEAVY, size * 3, words) + 12, size.to_i64() * 5, 0)
+        let _ = os.type_.text(mut shape, HEAVY, size * 3, 6, 0, words, 0xffffff)
+        if os.icons.signs.len() == SIGNS_KEPT { let _ = os.icons.signs.try_remove(0) }
+        os.icons.signs.push(Sign { words: words.clone(), size, cast: draw.Relief.cast(shape, 1.0) })
+        os.icons.signs.len() - 1
+    }
+    c.relief(middle - os.icons.signs[at].cast.w / 2, y, os.icons.signs[at].cast, os.icons.light, (0.0, 0.0), 256)
+}
 
 @derive(Copy, Eq)
 pub enum Kind { Folder, Page, Picture, Site, Program }
@@ -37,7 +54,7 @@ pub fn Icons.new() -> Icons {
         k.carve(mut c)
         small.push(draw.Relief.cast(c, 1.0))
     }
-    Icons { casts: move casts, small: move small, light: draw.Light.new() }
+    Icons { casts: move casts, small: move small, signs: [], light: draw.Light.new() }
 }
 
 pub fn Icons.show_kind(all: Icons, k: Kind, mut c: draw.Canvas, x: i64, y: i64, alpha: u32) {

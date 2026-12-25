@@ -22,9 +22,7 @@ pub fn cpu_name() -> str needs { Cpu } {
 pub fn About.on(mut a: About, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
     if !(e is .Draw) { return }
     c.fill(c.bounds(), PANEL)
-    c.bead(c.w.to_f32() * 0.5, 104.0, 46.0)
-    let name = "Blood OS"
-    let _ = os.type_.text(mut c, BOLD, 22, (c.w - os.type_.width(BOLD, 22, name)) / 2, 168, name, BONE)
+    os.sign(mut c, 104, c.w / 2, 40, "BLOOD OS")
     let y: i64 = 220
     let memory = memory_usage()
     for row in [("written in", "Blood 0.0.22"), ("processor", a.cpu.clone()), ("cores", "${a.cores}"), ("memory", "${memory.total / 1048576} MiB"), ("license", "MIT")] {
