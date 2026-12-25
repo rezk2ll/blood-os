@@ -24,7 +24,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 qemu-system-x86 qemu-utils
       - name: Install Blood
         run: |
-          curl -fsSL -o install.sh https://raw.githubusercontent.com/anomalyco/blood/82a9e2c4f454705bc651d7964946b6fa935b6536/tools/install/install.sh
+          curl -fsSL --retry 6 --retry-all-errors -o install.sh https://raw.githubusercontent.com/anomalyco/blood/82a9e2c4f454705bc651d7964946b6fa935b6536/tools/install/install.sh
           sh install.sh --version "$BLOOD_VERSION"
           rm install.sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
