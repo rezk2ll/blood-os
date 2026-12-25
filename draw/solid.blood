@@ -26,6 +26,10 @@ pub struct Studio {
     /// larger one of two is the one in front.
     px: Vec<u64>
     spots: Vec<Spot>
+    /// The first and last sheet of each face, where the faces of each sheet start in `queue`, and those.
+    spans: Vec<(u32, u32)>
+    starts: Vec<u32>
+    queue: Vec<u32>
     light: Light
 }
 
@@ -208,7 +212,7 @@ pub fn Solid.sweep(mut s: Solid, line: Vec<(f32, f32, f32)>, up: Vec<(f32, f32, 
     }
 }
 
-pub fn Studio.new() -> Studio { Studio { px: [], spots: [], light: Light.new() } }
+pub fn Studio.new() -> Studio { Studio { px: [], spots: [], spans: [], starts: [], queue: [], light: Light.new() } }
 
 // Every pixel is drawn as four, which keeps the outline clean.
 const QUARTERS: i64 = 2
@@ -221,8 +225,9 @@ pub fn Studio.show(mut t: Studio, mut c: Canvas, s: Solid, pose: Posture, swell:
     if box.is_empty() { return }
     let px = std.mem.replace(mut t.px, [])
     let count = (box.w * box.h * QUARTERS * QUARTERS).to_u64()
+    t.hand_out(s, box, box.h)
     let sheet = px.slice_mut(0, count)
-    t.lay(mut sheet, s, box, 0)
+    t.lay(mut sheet, s, box, 0, 0)
     let (w, from) = (c.w.to_u64(), box.y.to_u64())
     let part = c.px.slice_mut(from * w, (from + box.h.to_u64()) * w)
     t.develop(mut part, w, px[0..count], box, 0)
@@ -236,9 +241,10 @@ pub fn Studio.show_wide(mut t: Studio, mut c: Canvas, s: Solid, pose: Posture, s
     let px = std.mem.replace(mut t.px, [])
     let line = (box.w * QUARTERS * QUARTERS).to_u64()
     let count = line * box.h.to_u64()
+    t.hand_out(s, box, SHEET.to_i64())
     let seen = t
     let sheet = px.slice_mut(0, count)
-    std.tasks.par_for_chunks_mut(mut sheet, line * SHEET, |i, mut some| { seen.lay(mut some, s, box, (i * SHEET).to_i64()) })
+    std.tasks.par_for_chunks_mut(mut sheet, line * SHEET, |i, mut some| { seen.lay(mut some, s, box, i, (i * SHEET).to_i64()) })
     let (w, from) = (c.w.to_u64(), box.y.to_u64())
     let part = c.px.slice_mut(from * w, (from + box.h.to_u64()) * w)
     std.tasks.par_for_chunks_mut(mut part, w * SHEET, |i, mut some| { seen.develop(mut some, w, px[0..count], box, i * SHEET) })
@@ -284,14 +290,42 @@ priv fn Studio.place(mut t: Studio, c: Canvas, s: Solid, pose: Posture, swell: |
     box
 }
 
-// Draws the faces into some rows of the box, from row `top` of it on.
-priv fn Studio.lay(t: Studio, mut px: [u64], s: Solid, box: Rect, top: i64) {
+// Notes down which faces each sheet of `tall` rows has to draw, so that no core looks at all of them.
+priv fn Studio.hand_out(mut t: Studio, s: Solid, box: Rect, tall: i64) {
+    let sheets = (box.h + tall - 1) / tall
+    let (first, scale) = ((box.y * QUARTERS).to_f32(), 1.0 / (tall * QUARTERS).to_f32())
+    t.spans.clear()
+    t.starts = Vec.filled(sheets.to_u64() + 1, 0u32)
+    for f in s.faces {
+        let (a, b, d) = (t.spots[f.0.to_u64()], t.spots[f.1.to_u64()], t.spots[f.2.to_u64()])
+        let turned = (b.x - a.x) * (d.y - a.y) - (b.y - a.y) * (d.x - a.x) <= 0.0001
+        let from = std.num.max(((std.f32.min(a.y, std.f32.min(b.y, d.y)) - first - 1.0) * scale).to_i64(), 0)
+        let to = std.num.min(((std.f32.max(a.y, std.f32.max(b.y, d.y)) - first + 1.0) * scale).to_i64(), sheets - 1)
+        if s.shut && turned || from > to { t.spans.push((1, 0)); continue }
+        t.spans.push((from.to_u32(), to.to_u32()))
+        for k in from..to + 1 { t.starts[k.to_u64() + 1] += 1 }
+    }
+    for k in 0..sheets.to_u64() { t.starts[k + 1] += t.starts[k] }
+    let next = t.starts.view_of().to_vec()
+    let total = t.starts[sheets.to_u64()].to_u64()
+    if t.queue.len() < total { t.queue = Vec.filled(total, 0u32) }
+    for i in 0..t.spans.len() {
+        let (from, to) = t.spans[i]
+        for k in from..to + 1 {
+            t.queue[next[k.to_u64()].to_u64()] = i.to_u32()
+            next[k.to_u64()] += 1
+        }
+    }
+}
+
+// Draws the faces of one sheet, which starts at row `top` of the box.
+priv fn Studio.lay(t: Studio, mut px: [u64], s: Solid, box: Rect, sheet: u64, top: i64) {
     for i in 0..px.len() { px[i] = 0 }
     let w = box.w * QUARTERS
     let h = px.len().to_i64() / w
     let away = ((box.x * QUARTERS).to_f32(), ((box.y + top) * QUARTERS).to_f32())
-    for i in 0..s.faces.len() {
-        let f = s.faces[i]
+    for i in t.starts[sheet]..t.starts[sheet + 1] {
+        let f = s.faces[t.queue[i.to_u64()].to_u64()]
         let (a, b, d) = (t.spots[f.0.to_u64()], t.spots[f.1.to_u64()], t.spots[f.2.to_u64()])
         fill_face(mut px, w, h, away, a, b, d)
         if !s.shut { fill_face(mut px, w, h, away, a.back(), d.back(), b.back()) }
