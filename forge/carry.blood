@@ -25,13 +25,18 @@ priv fn put_one(from: str, to: str, now: u64, mut fs: vein.Vein) needs { std.sys
     for e in std.sys.Fs.list(from)? { put_one("$from/${e.name}", vein.resolve(to, e.name), now, mut fs)? }
 }
 
-/// Copies files and folders of this machine into a folder of the image.
-pub fn put_files(from: Vec<str>, folder: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, vein.Refused } {
-    // Opening the image for writing fails while a machine runs on it, and that machine would lose what it saves.
+/// Refuses to go on while a machine runs on the image, since that machine would lose what it saves.
+pub fn claim_image() needs { std.sys.Process } fails { vein.Refused } {
+    // QEMU locks the image it runs on, so opening it for writing fails.
     try { tool("qemu-io", ["-f", "raw", "-c", "read 0 512", IMAGE])? } catch {
         ToolFailed { .. } => fail vein.Refused { why: "$IMAGE is in use. shut the machine down first" }
         std.sys.IoError { .. } => fail vein.Refused { why: "qemu-io is missing. it comes with qemu-utils" }
     }
+}
+
+/// Copies files and folders of this machine into a folder of the image.
+pub fn put_files(from: Vec<str>, folder: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, vein.Refused } {
+    claim_image()?
     let (image, fs) = open_image()?
     let to = vein.resolve("/home", folder)
     let now = (std.sys.Clock.wall().ns / 1000000000).to_u64()

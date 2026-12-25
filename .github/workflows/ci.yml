@@ -21,7 +21,7 @@ jobs:
       - name: Install LLVM and QEMU
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 qemu-system-x86
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 qemu-system-x86 qemu-utils
       - name: Install Blood
         run: |
           curl -fsSL -o install.sh https://raw.githubusercontent.com/anomalyco/blood/82a9e2c4f454705bc651d7964946b6fa935b6536/tools/install/install.sh

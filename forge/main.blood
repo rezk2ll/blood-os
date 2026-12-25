@@ -61,8 +61,9 @@ priv fn tool(name: str, args: Vec<str>) needs { std.sys.Process } fails { ToolFa
     fail ToolFailed { tool: name.clone(), output: "${out.stdout}${out.stderr}" }
 }
 
-priv fn build() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ToolFailed, TooBig, UndefinedLabel, std.sys.IoError } {
+priv fn build() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ToolFailed, TooBig, UndefinedLabel, std.sys.IoError, vein.Refused } {
     std.sys.Fs.make_dir_all("build")?
+    if try { let _ = std.sys.Fs.stat(IMAGE)?; true } catch { std.sys.IoError { .. } => false } { claim_image()? }
     tool("blood", ["build", "kernel", "--emit", "staticlib", "--emit-header", "build/kernel.h", "--rt-prefix", "rt", "-o", "build/libkernel.a"])?
     let object = write_object(stubs()?)?
     std.sys.Fs.write("build/stubs.o", object)?
