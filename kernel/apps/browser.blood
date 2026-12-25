@@ -50,6 +50,8 @@ pub struct Browser {
     shots: Vec<Shot>
     /// The width the page was laid out for, or 0 when it has to be done again.
     wide: i64
+    /// The size of plain text it was laid out with.
+    letters: u64
     tall: i64
     scroll: f32
     target: i64
@@ -80,7 +82,7 @@ const LINE_W: i64 = 1040
 pub fn Browser.new(path: str, mut os: Os) -> Browser {
     let b = Browser {
         address: Entry.new("", 1), typing: true, finding: false, word: Entry.new("", 1), held_line: false, entries: [], focus: -1, held_field: false, menu: .None, marked: .None, marking: false, pressed: (0, 0), aim: "", clicked: 0, found: -1, url: "", past: [], ahead: [], page: page.read(""), placed: [], bands: [], shots: [],
-        wide: 0, tall: 0, scroll: 0.0, target: 0, waiting: 0, loading: [], held: 0, note: "", feed: "", followed: false, badge: 0, edition: 0,
+        wide: 0, letters: 14, tall: 0, scroll: 0.0, target: 0, waiting: 0, loading: [], held: 0, note: "", feed: "", followed: false, badge: 0, edition: 0,
     }
     b.go(path, mut os)
     b
@@ -514,10 +516,11 @@ priv fn Browser.lay_out(mut b: Browser, wide: i64, os: Os) {
     for p in b.placed { if p.y + p.h > b.target { anchor = p.piece.to_i64(); was = p.y; break } }
     let fresh = b.placed.len() == 0
     b.wide = wide
+    b.letters = os.settings.text
     b.found = -1
     b.placed.clear()
     b.bands.clear()
-    let side = std.num.max(24, (wide - LINE_W) / 2)
+    let side = std.num.max(24, (wide - LINE_W * b.letters.to_i64() / 14) / 2)
     let y: i64 = 20
     let count = b.page.pieces.len()
     let n: u64 = 0
@@ -547,10 +550,10 @@ priv fn Browser.lay_out(mut b: Browser, wide: i64, os: Os) {
 pub fn Browser.look_of(b: Browser, n: u64) -> (u64, u64, u32) {
     let bold = b.page.pieces[n].bold || b.page.pieces[n].spot.top
     match b.page.pieces[n].head {
-        1 => (HEAVY, 40u64, BLOOD)
-        2 => (HEAVY, 28u64, BONE)
-        3 => (BOLD, 17u64, BONE)
-        _ => (if bold { BOLD } else { MONO }, 14u64, if b.page.pieces[n].link != "" { WET } else if bold || b.page.pieces[n].mono { BONE } else { TEXT })
+        1 => (HEAVY, b.letters * 20 / 7, BLOOD)
+        2 => (HEAVY, b.letters * 2, BONE)
+        3 => (BOLD, b.letters * 17 / 14, BONE)
+        _ => (if bold { BOLD } else { MONO }, b.letters, if b.page.pieces[n].link != "" { WET } else if bold || b.page.pieces[n].mono { BONE } else { TEXT })
     }
 }
 
@@ -714,7 +717,7 @@ priv fn Shot.fit(mut s: Shot, w: i64, h: i64) {
 }
 
 priv fn Browser.draw(mut b: Browser, mut c: draw.Canvas, mut os: Os) {
-    if b.wide != c.w { b.lay_out(c.w, os) }
+    if b.wide != c.w || b.letters != os.settings.text { b.lay_out(c.w, os) }
     c.fill(c.bounds(), INK)
     c.clip_to(draw.rect(0, TOP, c.w, c.h - TOP))
     let up = TOP - b.scroll.to_i64()
@@ -743,7 +746,7 @@ priv fn Browser.draw(mut b: Browser, mut c: draw.Canvas, mut os: Os) {
         if i.to_i64() == b.found { c.fill(draw.rect(x - 3, y, w + 6, h), DRIED) }
         let (font, size, color) = (b.placed[i].font, b.placed[i].size, b.placed[i].color)
         let (mono, pre) = (b.page.pieces[b.placed[i].piece].mono, b.page.pieces[b.placed[i].piece].pre)
-        if mono && size == 14 && b.found != i.to_i64() { c.fill(draw.rect(x - 3, y, w + 6, h - 2), RAISED) }
+        if mono && size == b.letters && b.found != i.to_i64() { c.fill(draw.rect(x - 3, y, w + 6, h - 2), RAISED) }
         b.draw_marked(i, y, mut c, os)
         if pre && !linked {
             let runes = pen.runes(b.placed[i].text)

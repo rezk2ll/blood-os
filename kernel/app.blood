@@ -136,7 +136,7 @@ pub fn Tool.blurb(t: Tool) -> str {
         .Dive => "swim down an artery"
         .Lua => "run programs"
         .Vitals => "frame times, memory, disk, network"
-        .Settings => "sound, keyboard, clock, wallpaper, screen"
+        .Settings => "sound, keyboard, clock, wallpaper, text size, screen"
         .About => "this machine"
     }
 }
@@ -156,7 +156,7 @@ pub fn Tool.size(t: Tool) -> (i64, i64) {
         .Dive => (800, 520)
         .Lua => (640, 440)
         .Vitals => (880, 460)
-        .Settings => (600, 336)
+        .Settings => (600, 392)
         .About => (520, 380)
     }
 }

@@ -124,7 +124,7 @@ priv fn Finder.look(mut f: Finder, side: i64, os: Os) -> bool {
 /// The file waiting to be pasted, shared by all windows.
 pub struct Carried { path: str, cut: bool }
 
-const FILE_HIGH: i64 = 30
+priv fn file_high(os: Os) -> i64 { std.num.max(row_high(os) + 10, 28) }
 
 priv fn side_wide(window: i64) -> i64 { std.num.clamp(window * 2 / 5, 264, 480) }
 
@@ -235,7 +235,7 @@ priv fn Finder.enter(mut f: Finder, mut os: Os) {
 priv fn Finder.up(mut f: Finder) { f.folder = vein.parent(f.folder); f.picked = 0; f.top = 0 }
 
 pub fn Finder.on(mut f: Finder, e: Event, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
-    let rows = std.num.max((c.h - 44 - 28) / FILE_HIGH, 1).to_u64()
+    let rows = std.num.max((c.h - 44 - 28) / file_high(os), 1).to_u64()
     let count = os.files.fs.list(f.folder).len()
     match e {
         .Draw => { f.draw(rows, mut c, mut os); return }
@@ -245,7 +245,7 @@ pub fn Finder.on(mut f: Finder, e: Event, mut c: draw.Canvas, mut os: Os) needs 
             if f.naming && y >= c.h - 28 { f.name.press(x, y, os.now); os.redraw = true; return }
             f.naming = false
             if y < 40 { f.up() } else if x < c.w - side_wide(c.w) {
-                let at = f.top + ((y - 44) / FILE_HIGH).to_u64()
+                let at = f.top + ((y - 44) / file_high(os)).to_u64()
                 if at < count {
                     if at == f.picked && os.now - f.clicked < 400 { f.enter(mut os) }
                     f.picked = at
@@ -321,14 +321,15 @@ priv fn Finder.draw(mut f: Finder, rows: u64, mut c: draw.Canvas, mut os: Os) {
     for r in 0..rows {
         let i = f.top + r
         if i >= all.len() { break }
-        let y = 44 + r.to_i64() * FILE_HIGH
+        let y = 44 + r.to_i64() * file_high(os)
         let on = i == f.picked
-        if on { mark(mut c, draw.rect(0, y, wide, FILE_HIGH)) }
-        os.icons.show_kind(kind_of(vein.resolve(f.folder, all[i].name), os.files.fs), mut c, 14, y + 4, 256)
-        let _ = os.type_.text(mut c, if on { BOLD } else { MONO }, 14, 48, y + 6, all[i].name, if on { BONE } else { TEXT })
+        if on { mark(mut c, draw.rect(0, y, wide, file_high(os))) }
+        os.icons.show_kind(kind_of(vein.resolve(f.folder, all[i].name), os.files.fs), mut c, 14, y + (file_high(os) - 22) / 2, 256)
+        let _ = os.type_.text(mut c, if on { BOLD } else { MONO }, os.settings.text, 48, y + 6, all[i].name, if on { BONE } else { TEXT })
         if !all[i].folder {
             let size = shell.size_text(all[i].size)
-            let _ = os.type_.text(mut c, MONO, 12, wide - 28 - os.type_.width(MONO, 12, size), y + 8, size, MUTED)
+            let small = os.settings.text * 6 / 7
+            let _ = os.type_.text(mut c, MONO, small, wide - 28 - os.type_.width(MONO, small, size), y + 8, size, MUTED)
         }
     }
     if all.len() == 0 { let _ = os.type_.text(mut c, MONO, 14, 20, 52, "This folder is empty.", MUTED) }

@@ -304,6 +304,7 @@ const KEYS: str = "# Keys
 - F11: full screen, the bar comes back at the top edge
 - F8: play or pause the music
 - F9, F10: volume
+- Ctrl and +, Ctrl and -: larger text, smaller text
 - Print Screen: save a picture of the screen to /home/shots
 
 ## Terminal

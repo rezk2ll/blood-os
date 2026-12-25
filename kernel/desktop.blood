@@ -198,6 +198,12 @@ pub fn Desk.key(mut d: Desk, press: KeyPress) needs { Cpu } {
         d.os.requests.push(.Say { text: "volume ${d.os.settings.volume}%" })
         return
     }
+    if press.down && press.ctrl && press.key is .Char { c: '+' | '=' | '-' } {
+        d.os.settings.turn("text", !(press.key is .Char { c: '-' }), [])
+        d.os.keep_settings()
+        for i in 0..d.windows.len() { d.windows[i].stale = true }
+        return
+    }
     if press.key is .F { n: 8 } {
         if !press.down { return }
         let .Some(i) = d.player() else { d.open(.Music, ""); return }

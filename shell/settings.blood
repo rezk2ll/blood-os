@@ -14,7 +14,11 @@ pub struct Settings {
     wallpaper: str
     /// Width and height in pixels, for the next start.
     screen: str
+    /// The size of what you read and write, in pixels.
+    text: u64
 }
+
+pub const TEXTS: [u64; 8] = [12, 14, 16, 18, 20, 22, 24, 28]
 
 pub const SCREENS: [str; 7] = ["1280x720", "1280x800", "1440x900", "1600x900", "1920x1080", "1920x1200", "2560x1440"]
 
@@ -25,7 +29,7 @@ pub fn Settings.size(s: Settings) -> (u64, u64) {
 
 pub const WALLPAPERS: [str; 4] = ["artery", "flowing", "still", "black"]
 
-pub fn Settings.new() -> Settings { Settings { volume: 70, keys: "us", zone: 0, wallpaper: WALLPAPERS[0].clone(), screen: "1280x800" } }
+pub fn Settings.new() -> Settings { Settings { volume: 70, keys: "us", zone: 0, wallpaper: WALLPAPERS[0].clone(), screen: "1280x800", text: 14 } }
 
 /// Every setting with its value and what it may be.
 pub fn Settings.rows(s: Settings, keyboards: Vec<str>) -> Vec<(str, str, str)> {
@@ -34,6 +38,7 @@ pub fn Settings.rows(s: Settings, keyboards: Vec<str>) -> Vec<(str, str, str)> {
         ("keys", s.keys.clone(), join(keyboards, 0, ", ")),
         ("zone", zone_text(s.zone), "hours from utc, like +1 or -3:30"),
         ("wallpaper", s.wallpaper.clone(), "artery, flowing, still, black, or a picture"),
+        ("text", "${s.text}", "12 to 28 pixels, also ctrl + and ctrl -"),
         ("screen", s.screen.clone(), "1280x720 to 2560x1440, after a restart"),
     ]
 }
@@ -61,6 +66,7 @@ pub fn Settings.change(mut s: Settings, name: str, value: str, keyboards: Vec<st
         "zone" => { let z = read_zone(value); if z is .Some(m) { s.zone = m }; z is .Some(_) }
         "wallpaper" => { let known = for w in WALLPAPERS { if w == value { break true } } else { value.starts_with("/") && is_picture(value) }; if known { s.wallpaper = value.clone() }; known }
         "screen" => { let known = for w in SCREENS { if w == value { break true } } else { false }; if known { s.screen = value.clone() }; known }
+        "text" => { let v = value.parse_u64() ?? 0; let known = v >= TEXTS[0] && v <= TEXTS[TEXTS.len() - 1]; if known { s.text = v }; known }
         _ => fail vein.Refused { why: "$name: no such setting" }
     }
     if ok { return }
@@ -72,6 +78,11 @@ pub fn Settings.turn(mut s: Settings, name: str, on: bool, keyboards: Vec<str>) 
     match name {
         "volume" => s.volume = if on { std.num.min(s.volume + 10, 100) } else { std.num.max(s.volume, 10) - 10 }
         "keys" => s.keys = beside(keyboards, s.keys, on)
+        "text" => {
+            let next = s.text
+            if on { for t in TEXTS { if t > s.text { next = t; break } } } else { for t in TEXTS { if t < s.text { next = t } } }
+            s.text = next
+        }
         "zone" => s.zone = std.num.clamp(s.zone + if on { 60 } else { -60 }, -840, 840)
         "wallpaper" => { let all: Vec<str> = []; for w in WALLPAPERS { all.push(w.clone()) }; s.wallpaper = beside(all, s.wallpaper, on) }
         "screen" => { let all: Vec<str> = []; for w in SCREENS { all.push(w.clone()) }; s.screen = beside(all, s.screen, on) }

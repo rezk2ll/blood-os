@@ -134,8 +134,8 @@ priv fn Terminal.floor(t: Terminal, c: draw.Canvas, os: Os) -> (i64, u64) {
     let total: i64 = 0
     for line in t.lines { total += rows_of(line, cols) }
     let live = rows_of("${t.asking(os)}${t.input} ", cols)
-    let shown = (c.h - 16) / ROW
-    (8 + (std.num.min(shown, total + live) + t.back - live) * ROW, cols)
+    let shown = (c.h - 16) / row_high(os)
+    (8 + (std.num.min(shown, total + live) + t.back - live) * row_high(os), cols)
 }
 
 priv fn Terminal.spot(t: Terminal, x: i64, y: i64, c: draw.Canvas, os: Os) -> Spot {
@@ -143,9 +143,9 @@ priv fn Terminal.spot(t: Terminal, x: i64, y: i64, c: draw.Canvas, os: Os) -> Sp
     let i = t.lines.len()
     while i > 0 && y < top {
         i -= 1
-        top -= rows_of(t.lines[i], cols) * ROW
+        top -= rows_of(t.lines[i], cols) * row_high(os)
     }
-    let row = std.num.max(y - top, 0) / ROW
+    let row = std.num.max(y - top, 0) / row_high(os)
     let across = std.num.clamp((x - 12) * 32 / cell_width(os), 0, cols.to_i64())
     Spot { line: i, col: std.num.min(row.to_u64() * cols + across.to_u64(), visible(t.line(i))) }
 }
@@ -310,13 +310,13 @@ priv fn Terminal.act(mut t: Terminal, act: shell.Act, mut os: Os) needs { Cpu } 
 }
 
 // Colors the ground under the marked columns of a line.
-priv fn draw_mark(marked: (u64, u64), x: i64, y: i64, cols: u64, cell: i64, mut c: draw.Canvas) {
+priv fn draw_mark(marked: (u64, u64), x: i64, y: i64, cols: u64, cell: i64, mut c: draw.Canvas, os: Os) {
     let (at, end) = marked
     while at < end {
         let stop = std.num.min((at / cols + 1) * cols, end)
         let left = (at % cols).to_i64() * cell / 32
         let right = ((stop - 1) % cols + 1).to_i64() * cell / 32
-        c.fill(draw.rect(x + left, y + (at / cols).to_i64() * ROW, right - left, ROW), DRIED)
+        c.fill(draw.rect(x + left, y + (at / cols).to_i64() * row_high(os), right - left, row_high(os)), DRIED)
         at = stop
     }
 }
@@ -331,7 +331,7 @@ priv fn draw_line(line: str, x: i64, y: i64, cols: u64, cell: i64, mut c: draw.C
     for ch in line.chars() {
         let wide = pen.is_wide(ch)
         if ch < 4 || col >= cols || wide {
-            if run != "" { let _ = os.type_.text(mut c, MONO, 14, x + start.to_i64() * cell / 32, y + row * ROW, run, color) }
+            if run != "" { let _ = os.type_.text(mut c, MONO, os.settings.text, x + start.to_i64() * cell / 32, y + row * row_high(os), run, color) }
             run = ""
             if col >= cols { col -= cols; row += 1 }
             start = col
@@ -339,7 +339,7 @@ priv fn draw_line(line: str, x: i64, y: i64, cols: u64, cell: i64, mut c: draw.C
         }
         if wide {
             // One in the last column hangs over into the margin.
-            draw_wide(ch, x + col.to_i64() * cell / 32, y + row * ROW, cell, color, mut c, mut os)
+            draw_wide(ch, x + col.to_i64() * cell / 32, y + row * row_high(os), cell, color, mut c, mut os)
             col += 2
             start = col
             continue
@@ -347,7 +347,7 @@ priv fn draw_line(line: str, x: i64, y: i64, cols: u64, cell: i64, mut c: draw.C
         run.push_scalar(ch)
         col += 1
     }
-    if run != "" { let _ = os.type_.text(mut c, MONO, 14, x + start.to_i64() * cell / 32, y + row * ROW, run, color) }
+    if run != "" { let _ = os.type_.text(mut c, MONO, os.settings.text, x + start.to_i64() * cell / 32, y + row * row_high(os), run, color) }
 }
 
 priv fn join_lines(all: Vec<str>) -> str {
@@ -374,22 +374,22 @@ priv fn Terminal.draw(mut t: Terminal, mut c: draw.Canvas, mut os: Os) {
     for line in t.lines { total += rows_of(line, cols) }
     let live = "$prompt${t.input}"
     total += rows_of("$live ", cols)
-    let shown = (c.h - 16) / ROW
+    let shown = (c.h - 16) / row_high(os)
     t.back = std.num.clamp(t.back, 0, std.num.max(total - shown, 0))
     let (y, _) = t.floor(c, os)
-    draw_mark(t.marked_in(t.lines.len()), 12, y, cols, cell, mut c)
+    draw_mark(t.marked_in(t.lines.len()), 12, y, cols, cell, mut c, os)
     draw_line(live, 12, y, cols, cell, mut c, mut os)
     if t.blink % 2 == 0 {
         let col = visible(prompt) + visible(t.input[..t.at])
-        c.shade(draw.rect(12 + (col % cols).to_i64() * cell / 32, y + (col / cols).to_i64() * ROW, cell / 32 + 1, ROW - 2), BLOOD, 190)
+        c.shade(draw.rect(12 + (col % cols).to_i64() * cell / 32, y + (col / cols).to_i64() * row_high(os), cell / 32 + 1, row_high(os) - 2), BLOOD, 190)
     }
     // No row is cut in half at the top.
     c.clip_to(draw.rect(0, 8, c.w, c.h - 8))
     let i = t.lines.len()
     while i > 0 && y > 8 {
         i -= 1
-        y -= rows_of(t.lines[i], cols) * ROW
-        if y < c.h { draw_mark(t.marked_in(i), 12, y, cols, cell, mut c); draw_line(t.lines[i], 12, y, cols, cell, mut c, mut os) }
+        y -= rows_of(t.lines[i], cols) * row_high(os)
+        if y < c.h { draw_mark(t.marked_in(i), 12, y, cols, cell, mut c, os); draw_line(t.lines[i], 12, y, cols, cell, mut c, mut os) }
     }
 }
 

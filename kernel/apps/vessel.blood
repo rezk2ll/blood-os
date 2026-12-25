@@ -205,23 +205,23 @@ priv fn Vessel.draw(v: Vessel, mut c: draw.Canvas, mut os: Os) {
             let live = "${shell.RED}▸ ${shell.PLAIN}${v.typed}▏"
             let used: i64 = rows_of(live, cols)
             for line in v.printed { used += rows_of(line, cols) }
-            y = std.num.min(y, 8 + used * ROW) - rows_of(live, cols) * ROW
+            y = std.num.min(y, 8 + used * row_high(os)) - rows_of(live, cols) * row_high(os)
             draw_line(live, 12, y, cols, cell_width(os), mut c, mut os)
         } else {
             let used: i64 = 0
             for line in v.printed { used += rows_of(line, cols) }
-            y = std.num.min(y, 8 + used * ROW)
+            y = std.num.min(y, 8 + used * row_high(os))
         }
         let i = v.printed.len()
         while i > 0 && y > 0 {
             i -= 1
-            y -= rows_of(v.printed[i], cols) * ROW
+            y -= rows_of(v.printed[i], cols) * row_high(os)
             draw_line(v.printed[i], 12, y, cols, cell_width(os), mut c, mut os)
         }
     }
     if v.broken == "" { return }
     let cols = std.num.max((c.w - 24) * 32 / cell_width(os), 8).to_u64()
-    let tall = rows_of(v.broken, cols) * ROW + 40
+    let tall = rows_of(v.broken, cols) * row_high(os) + 40
     c.fill(draw.rect(0, c.h - tall, c.w, tall), INK)
     c.fill(draw.rect(0, c.h - tall, c.w, 2), BLOOD)
     draw_line("${shell.RED}${v.broken}", 12, c.h - tall + 10, cols, cell_width(os), mut c, mut os)
