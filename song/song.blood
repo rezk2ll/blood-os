@@ -1,0 +1,302 @@
+namespace song
+
+pub struct NotMusic { why: str }
+
+/// The rate everything is delivered at.
+pub const RATE: u64 = 48000
+/// How many samples around a moment count when the rate is changed.
+const REACH: u64 = 16
+
+priv enum Kind {
+    Mp3 { decoder: Decoder }
+    /// Bytes per sample of one channel.
+    Wav { wide: u64 }
+}
+
+/// A piece of music with a place in it.
+pub struct Song {
+    title: str
+    artist: str
+    /// The bytes of the cover picture, empty without one.
+    cover: Vec<u8>
+    rate: u64
+    channels: u64
+    data: Vec<u8>
+    kind: Kind
+    /// Where each block starts, and how many samples one holds.
+    blocks: Vec<u64>
+    block: u64
+    next: u64
+    /// Decoded samples not delivered yet, left and right in turn, and how far into them we are, in steps of 1 / `up` samples.
+    ready: Vec<f32>
+    at: u64
+    up: u64
+    down: u64
+    bend: Vec<f32>
+}
+
+pub fn Song.open(move data: Vec<u8>) -> Song fails { NotMusic } {
+    let s = Song { title: "", artist: "", cover: [], rate: RATE, channels: 2, data: move data, kind: Kind.Wav { wide: 2 }, blocks: [], block: 0, next: 0, ready: [], at: 0, up: 1, down: 1, bend: [] }
+    if s.data.len() > 44 && word(s.data, 0) == 0x46464952 { s.open_wav()? } else { s.open_mp3()? }
+    let common = s.rate
+    let rest = RATE % s.rate
+    while rest != 0 { let next = common % rest; common = rest; rest = next }
+    s.up = RATE / common
+    s.down = s.rate / common
+    if s.up != 1 || s.down != 1 { s.bend = bend(s.up, s.down) }
+    s.rewind()
+    s
+}
+
+// A little-endian number of four bytes, 0 past the end.
+priv fn word(b: [u8], at: u64) -> u64 { half(b, at) | half(b, at + 2) << 16 }
+
+priv fn half(b: [u8], at: u64) -> u64 { if at + 2 > b.len() { 0 } else { b[at].to_u64() | b[at + 1].to_u64() << 8 } }
+
+priv fn Song.open_wav(mut s: Song) fails { NotMusic } {
+    let at: u64 = 12
+    let wide: u64 = 0
+    while at + 8 <= s.data.len() {
+        let name = word(s.data, at)
+        let size = word(s.data, at + 4)
+        if name == 0x20746d66 {
+            let format = half(s.data, at + 8)
+            s.channels = half(s.data, at + 10)
+            s.rate = word(s.data, at + 12)
+            wide = half(s.data, at + 22) / 8
+            if format != 1 && format != 0xfffe || wide == 0 || wide > 4 || s.channels == 0 || s.channels > 8 { fail NotMusic { why: "this kind of WAV cannot be played" } }
+        }
+        if name == 0x61746164 {
+            let end = std.num.min(at + 8 + size, s.data.len())
+            let step = wide * s.channels
+            if step == 0 || s.rate < 4000 || s.rate > 192000 { break }
+            s.block = 1152
+            let from = at + 8
+            while from + step <= end { s.blocks.push(from); from += s.block * step }
+            s.blocks.push(end)
+            s.kind = Kind.Wav { wide }
+            return
+        }
+        at += 8 + size + size % 2
+    }
+    fail NotMusic { why: "there is no sound in this WAV" }
+}
+
+priv fn Song.open_mp3(mut s: Song) fails { NotMusic } {
+    let at = s.read_tags()
+    let known: Option<Header> = .None
+    while at + 4 <= s.data.len() {
+        let found = read_header(s.data, at)
+        let fits = false
+        if found is .Some(h) {
+            // Bytes that look like a frame count only when another follows, or the file ends there.
+            let after = at + h.size
+            fits = if known is .Some(k) { k.rate == h.rate } else { after + 4 > s.data.len() || read_header(s.data, after) is .Some(_) }
+            if fits {
+                // The first frame may only hold notes about the others.
+                let notes = at + if h.first { if h.channels == 1 { 21 } else { 36 } } else if h.channels == 1 { 13 } else { 21 }
+                let tag = word(s.data, notes)
+                if known is .None {
+                    s.rate = h.rate
+                    s.channels = h.channels
+                    s.block = if h.first { 1152 } else { 576 }
+                }
+                if known is .Some(_) || tag != 0x676e6958 && tag != 0x6f666e49 { s.blocks.push(at) }
+                known = found
+                at = after
+            }
+        }
+        if !fits { at += 1 }
+    }
+    if s.blocks.len() == 0 { fail NotMusic { why: "there is no music in this file" } }
+    s.blocks.push(s.data.len())
+    s.kind = Kind.Mp3 { decoder: Decoder.new() }
+}
+
+// Reads the notes in front of the music and returns where they end.
+priv fn Song.read_tags(mut s: Song) -> u64 {
+    if s.data.len() < 20 || s.data[0] != 'I' || s.data[1] != 'D' || s.data[2] != '3' { return 0 }
+    let new = s.data[3] >= 4
+    let end = std.num.min(big(s.data, 6, true) + 10, s.data.len())
+    let at: u64 = 10
+    if s.data[3] == 2 { return end }
+    while at + 10 < end && s.data[at] != 0 {
+        let size = big(s.data, at + 4, new)
+        let from = at + 10
+        let to = from + size
+        if to > end || size == 0 { break }
+        let body = s.data.view_of()[from..to].to_vec()
+        match std.text.from_utf8_lossy(s.data.view_of()[at..at + 4]) {
+            "TIT2" => s.title = words(body)
+            "TPE1" => s.artist = words(body)
+            "APIC" => s.cover = picture(body)
+            _ => {}
+        }
+        at = to
+    }
+    end
+}
+
+priv fn big(b: [u8], at: u64, sevens: bool) -> u64 {
+    let v: u64 = 0
+    for i in 0..4u64 { v = v * (if sevens { 128 } else { 256 }) + b[at + i].to_u64() }
+    v
+}
+
+// The text of a note: a byte that says how it is written, then the letters.
+priv fn words(b: Vec<u8>) -> str {
+    let out = ""
+    if b[0] == 3 { out = std.text.from_utf8_lossy(b.view_of()[1..]) }
+    else if b[0] == 0 { for i in 1..b.len() { if b[i] == 0 { break }; out.push_scalar(b[i].to_u32()) } }
+    else {
+        let at: u64 = 1
+        let swapped = b[0] == 2
+        if b.len() >= 3 && b[1] >= 254 && b[2] >= 254 { swapped = b[1] == 254; at = 3 }
+        while at + 1 < b.len() {
+            let c = if swapped { b[at].to_u32() << 8 | b[at + 1].to_u32() } else { b[at + 1].to_u32() << 8 | b[at].to_u32() }
+            if c == 0 { break }
+            out.push_scalar(if c >= 0xd800 && c < 0xe000 { 0xfffd } else { c })
+            at += 2
+        }
+    }
+    std.text.replace(out, "\0", " ").trim().clone()
+}
+
+// The cover comes after its type, what it shows and a description, which are of any length.
+priv fn picture(b: Vec<u8>) -> Vec<u8> {
+    for i in 1..b.len() {
+        if i + 4 < b.len() && (b[i] == 0xff && b[i + 1] == 0xd8 && b[i + 2] == 0xff || b[i] == 0x89 && b[i + 1] == 'P' && b[i + 2] == 'N') { return b.view_of()[i..].to_vec() }
+    }
+    []
+}
+
+/// How long it plays, in milliseconds.
+pub fn Song.length(s: Song) -> u64 {
+    let last = if s.kind is .Wav { wide } { (s.blocks[s.blocks.len() - 1] - s.blocks[s.blocks.len() - 2]) / (wide * s.channels) } else { s.block }
+    ((s.blocks.len() - 2) * s.block + last) * 1000 / s.rate
+}
+
+/// The moment the next samples belong to, in milliseconds.
+pub fn Song.place(s: Song) -> u64 {
+    let decoded = s.next * s.block
+    let left = (s.ready.len() / 2).saturating_sub(s.at / s.up)
+    decoded.saturating_sub(left) * 1000 / s.rate
+}
+
+pub fn Song.rewind(mut s: Song) {
+    // Silence on the left side of the first sample.
+    s.ready = if s.bend.len() == 0 { [] } else { Vec.filled(REACH - 2, 0.0f32) }
+    s.at = 0
+}
+
+pub fn Song.seek(mut s: Song, ms: u64) {
+    let to = std.num.min(ms * s.rate / 1000 / s.block, s.blocks.len() - 1)
+    s.rewind()
+    match std.mem.replace(mut s.kind, Kind.Wav { wide: 2 }) {
+        .Mp3 { decoder } => {
+            // Frames lean on the ones before, so a few are played to nobody.
+            let d = decoder
+            d.forget()
+            s.next = to.saturating_sub(6)
+            s.kind = Kind.Mp3 { decoder: d }
+            while s.next < to { let _ = s.decode() }
+        }
+        .Wav { wide } => { s.kind = Kind.Wav { wide }; s.next = to }
+    }
+}
+
+// The next block as left and right in turn. Empty at the end.
+priv fn Song.decode(mut s: Song) -> Vec<f32> {
+    if s.next + 1 >= s.blocks.len() { return [] }
+    let (from, to) = (s.blocks[s.next], s.blocks[s.next + 1])
+    s.next += 1
+    match std.mem.replace(mut s.kind, Kind.Wav { wide: 2 }) {
+        .Mp3 { decoder } => {
+            let d = decoder
+            let out: Vec<f32> = Vec.filled(s.block * 2, 0.0f32)
+            if read_header(s.data, from) is .Some(h) {
+                let sound = d.frame(h, s.data.view_of()[from..std.num.min(from + h.size, to)])
+                if sound.len() == out.len() { out = move sound }
+            }
+            s.kind = Kind.Mp3 { decoder: d }
+            out
+        }
+        .Wav { wide } => {
+            s.kind = Kind.Wav { wide }
+            let out: Vec<f32> = []
+            let step = wide * s.channels
+            let at = from
+            while at + step <= to {
+                let l = sample(s.data, at, wide)
+                out.push(l)
+                out.push(if s.channels > 1 { sample(s.data, at + wide, wide) } else { l })
+                at += step
+            }
+            out
+        }
+    }
+}
+
+priv fn sample(b: Vec<u8>, at: u64, wide: u64) -> f32 {
+    if wide == 1 { return (b[at].to_f32() - 128.0) / 128.0 }
+    let v: u32 = 0
+    for i in 0..wide { v = v >> 8 | b[at + i].to_u32() << 24 }
+    let x = v.to_f32() / 2147483648.0
+    if x >= 1.0 { x - 2.0 } else { x }
+}
+
+/// At most `frames` samples of each side, left and right in turn. Nothing once the music is over.
+pub fn Song.read(mut s: Song, frames: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(frames * 2)
+    let plain = s.bend.len() == 0
+    while out.len() < frames * 2 {
+        let i = s.at / s.up
+        if (i + if plain { 1 } else { REACH }) * 2 > s.ready.len() {
+            let more = s.decode()
+            if more.len() == 0 { break }
+            if i > 0 {
+                s.ready.drop_front(i * 2)
+                s.at -= i * s.up
+            }
+            for v in more { s.ready.push(v) }
+            continue
+        }
+        if plain {
+            out.push(s.ready[i * 2])
+            out.push(s.ready[i * 2 + 1])
+            s.at += 1
+            continue
+        }
+        let row = (s.at % s.up) * REACH
+        let (l, r) = (0.0f32, 0.0f32)
+        for k in 0..REACH {
+            l += s.ready[(i + k) * 2] * s.bend[row + k]
+            r += s.ready[(i + k) * 2 + 1] * s.bend[row + k]
+        }
+        out.push(l)
+        out.push(r)
+        s.at += s.down
+    }
+    out
+}
+
+// Weights for the samples around each of the `up` moments between two of them: a windowed sinc.
+priv fn bend(up: u64, down: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(up * REACH)
+    let cut = if down > up { up.to_f32() / down.to_f32() } else { 1.0 }
+    for p in 0..up {
+        let sum: f32 = 0.0
+        let from = out.len()
+        for k in 0..REACH {
+            let x = k.to_f32() - (REACH / 2 - 1).to_f32() - p.to_f32() / up.to_f32()
+            let t = x * cut * PI
+            let sinc = if t.abs() < 0.0001 { 1.0 } else { std.f32.sin(t) / t }
+            let w = x / (REACH / 2).to_f32()
+            let v = if w.abs() >= 1.0 { 0.0 } else { sinc * (0.42 + 0.5 * std.f32.cos(PI * w) + 0.08 * std.f32.cos(2.0 * PI * w)) }
+            out.push(v)
+            sum += v
+        }
+        for k in from..out.len() { out[k] = out[k] / sum }
+    }
+    out
+}

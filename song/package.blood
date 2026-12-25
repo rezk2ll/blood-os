@@ -1,0 +1,6 @@
+/// Music files: MP3 and WAV, read a little at a time as stereo at the speaker's rate.
+Package {
+    name: "song"
+    caps: []
+    test_caps: [.Fs]
+}

@@ -1,0 +1,96 @@
+namespace song
+
+priv fn load(name: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.read("song/fixtures/$name")? }
+
+// The encoder and the decoder together put this many samples in front.
+const LATE: u64 = 1105
+
+test "decodes what another decoder makes of the same file" {
+    for name in ["knock", "low"] {
+        let data = provide { std.sys.Host } { load("$name.mp3")? }
+        let want = provide { std.sys.Host } { load("$name.pcm")? }
+        let d = Decoder.new()
+        let out: Vec<f32> = []
+        let at: u64 = 0
+        let first = true
+        while at + 4 < data.len() {
+            let .Some(h) = read_header(data, at) else { at += 1; continue }
+            // The first one holds no sound, only notes.
+            if !first { for v in d.frame(h, data.view_of()[at..at + h.size]) { out.push(v) } }
+            first = false
+            at += h.size
+        }
+        assert out.len() > want.len() / 2 + LATE * 2
+        let worst: f32 = 0.0
+        for i in 0..want.len() / 2 {
+            let raw = want[2 * i].to_i64() | want[2 * i + 1].to_i64() << 8
+            let v = (if raw >= 32768 { raw - 65536 } else { raw }).to_f32() / 32768.0
+            worst = std.f32.max(worst, (v - out[LATE * 2 + i]).abs())
+        }
+        assert worst < 0.0001
+    }
+}
+
+test "reads the title, the artist and the cover" {
+    let s = Song.open(provide { std.sys.Host } { load("knock.mp3")? })?
+    assert s.title == "Été à Gabès"
+    assert s.artist == "Кровь"
+    assert s.cover.len() > 60 && s.cover[1] == 'P'
+    assert s.length() > 430 && s.length() < 550
+}
+
+test "a jump lands on the same samples as playing up to there" {
+    let data = provide { std.sys.Host } { load("knock.mp3")? }
+    let a = Song.open(data.clone())?
+    let b = Song.open(move data)?
+    b.seek(240)
+    let skipped = b.place() * 48
+    let _ = a.read(skipped)
+    let (x, y) = (a.read(2000), b.read(2000))
+    for i in 0..x.len() { assert (x[i] - y[i]).abs() < 0.0001 }
+}
+
+priv fn wav(rate: u64, count: u64) -> Vec<u8> {
+    let b: Vec<u8> = []
+    b.push_str("RIFF....WAVEfmt ")
+    let head: [(u64, u64); 7] = [(16, 4), (1, 2), (1, 2), (rate, 4), (rate * 2, 4), (2, 2), (16, 2)]
+    for h in head { for k in 0..h.1 { b.push((h.0 >> (8 * k).to_u32() & 255).to_u8()) } }
+    b.push_str("data")
+    for k in 0..4u32 { b.push((count * 2 >> (8 * k) & 255).to_u8()) }
+    for i in 0..count {
+        let v = (std.f32.sin((i % rate).to_f32() * 2764.6015 / rate.to_f32()) * 16000.0).to_i64()
+        let u = if v < 0 { v + 65536 } else { v }
+        b.push((u & 255).to_u8())
+        b.push((u >> 8).to_u8())
+    }
+    b
+}
+
+test "other rates come out at the speaker's rate" {
+    for rate in [22050u64, 44100, 48000, 96000] {
+        let s = Song.open(wav(rate, rate / 2))?
+        assert s.length() == 500
+        let out = s.read(100000)
+        assert out.len() / 2 > 23900 && out.len() / 2 <= 24000
+        for i in 100..out.len() / 2 - 100 {
+            let want = std.f32.sin(i.to_f32() * 2764.6015 / 48000.0) * 16000.0 / 32768.0
+            assert (out[2 * i] - want).abs() < 0.004
+            assert out[2 * i] == out[2 * i + 1]
+        }
+    }
+}
+
+test "junk is refused and a cut file plays as far as it goes" {
+    for n in [0u64, 3, 40, 5000] {
+        let junk: Vec<u8> = Vec.filled(n, 0xffu8)
+        let refused = try { let _ = Song.open(junk)?; false } catch { NotMusic { .. } => true }
+        assert refused
+    }
+    let data = provide { std.sys.Host } { load("knock.mp3")? }
+    for cut in 1..40u64 {
+        let part = data.view_of()[0..data.len() * cut / 40].to_vec()
+        // Damage on top of the cut must not stop it either.
+        for i in 0..part.len() / 97 { if i > 8 { part[i * 97] = part[i * 97] ^ 0x55 } }
+        try { let s = Song.open(part)?; let _ = s.read(100000) } catch { NotMusic { .. } => {} }
+    }
+}
