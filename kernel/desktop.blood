@@ -514,8 +514,8 @@ priv fn Desk.stir(mut d: Desk, starting: bool, tide: std.sync.Mutex<Tide>) needs
         !t.busy
     } }
     let covered = d.covered()
-    // While the liquid runs, a drawing would wait for it. And two cores lose more by sharing than they win.
-    d.os.wide = ready && covered && core_count() >= 4
+    // With few cores a drawing would wait for the liquid while it runs, and two lose more by sharing than they win.
+    d.os.wide = core_count() >= 8 || ready && covered && core_count() >= 4
     if !ready || covered { return }
     let over = for w in d.windows { if w.visible() && w.place.contains(d.pointer.x, d.pointer.y) { break true } } else { false }
     let holding = d.grab == .Liquid
