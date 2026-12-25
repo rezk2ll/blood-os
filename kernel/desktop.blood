@@ -526,7 +526,7 @@ priv fn Desk.shoot(mut d: Desk) needs { Cpu } {
 // At the bottom, where it never covers the buttons of a window that fills the screen.
 priv fn Desk.notice_place(mut d: Desk) -> draw.Rect {
     let wide = d.os.type_.width(MONO, 14, d.notice) + 40
-    draw.rect(d.screen.w - wide - 16, d.screen.h - 54, wide, 38)
+    draw.rect(d.screen.w - wide - 16, d.screen.h - 80, wide, 38)
 }
 
 priv fn Desk.show_notice(mut d: Desk) {
@@ -534,7 +534,7 @@ priv fn Desk.show_notice(mut d: Desk) {
     if d.notice.len() == 0 { return }
     if age > 4000 && !d.pressing { d.notice = ""; return }
     let r = d.notice_place()
-    r.y += ((1.0 - ease_out(std.f32.min(age.to_f32() / 240.0, 1.0))) * 54.0).to_i64()
+    r.y += ((1.0 - ease_out(std.f32.min(age.to_f32() / 240.0, 1.0))) * 80.0).to_i64()
     d.canvas.fill(r, RAISED)
     // A reminder beats until it is answered.
     d.canvas.frame(r, if d.pressing && d.os.now % 1000 < 160 { BONE } else { BLOOD })
