@@ -2,7 +2,7 @@
 
 [![ci](https://github.com/rezk2ll/blood-os/actions/workflows/ci.yml/badge.svg)](https://github.com/rezk2ll/blood-os/actions/workflows/ci.yml)
 
-A desktop operating system written in [Blood](https://blood-lang.org), from the boot sector to the web browser. There is no Linux under it, no C and no GPU. It starts as a liquid that spells its name, then drops you into an artery, and that is your desktop. The CPU draws all of it at 60 frames per second.
+A desktop operating system written in [Blood](https://blood-lang.org), from the boot sector to the web browser. There is no Linux under it, no C and no GPU. It starts as a liquid that spells its name, then drops you into an artery, and that is your desktop. The CPU draws all of it, at 60 frames per second on the default 1280x800 screen.
 
 ![Blood OS starting up, opening into the artery, playing a song and turning a 3D heart](docs/tour.webp)
 
@@ -63,23 +63,6 @@ Try `spell` with a word, `moon`, and `crash`. The rest is hidden, and you have t
 
 `forge` runs on your machine. It is the assembler, the build script and the image tool. The kernel is a Blood static library, linked to the boot sector and the CPU instructions that `forge` emits.
 
-```mermaid
-flowchart LR
-    subgraph host [your machine]
-        forge[forge] --> stubs[boot sector and CPU stubs]
-        forge --> lib[kernel, a static library]
-        stubs --> img[(bloodos.img)]
-        lib --> img
-    end
-    subgraph machine [Blood OS]
-        boot[boot sector] --> kernel
-        kernel --> desk[desktop and tools]
-        kernel --> drivers[screen, keyboard, mouse, disk, sound, network]
-        kernel --> crew[other cores: the liquid, the moon, full-screen scenes]
-    end
-    img --> boot
-```
-
 What does not touch hardware is a package of its own, tested on your machine:
 
 - on screen: `draw` (shapes, light, text), `pool` (the liquid), `eye` (pictures), `page` (HTML, Markdown and news feeds)
@@ -91,9 +74,10 @@ Everything shares one address space. Blood checks bounds and ownership, and that
 ## What it does not do
 
 - Real hardware. It has only run in QEMU, with a legacy BIOS, an IDE disk, an AC97 sound card and an Intel e1000 network card.
+- 60 frames per second everywhere. In full HD with four windows open, it dropped to between 30 and 45 while being filmed.
 - Secrets. `https` uses Blood's `tls` package, which nobody has audited. Do not type a password you care about into it. Cookies sit unencrypted in the disk image, and `cookies forget all` removes them. It speaks TLS 1.3 only, so some older sites refuse it.
 - Scripts and styles in the browser. You get the text, the links, the pictures and the forms.
 
 ## License
 
-[MIT](LICENSE), and so is Artery, the track in `/home/music`. The liquid is modelled on the one on the Blood website ([NOTICE](NOTICE)). The fonts, Anton and OpenMono, are under the SIL Open Font License, and two more fill in the letters those lack: DejaVu Sans Mono, under the [Bitstream Vera license](assets/fonts/DejaVu-LICENSE.txt), and Droid Sans Fallback for Chinese and Japanese, under [Apache 2.0](assets/fonts/Droid-LICENSE.txt). The certificates in `assets/certs` come from Mozilla, under the [MPL 2.0](https://www.mozilla.org/en-US/MPL/2.0/).
+[MIT](LICENSE), and so are Artery and Bloodbath, the two tracks in `/home/music`. The liquid is modelled on the one on the Blood website ([NOTICE](NOTICE)). The fonts, Anton and OpenMono, are under the SIL Open Font License, and two more fill in the letters those lack: DejaVu Sans Mono, under the [Bitstream Vera license](assets/fonts/DejaVu-LICENSE.txt), and Droid Sans Fallback for Chinese and Japanese, under [Apache 2.0](assets/fonts/Droid-LICENSE.txt). The certificates in `assets/certs` come from Mozilla, under the [MPL 2.0](https://www.mozilla.org/en-US/MPL/2.0/).
