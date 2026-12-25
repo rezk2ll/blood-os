@@ -211,10 +211,10 @@ pub fn Desk.pointer_moved(mut d: Desk, dx: i64, dy: i64, left: bool, right: bool
     d.touched = d.os.now
     d.hurry = true
     if d.moon.up {
-        let click = left && !was.left
-        if click && d.moon.called && d.moon.strike(x, y, d.os.now, d.canvas) {
-            d.os.sound.mixer.now(.Kick, 48.0, 1.0)
-        } else if click || !d.moon.called { d.moon.up = false }
+        if left { d.moon.drag(x, y, !was.left, d.canvas) }
+        if !left && was.left && !d.moon.dragged {
+            if d.moon.strike(x, y, d.os.now, d.canvas) { d.os.sound.mixer.now(.Kick, 48.0, 1.0) } else { d.moon.up = false }
+        }
         return
     }
     if d.drawer.open && (dx != 0 || dy != 0) { d.drawer.point(x, y) }
@@ -318,7 +318,7 @@ priv fn Desk.bar_pressed(mut d: Desk, x: i64) needs { Cpu } {
     if d.top() is .Some(top) && top == i { d.windows[i].enter(.Hiding, d.os.now) } else { d.raise(i) }
 }
 
-priv fn Desk.serve(mut d: Desk) needs { Cpu } {
+priv fn Desk.serve(mut d: Desk) needs { Cpu, std.tasks.Tasks } {
     while d.os.requests.len() > 0 {
         let request = std.mem.replace(mut d.os.requests[0], .CloseMe)
         forget_first(mut d.os.requests)
@@ -331,7 +331,7 @@ priv fn Desk.serve(mut d: Desk) needs { Cpu } {
             .PowerOff => { if d.may_stop() { d.keep_session(); d.running = false } }
             .Reboot => { if d.may_stop() { d.keep_session(); Cpu.reset() } }
             .Rite => d.rite = .Some(Rite.begin(mut d.os, d.screen.w, d.screen.h))
-            .Moon => d.moon.rise(true, d.os.now)
+            .Moon => d.moon.rise()
         }
     }
 }
@@ -418,6 +418,8 @@ pub fn Desk.frame(mut d: Desk, ink: std.sync.Mutex<Ink>) -> bool needs { Cpu, st
     } } }
     true
 }
+
+const IDLE_MS: u64 = 180000
 
 pub fn Desk.idle(d: Desk) -> bool { d.greeted && d.os.now - d.touched > IDLE_MS }
 

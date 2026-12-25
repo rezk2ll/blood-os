@@ -1,0 +1,247 @@
+namespace draw
+
+/// A ball of rock with real relief: craters have rims that catch the light and floors that lose it.
+///
+/// The ground is one map, `AROUND` steps along the equator and half as many from pole to pole.
+/// y points down, as on the screen.
+pub struct Globe {
+    height: Vec<f32>
+    /// Slope to the east, slope to the south and paleness of every step.
+    ground: Vec<f32>
+    ramp: Vec<u32>
+}
+
+/// Where a globe hangs, how far it has turned, and where its light comes from.
+@derive(Copy)
+pub struct Pose { x: f32, y: f32, size: f32, spin: f32, light: [f32; 3] }
+
+const AROUND: u64 = 1536
+const DOWN: u64 = 768
+const STEP: f32 = 0.0040906154
+const TURN: f32 = 6.2831853
+const RAMP: u64 = 1024
+
+// Shadow, dried, fresh, wet, and the white of a rim in full light.
+const TONES: [(f32, [f32; 3]); 5] = [
+    (0.0, [6.0, 4.0, 5.0]), (0.24, [70.0, 9.0, 20.0]), (0.52, [196.0, 26.0, 48.0]),
+    (0.78, [244.0, 108.0, 120.0]), (1.0, [255.0, 232.0, 222.0]),
+]
+
+priv fn tone(v: f32) -> u32 {
+    let out: u32 = 0
+    for i in 1..5u64 {
+        if v > TONES[i].0 && i < 4 { continue }
+        let t = std.f32.clamp((v - TONES[i - 1].0) / (TONES[i].0 - TONES[i - 1].0), 0.0, 1.0)
+        for k in 0..3u64 { out = (out << 8) | (TONES[i - 1].1[k] * (1.0 - t) + TONES[i].1[k] * t).to_u32() }
+        break
+    }
+    out
+}
+
+// Random values at whole points, blended in between.
+priv fn noise(x: f32, y: f32, z: f32) -> f32 {
+    let fx = std.f32.floor(x)
+    let fy = std.f32.floor(y)
+    let fz = std.f32.floor(z)
+    let ix = (fx + 512.0).to_u32()
+    let iy = (fy + 512.0).to_u32()
+    let iz = (fz + 512.0).to_u32()
+    let tx = (x - fx) * (x - fx) * (3.0 - 2.0 * (x - fx))
+    let ty = (y - fy) * (y - fy) * (3.0 - 2.0 * (y - fy))
+    let tz = (z - fz) * (z - fz) * (3.0 - 2.0 * (z - fz))
+    let sum = 0.0f32
+    for k in 0..8u32 {
+        let h = hash((ix + (k & 1)) | ((iy + (k >> 1 & 1)) << 10) | ((iz + (k >> 2)) << 20))
+        let wx = if k & 1 == 1 { tx } else { 1.0 - tx }
+        let wy = if k >> 1 & 1 == 1 { ty } else { 1.0 - ty }
+        let wz = if k >> 2 == 1 { tz } else { 1.0 - tz }
+        sum += (h & 0xffff).to_f32() / 65535.0 * wx * wy * wz
+    }
+    sum
+}
+
+priv fn rough(x: f32, y: f32, z: f32, start: f32, octaves: u64) -> f32 {
+    let sum = 0.0f32
+    let scale = start
+    let weight = 0.5f32
+    for _ in 0..octaves {
+        sum += (noise(x * scale, y * scale, z * scale) - 0.5) * weight
+        scale *= 2.03
+        weight *= 0.5
+    }
+    sum
+}
+
+// A bowl with a flat floor, a raised rim, and thrown-out earth that thins with distance.
+priv fn bowl(t: f32) -> f32 {
+    if t < 1.0 { return std.f32.max(t * t - 0.72, -0.5) }
+    let left = std.f32.max((1.9 - t) / 0.9, 0.0)
+    0.28 * left * left * left
+}
+
+pub fn Globe.new() -> Globe needs { std.tasks.Tasks } {
+    let g = Globe { height: Vec.filled(AROUND * DOWN, 0.0f32), ground: Vec.filled(AROUND * DOWN * 3, 0.0f32), ramp: Vec.with_capacity(RAMP) }
+    for i in 0..RAMP { g.ramp.push(tone(i.to_f32() / (RAMP - 1).to_f32())) }
+    let ground = g.ground.slice_mut(0, AROUND * DOWN * 3)
+    std.tasks.par_for_chunks_mut(mut ground, AROUND * 3, |j, mut row| { lay(mut row, latitude(j)) })
+    for i in 0..AROUND * DOWN { g.height[i] = g.ground[i * 3] }
+    for i in 0..620u32 {
+        let n = hash(i + 4100)
+        let y = 1.0 - (i.to_f32() + 0.5) / 310.0
+        let r = std.f32.sqrt(1.0 - y * y)
+        let a = i.to_f32() * 2.399963 + (n % 628).to_f32() * 0.01
+        let rare = ((n >> 10) % 1000).to_f32() / 1000.0
+        let size = 0.012 + 0.16 * std.f32.pow(rare, 10.0)
+        g.stamp([r * std.f32.sin(a), y, r * std.f32.cos(a)], size, if n % 97 < 3 { 0.5 } else { 0.05 })
+    }
+    g.slopes(0, DOWN)
+    g
+}
+
+priv fn latitude(j: u64) -> f32 { (j.to_f32() + 0.5) * STEP - TURN * 0.25 }
+
+// The height goes where the slope will be until all of it is known.
+priv fn lay(mut row: [f32], lat: f32) {
+    let y = std.f32.sin(lat)
+    let r = std.f32.cos(lat)
+    for i in 0..AROUND {
+        let lon = i.to_f32() * STEP
+        let x = r * std.f32.sin(lon)
+        let z = r * std.f32.cos(lon)
+        let sea = smooth(-0.02, 0.10, rough(x + 3.0, y + 7.0, z + 5.0, 1.5, 4))
+        row[i * 3] = rough(x, y, z, 5.0, 6) * (0.030 + 0.045 * (1.0 - sea)) - 0.010 * sea
+        row[i * 3 + 2] = 0.94 - 0.46 * sea + rough(x + 9.0, y, z, 11.0, 4) * 0.35
+    }
+}
+
+// Digs one crater into the map; the slopes are stale until `slopes` runs over the same rows.
+priv fn Globe.stamp(mut g: Globe, at: [f32; 3], size: f32, fresh: f32) -> (u64, u64) {
+    let reach = size * if fresh > 0.3 { 7.0 } else { 1.9 }
+    let lat = std.f32.asin(std.f32.clamp(at[1], -1.0, 1.0))
+    let lon = std.f32.atan2(at[0], at[2])
+    let from = std.num.clamp(((lat - reach + TURN * 0.25) / STEP).to_i64(), 0, DOWN.to_i64() - 1).to_u64()
+    let to = std.num.clamp(((lat + reach + TURN * 0.25) / STEP).to_i64() + 2, 0, DOWN.to_i64()).to_u64()
+    for j in from..to {
+        let y = std.f32.sin(latitude(j))
+        let r = std.f32.cos(latitude(j))
+        let half = std.num.min((reach / std.f32.max(r, 0.01) / STEP).to_i64() + 2, AROUND.to_i64() / 2)
+        let middle = (lon / STEP).to_i64()
+        for i in middle - half..middle + half {
+            let a = i.to_f32() * STEP
+            let dx = r * std.f32.sin(a) - at[0]
+            let dy = y - at[1]
+            let dz = r * std.f32.cos(a) - at[2]
+            let t = std.f32.sqrt(dx * dx + dy * dy + dz * dz) / size
+            if t * size >= reach { continue }
+            let k = j * AROUND + std.i64.rem_floor(i, AROUND.to_i64()).to_u64()
+            if t < 1.9 {
+                let old = g.height[k] * if t < 1.0 { 0.35 + 0.65 * t * t } else { 1.0 }
+                g.height[k] = old + bowl(t) * size * 0.42
+            }
+            // Pale streaks fly out of a young crater.
+            let ray = noise(dx / (t * size + 0.0001) * 7.0 + 20.0, dy / (t * size + 0.0001) * 7.0 + 20.0, dz / (t * size + 0.0001) * 7.0 + at[0] * 50.0 + 60.0)
+            let far = std.f32.max(1.0 - t * size / reach, 0.0)
+            let pale = fresh * far * if t < 1.0 { 1.0 } else { smooth(0.45, 0.8, ray) }
+            g.ground[k * 3 + 2] = std.f32.min(g.ground[k * 3 + 2] + pale, 1.35)
+        }
+    }
+    (from, to)
+}
+
+priv fn Globe.slopes(mut g: Globe, from: u64, to: u64) {
+    for j in from..to {
+        let r = std.f32.max(std.f32.cos(latitude(j)), 0.03)
+        let up = if j == 0 { 0 } else { j - 1 }
+        let down = std.num.min(j + 1, DOWN - 1)
+        for i in 0..AROUND {
+            let east = g.height[j * AROUND + (i + 1) % AROUND] - g.height[j * AROUND + (i + AROUND - 1) % AROUND]
+            let south = g.height[down * AROUND + i] - g.height[up * AROUND + i]
+            g.ground[(j * AROUND + i) * 3] = east / (2.0 * STEP * r)
+            g.ground[(j * AROUND + i) * 3 + 1] = south / (2.0 * STEP)
+        }
+    }
+}
+
+/// The point of the ground that shows at this spot of the screen, or nothing beside the globe.
+pub fn Pose.under(p: Pose, x: f32, y: f32) -> Option<[f32; 3]> {
+    let nx = (x - p.x) / p.size
+    let ny = (y - p.y) / p.size
+    let rest = 1.0 - nx * nx - ny * ny
+    if rest <= 0.0 { return .None }
+    let nz = std.f32.sqrt(rest)
+    let c = std.f32.cos(p.spin)
+    let s = std.f32.sin(p.spin)
+    .Some([nx * c + nz * s, ny, nz * c - nx * s])
+}
+
+/// Hits the ground with a stone that leaves a crater this wide.
+pub fn Globe.dent(mut g: Globe, at: [f32; 3], size: f32) {
+    let (from, to) = g.stamp(at, size, 0.4)
+    g.slopes(if from == 0 { 0 } else { from - 1 }, std.num.min(to + 1, DOWN))
+}
+
+/// Draws the rows from `top` on, over what is there, with a glow on the lit side.
+pub fn Globe.show_band(g: Globe, mut px: [u32], w: u64, top: u64, p: Pose) {
+    let rows = px.len() / w
+    let reach = p.size * 1.4
+    let left = std.num.clamp((p.x - reach).to_i64(), 0, w.to_i64()).to_u64()
+    let right = std.num.clamp((p.x + reach).to_i64() + 1, 0, w.to_i64()).to_u64()
+    for j in 0..rows {
+        let ny = ((top + j).to_f32() + 0.5 - p.y) / p.size
+        if ny <= -1.4 || ny >= 1.4 { continue }
+        let around = std.f32.sqrt(std.f32.max(1.0 - ny * ny, 0.0001))
+        let row = (std.f32.asin(std.f32.clamp(ny, -1.0, 1.0)) + TURN * 0.25) / STEP - 0.5
+        for i in left..right {
+            let nx = (i.to_f32() + 0.5 - p.x) / p.size
+            let d2 = nx * nx + ny * ny
+            if d2 >= 1.96 { continue }
+            let d = std.f32.sqrt(d2)
+            let cover = std.f32.clamp((1.0 - d) * p.size + 0.5, 0.0, 1.0)
+            let at = j * w + i
+            if cover < 1.0 {
+                let side = 0.5 + 0.5 * (nx * p.light[0] + ny * p.light[1]) / d
+                let fade = (1.4 - d) / 0.4
+                let glow = std.f32.clamp((0.10 + 0.9 * side * side) * fade * fade * fade * fade * 110.0, 0.0, 255.0)
+                px[at] = mix(px[at], 0xdc1f3a, glow.to_u32())
+            }
+            if cover > 0.0 {
+                let color = g.lit(nx, ny, std.f32.sqrt(std.f32.max(1.0 - d2, 0.0)), around, row, p)
+                px[at] = if cover >= 1.0 { color } else { mix(px[at], color, (cover * 256.0).to_u32()) }
+            }
+        }
+    }
+}
+
+@inline
+priv fn Globe.lit(g: Globe, nx: f32, ny: f32, nz: f32, around: f32, row: f32, p: Pose) -> u32 {
+    let lon = std.f32.atan2(nx, nz) + p.spin
+    let u = lon / STEP + (AROUND * 4).to_f32()
+    let v = std.f32.max(row, 0.0)
+    let i = u.to_u64()
+    let j = std.num.min(v.to_u64(), DOWN - 2)
+    let fu = u - i.to_f32()
+    let fv = std.f32.min(v - j.to_f32(), 1.0)
+    let a = (j * AROUND + i % AROUND) * 3
+    let b = (j * AROUND + (i + 1) % AROUND) * 3
+    let c = a + AROUND * 3
+    let e = b + AROUND * 3
+    let wa = (1.0 - fu) * (1.0 - fv)
+    let wb = fu * (1.0 - fv)
+    let wc = (1.0 - fu) * fv
+    let we = fu * fv
+    let east = g.ground[a] * wa + g.ground[b] * wb + g.ground[c] * wc + g.ground[e] * we
+    let south = g.ground[a + 1] * wa + g.ground[b + 1] * wb + g.ground[c + 1] * wc + g.ground[e + 1] * we
+    let pale = g.ground[a + 2] * wa + g.ground[b + 2] * wb + g.ground[c + 2] * wc + g.ground[e + 2] * we
+    let sx = nx / around
+    let sz = nz / around
+    let x = nx - east * sz + south * ny * sx
+    let y = ny - south * around
+    let z = nz + east * sx + south * ny * sz
+    let long = std.f32.sqrt(x * x + y * y + z * z)
+    let sun = (x * p.light[0] + y * p.light[1] + z * p.light[2]) / long
+    // A slope past the edge of the day still gets no light.
+    let day = smooth(-0.04, 0.16, nx * p.light[0] + ny * p.light[1] + nz * p.light[2])
+    let edge = 1.0 - nz
+    let v2 = pale * (std.f32.max(sun, 0.0) * day * 0.84 + 0.035 * nz) + edge * edge * edge * edge * (0.10 + 0.20 * day)
+    g.ramp[(std.f32.clamp(v2, 0.0, 1.0) * (RAMP - 1).to_f32()).to_u64()]
+}

@@ -1,0 +1,30 @@
+namespace draw
+
+priv fn bright(px: [u32], from: u64, to: u64) -> u64 {
+    let sum: u64 = 0
+    for y in 90..110u64 { for x in from..to { sum += (px[y * 200 + x] >> 16 & 255).to_u64() } }
+    sum
+}
+
+test "a globe is lit from one side and a stone leaves a mark" {
+    provide { std.tasks.PoolTasks } {
+        let g = Globe.new()
+        let pose = Pose { x: 100.0, y: 100.0, size: 80.0, spin: 0.0, light: [1.0, 0.0, 0.0] }
+        let c = Canvas.new(200, 200, 0)
+        g.show_band(mut c.px.slice_mut(0, 40000), 200, 0, pose)
+        assert bright(c.px, 110, 170) > 4 * bright(c.px, 30, 90)
+        assert c.px[0] == 0
+
+        assert pose.under(5.0, 5.0) is .None
+        let .Some(at) = pose.under(140.0, 100.0) else { assert false; return }
+        g.dent(at, 0.1)
+        let d = Canvas.new(200, 200, 0)
+        // In two parts, as the cores would.
+        g.show_band(mut d.px.slice_mut(0, 20000), 200, 0, pose)
+        g.show_band(mut d.px.slice_mut(20000, 40000), 200, 100, pose)
+        let changed: u64 = 0
+        for i in 0..40000u64 { if c.px[i] != d.px[i] { changed += 1 } }
+        assert changed > 100
+        assert c.px[100 * 200 + 40] == d.px[100 * 200 + 40]
+    }
+}

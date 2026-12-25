@@ -1,143 +1,102 @@
 namespace kernel
 
-@derive(Copy)
-pub struct Crater { x: f32, y: f32, z: f32, size: f32 }
-
-/// The moon as it is tonight, in the wrong color. It rises when nobody is there, or when called.
+/// The moon as it is tonight, in the wrong color. Drag to turn it, click to throw a stone at it.
 pub struct Moon {
-    craters: Vec<Crater>
+    globe: Option<draw.Globe>
     up: bool
-    called: bool
+    turned: f32
+    held: (i64, i64)
+    dragged: bool
     since: u64
     /// Where the last stone fell, and when.
     hit: (f32, f32, u64)
 }
 
-const IDLE_MS: u64 = 180000
 // Seconds from one new moon to the next, and one new moon to count from (6 January 2000).
 const LUNATION: u64 = 2551443
 const NEW_MOON: u64 = 947182440
-const DOT: i64 = 3
-const BAYER: [f32; 64] = [
-    0.0, 32.0, 8.0, 40.0, 2.0, 34.0, 10.0, 42.0, 48.0, 16.0, 56.0, 24.0, 50.0, 18.0, 58.0, 26.0,
-    12.0, 44.0, 4.0, 36.0, 14.0, 46.0, 6.0, 38.0, 60.0, 28.0, 52.0, 20.0, 62.0, 30.0, 54.0, 22.0,
-    3.0, 35.0, 11.0, 43.0, 1.0, 33.0, 9.0, 41.0, 51.0, 19.0, 59.0, 27.0, 49.0, 17.0, 57.0, 25.0,
-    15.0, 47.0, 7.0, 39.0, 13.0, 45.0, 5.0, 37.0, 63.0, 31.0, 55.0, 23.0, 61.0, 29.0, 53.0, 21.0,
-]
 
-pub fn Moon.new() -> Moon {
-    let m = Moon { craters: [], up: false, called: false, since: 0, hit: (0.0, 0.0, 0) }
-    for i in 0..34u32 {
-        let n = draw.hash(i + 77)
-        // Even steps in height with even turns in angle spread points evenly over a ball.
-        let y = 1.0 - (i.to_f32() + 0.5) / 17.0
-        let a = i.to_f32() * 2.399963 + (n % 100).to_f32() * 0.004
-        let r = std.f32.sqrt(1.0 - y * y)
-        let big = if i % 6 == 0 { 0.30 } else { 0.07 }
-        m.craters.push(Crater { x: r * std.f32.cos(a), y, z: r * std.f32.sin(a), size: big + ((n >> 8) % 100).to_f32() * 0.0012 })
-    }
-    m
+pub fn Moon.new() -> Moon { Moon { globe: .None, up: false, turned: 0.0, held: (0, 0), dragged: false, since: 0, hit: (0.0, 0.0, 0) } }
+
+pub fn Moon.rise(mut m: Moon) needs { Cpu, std.tasks.Tasks } {
+    if m.globe is .None { m.globe = .Some(draw.Globe.new()) }
+    m.up = true
+    m.since = now_ms()
 }
-
-pub fn Moon.rise(mut m: Moon, called: bool, now: u64) { m.up = true; m.called = called; m.since = now }
 
 priv fn phase_name(part: f32) -> str {
     let i = (part * 8.0 + 0.5).to_u64() % 8
     ["new moon", "waxing crescent", "first quarter", "waxing gibbous", "full moon", "waning gibbous", "last quarter", "waning crescent"][i].clone()
 }
 
-priv fn moon_size(c: draw.Canvas) -> f32 { c.h.to_f32() * 0.34 }
+// How far the moon is between one new moon and the next.
+priv fn phase() -> f32 needs { Cpu } {
+    // A clock with a dead battery starts in 2000, days before that new moon.
+    ((unix_time() + LUNATION - NEW_MOON) % LUNATION).to_f32() / LUNATION.to_f32()
+}
 
-// How far it has turned; slow enough that you only notice after looking away.
-priv fn Moon.turn(m: Moon, now: u64) -> f32 { (now - m.since).to_f32() * 0.00002 }
+priv fn Moon.pose(m: Moon, now: u64, c: draw.Canvas, part: f32) -> draw.Pose {
+    let age = now.saturating_sub(m.since).to_f32()
+    let size = c.h.to_f32() * 0.36
+    let rest = c.h.to_f32() * 0.5
+    let y = rest + (c.h.to_f32() + size * 1.4 - rest) * (1.0 - ease_out(std.num.min(age / 2600.0, 1.0)))
+    // Light from a little above and beside, so that even a full moon has some relief.
+    let lx = std.f32.sin(part * 6.2831853) - 0.42
+    let lz = 0.0 - std.f32.cos(part * 6.2831853)
+    let long = std.f32.sqrt(lx * lx + lz * lz + 0.16)
+    let light = [lx / long, -0.4 / long, lz / long]
+    draw.Pose { x: c.w.to_f32() * 0.5, y, size, spin: age * 0.00002 + m.turned, light }
+}
 
-priv fn Moon.height(m: Moon, now: u64, c: draw.Canvas) -> f32 {
-    let t = ease_out(std.num.min((now - m.since).to_f32() / 2600.0, 1.0))
-    let size = moon_size(c)
-    c.h.to_f32() + size - (c.h.to_f32() * 0.56 + size) * t
+pub fn Moon.drag(mut m: Moon, x: i64, y: i64, first: bool, c: draw.Canvas) {
+    if first { m.held = (x, y); m.dragged = false; return }
+    // A trembling click is still a click.
+    if !m.dragged && (x - m.held.0).abs() + (y - m.held.1).abs() < 5 { return }
+    m.turned -= (x - m.held.0).to_f32() / m.pose(m.since, c, 0.0).size
+    m.held = (x, y)
+    m.dragged = true
 }
 
 /// Throws a stone at the moon; false when it misses.
 pub fn Moon.strike(mut m: Moon, x: i64, y: i64, now: u64, c: draw.Canvas) -> bool {
-    let size = moon_size(c)
-    let nx = (x.to_f32() - c.w.to_f32() * 0.5) / size
-    let ny = (y.to_f32() - m.height(now, c)) / size
-    let rest = 1.0 - nx * nx - ny * ny
-    if rest <= 0.0 { return false }
-    let nz = std.f32.sqrt(rest)
-    let a = m.turn(now)
-    if m.craters.len() >= 60 { let _ = m.craters.try_remove(34) }
-    let size_of = 0.06 + (draw.hash(now.to_u32() & 0xffff) % 100).to_f32() * 0.0012
-    m.craters.push(Crater { x: nx * std.f32.cos(a) + nz * std.f32.sin(a), y: ny, z: nz * std.f32.cos(a) - nx * std.f32.sin(a), size: size_of })
+    let .Some(at) = m.pose(now, c, 0.0).under(x.to_f32(), y.to_f32()) else { return false }
+    let .Some(globe) = std.mem.replace(mut m.globe, .None) else { return false }
+    globe.dent(at, 0.05 + (draw.hash(now.to_u32() & 0xffff) % 100).to_f32() * 0.0007)
+    m.globe = .Some(move globe)
     m.hit = (x.to_f32(), y.to_f32(), now)
     true
 }
 
-// How bright the ground is, before any light falls on it.
-priv fn Moon.ground(m: Moon, x: f32, y: f32, z: f32) -> f32 {
-    let v: f32 = 0.86
-    for k in m.craters {
-        let dx = x - k.x
-        let dy = y - k.y
-        let dz = z - k.z
-        let d2 = dx * dx + dy * dy + dz * dz
-        if d2 >= k.size * k.size { continue }
-        let d = std.f32.sqrt(d2) / k.size
-        // A bright rim around a dark floor; the wide ones are old seas, with hardly a rim.
-        if k.size > 0.25 { v -= 0.30 * (1.0 - d * d) } else { v += if d > 0.72 { 0.24 } else { -0.26 } }
-    }
-    std.num.clamp(v, 0.15, 1.1)
-}
-
-pub fn Moon.show(m: Moon, mut c: draw.Canvas, mut os: Os) needs { Cpu } {
+pub fn Moon.show(m: Moon, mut c: draw.Canvas, mut os: Os) needs { Cpu, std.tasks.Tasks } {
     c.fill(c.bounds(), 0x050505)
-    let time = unix_time()
-    // A clock with a dead battery starts in 2000, days before that new moon.
-    let part = ((time + LUNATION - NEW_MOON) % LUNATION).to_f32() / LUNATION.to_f32()
-    for i in 0..90u32 {
+    let part = phase()
+    for i in 0..220u32 {
         let n = draw.hash(i + 900)
         let blink = ((os.now / 40 + (n >> 5).to_u64()) % 200).to_i64() - 100
-        c.plot((n % c.w.to_u32()).to_i64(), ((n >> 12) % c.h.to_u32()).to_i64(), WET, (60 + blink.abs()).to_u32())
+        c.plot((n % c.w.to_u32()).to_i64(), ((n >> 12) % c.h.to_u32()).to_i64(), if n >> 28 < 4 { WET } else { BONE }, (30 + blink.abs() * (n >> 24 & 3).to_i64() / 2).to_u32())
     }
-    let size = moon_size(c)
-    let cx = c.w.to_f32() * 0.5
-    let cy = m.height(os.now, c)
-    let turn = m.turn(os.now)
-    let ca = std.f32.cos(turn)
-    let sa = std.f32.sin(turn)
-    let lx = std.f32.sin(part * 6.2831853)
-    let lz = 0.0 - std.f32.cos(part * 6.2831853)
-    let reach = size.to_i64() / DOT
-    for j in 0 - reach..reach + 1 {
-        let ny = (j * DOT).to_f32() / size
-        for i in 0 - reach..reach + 1 {
-            let nx = (i * DOT).to_f32() / size
-            let rest = 1.0 - nx * nx - ny * ny
-            if rest <= 0.0 { continue }
-            let nz = std.f32.sqrt(rest)
-            let sun = std.num.clamp((nx * lx + nz * lz) * 2.2, 0.0, 1.0)
-            // Even the dark side catches a little light from below.
-            let light = (0.10 + 0.90 * sun) * m.ground(nx * ca + nz * sa, ny, nz * ca - nx * sa) * (0.55 + 0.45 * nz)
-            let grain = BAYER[((j & 7) * 8 + (i & 7)).to_u64()] / 64.0
-            let level = (light * 9.0 + grain).to_u32()
-            let color = if level > 7 { draw.mix(BLOOD, WET, (level - 7) * 70) } else { draw.mix(0x050505, BLOOD, level * 36) }
-            c.fill(draw.rect(cx.to_i64() + i * DOT, cy.to_i64() + j * DOT, DOT, DOT), color)
-        }
+    let pose = m.pose(os.now, c, part)
+    if m.globe is .Some(globe) {
+        let w = c.w.to_u64()
+        let band = w * ((c.h + BANDS - 1) / BANDS).to_u64()
+        let all = c.px.slice_mut(0, c.px.len())
+        std.tasks.par_for_chunks_mut(mut all, band, |i, mut px| { globe.show_band(mut px, w, i * band / w, pose) })
     }
-    let ago = os.now - m.hit.2
-    if m.hit.2 != 0 && ago < 700 {
-        let k = ago.to_f32() / 700.0
-        c.ring(m.hit.0, m.hit.1, k * 90.0, k * 90.0 + 3.0, BONE, (256.0 * (1.0 - k)).to_u32())
-        for i in 0..14u32 {
+    let ago = os.now.saturating_sub(m.hit.2)
+    if m.hit.2 != 0 && ago < 900 {
+        let k = ago.to_f32() / 900.0
+        c.ring(m.hit.0, m.hit.1, k * 120.0, k * 120.0 + 3.0 * (1.0 - k), BONE, (200.0 * (1.0 - k)).to_u32())
+        for i in 0..26u32 {
             let n = draw.hash(i + m.hit.2.to_u32())
-            let vx = (n % 300).to_f32() - 150.0
-            c.disc(m.hit.0 + vx * k, m.hit.1 - (80.0 + ((n >> 9) % 160).to_f32()) * k + 190.0 * k * k, 2.5, WET, 256)
+            let vx = (n % 400).to_f32() - 200.0
+            let vy = 60.0 + ((n >> 9) % 220).to_f32()
+            c.ball(m.hit.0 + vx * k, m.hit.1 - vy * k + 260.0 * k * k, (2.0 + ((n >> 18) % 50).to_f32() * 0.1) * (1.0 - k * k))
         }
     }
     let lit = ((1.0 - std.f32.cos(part * 6.2831853)) * 50.0 + 0.5).to_u64()
-    let _ = os.type_.text(mut c, HEAVY, 44, 40, c.h - 104, phase_name(part), BLOOD)
+    let _ = os.type_.text(mut c, HEAVY, 44, 40, c.h - 104, phase_name(part), BONE)
     let _ = os.type_.text(mut c, MONO, 14, 42, c.h - 42, "$lit% lit, day ${(part * 29.530588).to_u64() + 1} of 29", MUTED)
     let t = today()
     let clock = "${t.hour / 10}${t.hour % 10}:${t.minute / 10}${t.minute % 10}"
-    let _ = os.type_.text(mut c, HEAVY, 44, c.w - 40 - os.type_.width(HEAVY, 44, clock), c.h - 104, clock, BLOOD)
+    let _ = os.type_.text(mut c, HEAVY, 44, c.w - 40 - os.type_.width(HEAVY, 44, clock), c.h - 104, clock, BONE)
 }
